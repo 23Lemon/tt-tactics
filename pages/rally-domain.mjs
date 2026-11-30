@@ -130,18 +130,25 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   if (!value || !STROKES[value.tech]) throw new TypeError('请选择有效的接法。')
   const assessment = assessChoice(draft, index, value.tech)
   if (!assessment.allowed) throw new TypeError(assessment.reason)
-  const suggested = getSuggestions(draft, index).find(option => option.tech === value.tech)
+  const previous = draft.steps[index]
+  const sameTechnique = previous?.tech === value.tech
+  const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
-  const target = zone ?? value.zone ?? suggested?.zone ?? (shortControl ? 'mid-short' : 'mid-long')
+  const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
+    getSuggestions(draft, index).find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
   const shot = { tech: value.tech, zone: target }
-  if (value.label?.trim()) shot.label = value.label.trim().slice(0, 28)
-  if (value.point) {
-    shot.point = snapPoint(value.point.lateral, value.point.depth)
+  const label = own(value, 'label') ? value.label : sameTechnique ? previous.label : undefined
+  if (label?.trim()) shot.label = label.trim().slice(0, 28)
+  const point = value.point ?? (keepPlacement ? previous.point : undefined)
+  if (point) {
+    shot.point = snapPoint(point.lateral, point.depth)
     shot.zone = pointZone(shot.point)
   }
-  if (sameShot(draft.steps[index], shot)) return draft.active === index ? draft : { ...draft, active: index }
-  return { ...draft, active: index, steps: [...draft.steps.slice(0, index), shot] }
+  if (sameShot(previous, shot)) return draft.active === index ? draft : { ...draft, active: index }
+  const unchangedFlight = sameTechnique && previous.zone === shot.zone && samePoint(previous.point, shot.point)
+  const steps = [...draft.steps.slice(0, index), shot, ...(unchangedFlight ? draft.steps.slice(index + 1) : [])]
+  return { ...draft, active: index, steps }
 }
 
 /** Screen half-table: u increases right, v increases down; net is right for me. */
@@ -256,7 +263,7 @@ export function applySteps(draft, rawSteps) {
 }
 
 export function getIdeas(draft, records = [], preferences = []) {
-  return findIdeas(draft.mode, draft, draft.steps[0], records, preferences)
+  return findIdeas(draft.mode, draft, buildSteps(draft)[0], records, preferences)
 }
 
 // Re-export the stable catalog and descriptions so the UI uses upstream identifiers.

@@ -8,7 +8,7 @@
 
 - **我发球（`serve`）**。我发球 → 对手接发 → 我的第三板。对手接发建议用于提前预判。
 - **我接发（`receive`）**。对手发球 → 我接发 → 对手第三板 → 我的第四板。
-- 「对手常用解法」用于「我发球」模式的第二板自动建议。选项按对手正反手的实际胶面显示，默认全选。可取消对方不用的技术。
+- 「对手常用解法」用于「我发球」模式的第二板自动建议。选项按对手正反手的实际胶面显示，默认全选。取消勾选会从推荐中筛掉对应技术。
 - 新草稿默认空白，双方默认右手，可独立切换左右手。我方始终在左，对手始终在右，正反手区和侧旋随持拍手换向。
 - 「双方设置」可分别配置双方正反手胶皮，默认双反。推荐和球路计算使用本板实际击球面，直拍反手推挡使用正手胶面。
 - 发球按手法、旋转、落点渐进选择。顺旋、逆旋、勾手、反手按目录提供合法组合。右手顺旋为左侧旋系，逆旋、勾手、反手的侧旋分支为右侧旋系，左手镜像。「转不转」可选下旋和不转，「奔球」可选上旋和不转。反手也可选纯下旋。
@@ -23,7 +23,7 @@
 | 版本 | 用户入口与数据 | 真正使用的代码入口 |
 | --- | --- | --- |
 | GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [pages/rally-workbench.jsx](pages/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
-| ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。 | 现有 **Sites 托管源仓库**的 `app/page.tsx` → `app/rally/rally-workbench.jsx`，通过 `app/rally/storage.mjs` 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
+| ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。访客从保存窗口登录，返回同一标签页后会恢复当前套路并打开保存窗口。 | 现有 **Sites 托管源仓库**的 `app/page.tsx` → `app/rally/rally-workbench.jsx`，通过 `app/rally/storage.mjs` 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
 
 [23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 维护共享核心、Pages 源码和 D1 API 等代码。GitHub 上的 [app/page.tsx](app/page.tsx) 仍调用旧 [app/workbench.jsx](app/workbench.jsx)。线上 Site 逐板界面及其同步适配位于现有托管源仓库。接手 Site 时通过 Sites 工具按项目 ID 获取现有源码。同步两端时核对对应文件差异，保留 Site 的登录、存储、Worker 和托管配置。仓库现有 README 的部分入口说明是历史版本。
 

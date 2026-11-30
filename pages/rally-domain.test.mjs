@@ -286,3 +286,50 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
     t.diagnostic(`${stepCount(mode)}板 UTF-8：普通 ${ordinaryBytes} B；中文满长度 ${byteCounts['中文满长度']} B；转义字符满长度 ${byteCounts['转义字符满长度']} B`)
   }
 })
+
+test('手动点选的回球跨区且偏差过大时，不能推进或保存旧线路', () => {
+  const opening = updateServe(createDraft(), {
+    family: 'topspin', spin: 'top', zone: 'bh-long', point: { lateral: -.63, depth: .825 },
+  })
+  const block = chooseStroke(opening, 1, 'bhBlock', 'mid-long')
+  const missedPoint = { lateral: .32, depth: .49 }
+  const miss = moveLanding(block, 1, 1 - missedPoint.depth, (1 + missedPoint.lateral) / 2)
+  const outcome = getAnalysis(miss)[1]
+  assert.equal(outcome.zone, 'fh-short')
+  assert.ok(outcome.targetError > .4)
+  assert.match(getStatus(miss).error, /中间短.*正手短.*42 厘米/)
+  assert.equal(canVisit(miss, 2), false)
+
+  const saved = fromRoutine({ ...miss, steps: [...miss.steps, { tech: 'fhFlip', zone: 'mid-long' }] })
+  assert.equal(getStatus(saved).invalidIndex, 1)
+  assert.throws(() => toRoutinePayload(saved, form), /有效的整条线路/)
+  assert.ok(getStatus(chooseStroke(miss, 1, 'bhBlock', 'mid-long')).ready)
+})
+
+test('只修改或清除第二板叫法时，保留精确落点和后续球路', () => {
+  let draft = opening()
+  draft = chooseStroke(draft, 1, getSuggestions(draft, 1)[0])
+  const landing = getLandingView(draft, 1)
+  draft = finish(moveLanding(draft, 1, landing.u, landing.v))
+  const named = chooseStroke(draft, 1, { tech: draft.steps[1].tech, label: '控长' })
+  assert.deepEqual(named.steps[1], { ...draft.steps[1], label: '控长' })
+  assert.deepEqual(named.steps.slice(2), draft.steps.slice(2))
+  assert.ok(getStatus(named).complete)
+  const cleared = chooseStroke(named, 1, { tech: draft.steps[1].tech, label: '' })
+  assert.deepEqual(cleared.steps, draft.steps)
+})
+
+test('从旧套路换胶后生成和打开新分支，沿用当前胶皮', () => {
+  const old = finish(setRubber(opening(), 'opponent', 'bh', 'longOx'))
+  const loaded = fromRoutine(toRoutinePayload(old, form))
+  for (const rubber of ['raw', 'inverted']) {
+    const edited = setRubber(loaded, 'opponent', 'bh', rubber)
+    assert.equal(edited.steps[0].rubbers.opponent.bh, 'longOx')
+    const [branch] = getIdeas(edited).branches
+    assert.ok(branch)
+    const next = applySteps(edited, branch.steps)
+    assert.deepEqual(next.rubbers, edited.rubbers)
+    assert.deepEqual(buildSteps(next)[0].rubbers, rubber === 'inverted' ? undefined : edited.rubbers)
+    assert.ok(getStatus(next).complete)
+  }
+})
