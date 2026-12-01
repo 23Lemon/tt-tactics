@@ -4,6 +4,7 @@ import { handName, openingKey, playerHand, responseRouteLabel, routineRoutes, sh
 import { exportRoutine, exportRoutineLibrary, importRoutine, importLimit } from "../lib/table-tennis/sharing.mjs"
 import { deleteRoutine, listRoutines, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
 import { ReviewEditor, ReviewHistory } from "./routine-review.jsx"
+import RoutineCardPreview from "../app/routine-card.jsx"
 import "./routines.css"
 
 const modeNames = { serve: "我发球", receive: "我接发" }
@@ -280,10 +281,14 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
         const first = items[0]
         return <section className="routine-group" key={openingKey(first.mode, first, first.steps[0])}><header><div><small>{modeNames[first.mode]} · 我方{handName(playerHand("me", first))} · 对手{handName(playerHand("opponent", first))}</small><h3>{shotName(first.steps[0], shotActor(first.mode, 0), first)} <span>· {zoneName(first.steps[0].zone)}</span></h3></div><span>{items.length} 条</span></header>{items.map(item => <article className="routine-record" key={item.id}><div className="routine-record-heading"><button type="button" className="routine-record-title" onClick={() => openRecord(item)}>{item.title}<ArrowUpRight size={15}/></button><span className={`routine-status ${item.status}`}>{statuses[item.status]}</span></div><div className="routine-record-tools"><button type="button" className="routine-text-button" onClick={() => setOverlay({ type: "category", item })}><Folder size={14}/>{item.category || "未分类"}</button><button type="button" className="routine-text-button" onClick={() => setOverlay({ type: "share", item })}><Share2 size={14}/>分享</button><button type="button" className="routine-icon-button routine-delete" aria-label={`删除${item.title}`} onClick={() => setOverlay({ type: "delete", item })}><Trash2 size={15}/></button></div><RouteSummary item={item} onRoute={index => openRecord(item, index)}/>{item.note && <p className="routine-note">{item.note}</p>}<div className="routine-detail-actions">
         <button type="button" className="routine-button" onClick={() => setOverlay({ type: "review", item })}>局后复盘</button>
+        <button type="button" className="routine-button" onClick={() => setOverlay({ type: "card", item })}>生成套路卡片</button>
         <button type="button" className="routine-edit" onClick={() => openRecord(item)}>打开修改<ArrowUpRight size={14}/></button>
       </div><ReviewHistory reviews={item.reviews} recentlySaved={reviewed === item.id}/></article>)}</section>
       })}</div>
     </Modal>
+    {overlay?.type === "card" && <Modal title="套路卡片" close={() => setOverlay(null)}>
+      <RoutineCardPreview item={overlay.item}/>
+    </Modal>}
     {overlay?.type === "review" && <RoundReviewDialog item={overlay.item} close={() => setOverlay(null)} onSaved={reviews => {
       const id = overlay.item.id
       setRecords(previous => previous.map(item => item.id === id ? { ...item, reviews } : item))

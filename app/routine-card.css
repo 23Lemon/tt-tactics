@@ -1,0 +1,34 @@
+.routine-card-preview {
+  display: grid;
+  gap: 12px;
+}
+.routine-card-route select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--routine-line);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--routine-soft);
+}
+.routine-card-image {
+  display: grid;
+  justify-items: center;
+  max-height: 58dvh;
+  overflow: auto;
+  border: 1px solid var(--routine-line);
+  border-radius: 9px;
+  background: #f2f5ef;
+}
+.routine-card-image img {
+  display: block;
+  width: 100%;
+  max-width: 455px;
+  height: auto;
+}
+.routine-card-download {
+  text-decoration: none;
+}
+.routine-card-download:focus-visible {
+  outline: 2px solid var(--routine-green);
+  outline-offset: 3px;
+}
