@@ -1,5 +1,7 @@
 import { validateSteps } from "../lib/table-tennis/catalog.mjs"
 
+import { validateRoundReview } from "../lib/table-tennis/round-review.mjs"
+
 const storeName = "routines"
 
 function openDatabase() {
@@ -45,6 +47,20 @@ export async function routineStore(method = "GET", body) {
     const request = store.get(body.id)
     request.onsuccess = () => {
       const existing = request.result
+      if (method === "REVIEW") {
+        const round = validateRoundReview(body.round)
+        if (!existing || !round) {
+          failure = new Error(existing ? "请检查本局复盘内容。" : "这条套路已删除，请刷新笔记本。")
+          transaction.abort()
+          return
+        }
+        const reviews = existing.reviews ?? []
+        const exists = reviews.some(review => review.id === round.id)
+        const next = exists ? reviews : [...reviews, round]
+        if (!exists) store.put({ ...existing, reviews: next })
+        result = { reviews: next }
+        return
+      }
       if (method === "POST" && existing) {
         result = { item: existing }
         return
@@ -70,6 +86,7 @@ export async function routineStore(method = "GET", body) {
       const item = {
         id, mode, myHand, hand, status, steps, title: body.title.trim(), note: body.note.trim(),
         category: body.category?.trim() ?? existing?.category ?? "",
+        ...(existing?.reviews ? { reviews: existing.reviews } : {}),
         revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now(),
       }
       store.put(item)

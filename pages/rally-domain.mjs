@@ -260,10 +260,11 @@ export function switchRoute(draft, index) {
   return selectTail(draft, tails, index, tails[index].length < 2 ? tails[index].length + 1 : -1)
 }
 
-export function addRoute(draft, status = getStatus(draft)) {
+export function addRoute(draft, { keepReceive = false } = {}) {
   const tails = routeTails(draft)
-  if (draft.mode !== 'serve' || !status.complete || tails.length >= MAX_SERVE_ROUTES || tails.some(tail => tail.length < 2)) return draft
-  return selectTail(draft, [...tails, []], tails.length, 1)
+  if (draft.mode !== 'serve' || tails.length >= MAX_SERVE_ROUTES || tails.some(tail => tail.length < 2) || !getStatus(draft).complete) return draft
+  const tail = keepReceive ? [draft.steps[1]] : []
+  return selectTail(draft, [...tails, tail], tails.length, tail.length + 1)
 }
 
 export function removeRoute(draft) {

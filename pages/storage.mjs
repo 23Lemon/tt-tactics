@@ -76,6 +76,15 @@ export async function restoreRoutineLibrary(raw) {
   } catch (error) { throw failure(error) }
 }
 
+export async function saveRoundReview(id, round) {
+  try {
+    checkStorage()
+    const { reviews } = await routineStore("REVIEW", { id, round })
+    notify()
+    return reviews
+  } catch (error) { throw failure(error) }
+}
+
 export async function deleteRoutine(item) {
   try {
     checkStorage()

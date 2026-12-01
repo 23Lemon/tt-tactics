@@ -5,3 +5,25 @@
 .routine-branch-list>button:hover{border-color:var(--routine-green);background:var(--routine-active)}
 .routine-branch-list span{font-size:12px;color:var(--routine-green)}
 .routine-branch-list strong{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+
+.routine-detail-actions{display:flex;justify-content:flex-start;align-items:center;gap:15px;flex-wrap:wrap;margin-top:12px}
+.routine-detail-actions .routine-edit{margin:0}
+.routine-review-pick{display:grid;gap:8px;border:0;margin:0;padding:0;min-width:0}
+.routine-review-choice{border:1px solid var(--routine-line);border-radius:8px}
+.routine-review-choice>.routine-button{width:100%;justify-content:space-between;border:0;font-size:14px}
+.routine-review-choice>.routine-button[aria-expanded=true]{background:var(--routine-active);color:var(--routine-green);border-radius:7px 7px 0 0}
+.routine-review-choice small{font-size:.8rem;font-weight:400}
+.routine-review-body{display:grid;gap:12px;padding:12px}
+.routine-review-fields{display:grid;gap:10px;padding-top:10px;border-top:1px solid var(--routine-line)}
+.routine-review-numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.routine-review-numbers select{width:100%;min-width:0;padding:9px;border:1px solid var(--routine-line);border-radius:8px;background:var(--routine-soft)}
+.routine-review-history{margin-top:12px;border:1px solid var(--routine-line);border-radius:8px;padding:0 11px}
+.routine-review-history summary{padding:9px 0;font-weight:600;cursor:pointer;min-height:38px;align-content:center}
+.routine-review-history summary:focus-visible{outline:2px solid var(--routine-green);outline-offset:2px}
+.routine-review-totals h4{margin:0 0 5px;color:var(--routine-green);font-size:.875rem}
+.routine-review-rounds>details{border-top:1px solid var(--routine-line)}
+.routine-review-rounds summary{font-weight:500}
+.routine-review-entries{display:grid;gap:5px;list-style:none;margin:0 0 9px;padding:0}
+.routine-review-entries li{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;background:var(--routine-soft)}
+.routine-review-entries strong{font-size:.875rem;color:var(--routine-green)}
+@media(pointer:coarse){.routine-review-history summary{min-height:44px}}

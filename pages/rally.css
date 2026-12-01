@@ -88,3 +88,11 @@
 .rally-route-actions button{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:5px 0;border:0;background:transparent;color:var(--rally-accent);font-size:13px}
 .rally-card-route-action{justify-content:center;margin:-4px 8px 5px;text-align:center}
 @media(pointer:coarse){.rally-route-actions button{min-height:44px}}
+
+.rally-add-route{position:relative;text-align:left}
+.rally-add-route summary{display:flex;align-items:center;gap:5px;min-height:36px;cursor:pointer;color:var(--rally-accent);font-size:13px;list-style:none}
+.rally-add-route summary::-webkit-details-marker{display:none}
+.rally-add-route[open] summary svg{transform:rotate(180deg)}
+.rally-add-route-options{display:flex;gap:0 12px;flex-wrap:wrap}
+.rally-add-route-options button{font-weight:600}
+@media(pointer:coarse){.rally-add-route summary{min-height:44px}}

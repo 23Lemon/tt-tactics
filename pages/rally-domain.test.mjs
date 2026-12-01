@@ -365,3 +365,23 @@ test('从旧套路换胶后生成和打开新分支，沿用当前胶皮', () =>
     assert.ok(getStatus(next).complete)
   }
 })
+test('新增线路可以保留精确接发并直接选择我方回球', () => {
+  const start = opening()
+  const receive = getSuggestions(start, 1)[0]
+  const selected = chooseStroke(start, 1, { ...receive, label: '比赛里的接法' })
+  const placed = moveLanding(selected, 1, -.55, .78)
+  const original = finish(placed)
+  assert.equal(getStatus(original).complete, true)
+  const alternate = addRoute(original, { keepReceive: true })
+  assert.equal(alternate.active, 2)
+  assert.equal(alternate.steps[1].label, '比赛里的接法')
+  assert.deepEqual(alternate.steps[1], original.steps[1])
+  assert.equal(alternate.steps.length, 2)
+  const changed = getSuggestions(alternate, 2).find(shot => shot.tech !== original.steps[2].tech)
+  assert.ok(changed)
+  const finished = chooseStroke(alternate, 2, changed)
+  const reopened = fromRoutine(toRoutinePayload(finished, form), 1)
+  assert.deepEqual(reopened.steps[1], switchRoute(reopened, 0).steps[1])
+  assert.notEqual(reopened.steps[2].tech, switchRoute(reopened, 0).steps[2].tech)
+  assert.equal(addRoute(reopened, { keepReceive: false }).active, 1)
+})

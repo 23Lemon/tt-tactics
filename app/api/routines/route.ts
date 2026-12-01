@@ -1,9 +1,11 @@
 import { readRequest, respond } from "../request";
-import { and, desc, eq, getTableColumns } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { getChatGPTUser } from "../../chatgpt-auth";
 import { getDb } from "../../../db";
 import { routines } from "../../../db/schema";
 import { validateSteps } from "../../../lib/table-tennis/catalog.mjs";
+
+import { validateRoundReview } from "../../../lib/table-tennis/round-review.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -70,6 +72,31 @@ export async function POST(request: Request) {
 
 export async function PUT(request: Request) {
   return save(request, true);
+}
+
+export async function PATCH(request: Request) {
+  const user = await getChatGPTUser();
+  if (!user) return respond({ error: "请登录 ChatGPT 后保存复盘。" }, 401);
+  const data = await readRequest(request);
+  const round = validateRoundReview(data?.round);
+  if (!data || typeof data.id !== "string" || !idFormat.test(data.id) || !round) {
+    return respond({ error: "请检查本局复盘内容。" }, 400);
+  }
+
+  const db = getDb();
+  const routine = and(eq(routines.id, data.id), eq(routines.owner, user.userId));
+  const [saved] = await db.update(routines)
+    .set({ reviews: sql`json_insert(${routines.reviews}, '$[#]', json(${JSON.stringify(round)}))` })
+    .where(and(routine, sql`NOT EXISTS (
+      SELECT 1 FROM json_each(${routines.reviews}) AS saved_round
+      WHERE json_extract(saved_round.value, '$.id') = ${round.id}
+    )`))
+    .returning({ reviews: routines.reviews });
+  if (saved) return respond(saved);
+
+  // A retry after a successful write returns the same history without appending again.
+  const [existing] = await db.select({ reviews: routines.reviews }).from(routines).where(routine);
+  return existing ? respond(existing) : respond({ error: "这条套路已删除，请刷新笔记本。" }, 404);
 }
 
 export async function DELETE(request: Request) {

@@ -1,0 +1,1 @@
+ALTER TABLE `routines` ADD `reviews` text DEFAULT '[]' NOT NULL;

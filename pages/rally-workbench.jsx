@@ -24,7 +24,7 @@ function Segments({ values, value, onChange, label }) {
 }
 
 function ServeRouteChoices({ draft, tails, checks, onSelect }) {
-  return <div className="rally-route-choices" role="group" aria-label="同一发球的接法线路">
+  return <div className="rally-route-choices" role="group" aria-label="同一发球的线路">
     {tails.map((tail, index) => {
       const state = checks[index]
       return <button type="button" key={index} aria-pressed={index === draft.routeIndex} disabled={!draft.steps[0]} onClick={() => onSelect(index)}>
@@ -33,6 +33,16 @@ function ServeRouteChoices({ draft, tails, checks, onSelect }) {
       </button>
     })}
   </div>
+}
+
+function AddServeRoute({ onAdd }) {
+  return <details className="rally-add-route">
+    <summary>新增线路<ChevronDown size={13} aria-hidden="true"/></summary>
+    <div className="rally-add-route-options">
+      <button type="button" onClick={() => onAdd({ keepReceive: true })}>换我方回球</button>
+      <button type="button" onClick={() => onAdd({ keepReceive: false })}>换对方接发</button>
+    </div>
+  </details>
 }
 
 function positionOnTable(p) {
@@ -292,6 +302,7 @@ export default function RallyWorkbench() {
   const [servePart, setServePart] = useState('family')
   const [dialog, setDialog] = useState(null), [manager, setManager] = useState(null), [message, setMessage] = useState(''), [records, setRecords] = useState([]), [adjustment, setAdjustment] = useState('read')
   const rally = useRef(null)
+  const focusNewRoute = useRef(false)
   const draft = drafts[mode]
   const results = useMemo(() => getAnalysis(draft), [draft])
   const status = useMemo(() => getStatus(draft, results), [draft, results])
@@ -340,8 +351,11 @@ export default function RallyWorkbench() {
     setServePart(null)
     setStancePreview(null)
   }
-  function addAlternative() {
-    update(value => addRoute(value))
+  function addAlternative(options) {
+    const nextDraft = addRoute(draft, options)
+    if (nextDraft === draft) return
+    focusNewRoute.current = true
+    update(() => nextDraft)
     setServePart(null)
   }
   function saveRoutes() {
@@ -375,6 +389,10 @@ export default function RallyWorkbench() {
       })
     }
     align()
+    if (focusNewRoute.current) {
+      focusNewRoute.current = false
+      rally.current.querySelector('.rally-card.open')?.focus()
+    }
     let frame
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame)
@@ -392,13 +410,13 @@ export default function RallyWorkbench() {
     const current = index === draft.active, shot = draft.steps[index], allowed = canVisit(draft, index, results)
     const heading = <span className="rally-card-title"><b className="rally-number">{index + 1}</b><strong>{titleAt(draft, index)}</strong></span>
     if (!current) return <button type="button" className={`rally-card closed${allowed ? '' : ' future'}`} disabled={!allowed} onClick={() => { update(value => goTo(value, index)); setServePart(null) }} aria-expanded="false" aria-label={`第${index + 1}板，${titleAt(draft, index)}`}>{heading}<span className="rally-summary">{shot ? shotName(shot, actorAt(draft, index), draft) : '待选择'}</span></button>
-    return <section className="rally-card open" aria-current="step" aria-label={`第${index + 1}板，${titleAt(draft, index)}，在${actorAt(draft, index) === 'me' ? '左' : '右'}侧选择`}>
+    return <section className="rally-card open" tabIndex={-1} aria-current="step" aria-label={`第${index + 1}板，${titleAt(draft, index)}，在${actorAt(draft, index) === 'me' ? '左' : '右'}侧选择`}>
       <header className="rally-card-heading">{heading}<span>轮到{roleName(actorAt(draft, index))}</span></header>
       <div className="rally-card-fields">{index === 0 ? <ServeEditor draft={draft} onChange={patch => update(value => updateServe(value, patch))} part={servePart} setPart={setServePart} setPreview={setStancePreview} /> : <DecisionEditor key={`${mode}-${draft.routeIndex}-${index}`} draft={draft} results={results} options={options} onChoose={choose} onCustom={() => setDialog('custom')} />}
         {status.error && <div className="rally-inline-error" role="alert"><p>{status.error}</p>{status.invalidIndex >= 0 && status.invalidIndex !== index && <button type="button" onClick={() => update(value => goTo(value, status.invalidIndex))}>返回第 {status.invalidIndex + 1} 板</button>}</div>}
       </div>
       <button className="rally-next" type="button" disabled={!status.ready || (index === TRACKS[mode].length - 1 && !status.complete)} onClick={next}>{index === TRACKS[mode].length - 1 ? <><Bookmark size={14}/>保存套路</> : <>{actorAt(draft, index + 1) === 'me' && <ArrowLeft size={14}/>}轮到{roleName(actorAt(draft, index + 1))}{actorAt(draft, index + 1) !== 'me' && <ArrowRight size={14}/>}</>}</button>
-      {index === 2 && canAddRoute && <div className="rally-route-actions rally-card-route-action"><button type="button" onClick={addAlternative}>＋ 再加一种接法</button></div>}
+      {index === 2 && canAddRoute && <div className="rally-route-actions rally-card-route-action"><AddServeRoute key={draft.routeIndex} onAdd={addAlternative}/></div>}
     </section>
   }
   function destination(index) {
@@ -408,10 +426,10 @@ export default function RallyWorkbench() {
     <main className="rally-main">
       <div className="rally-toolbar"><Segments label="分析模式" values={{ serve: '我发球', receive: '我接发' }} value={mode} onChange={changeMode}/><div className="rally-top-actions"><button type="button" aria-label="开始新套路" onClick={newRoutine}><RotateCcw size={16}/></button><button type="button" aria-label="双方设置" onClick={() => setDialog('players')}><Settings2 size={17}/></button></div></div>
       <div className="rally-context-actions"><button type="button" onClick={showIdeas}><Compass size={14}/>找新套路</button><button type="button" disabled={!draft.steps.length} onClick={() => { setAdjustment('read'); setDialog('court') }}>球路详情<ArrowRight size={13}/></button></div>
-      {(multiRoute || canAddRoute && draft.active !== 2) && <section className="rally-serve-routes" aria-label="同一发球，多种接法">
+      {(multiRoute || canAddRoute && draft.active !== 2) && <section className="rally-serve-routes" aria-label="同一发球，多条线路">
         {multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}
         <div className="rally-route-actions">
-          {canAddRoute && draft.active !== 2 && <button type="button" onClick={addAlternative}>＋ 再加一种接法</button>}
+          {canAddRoute && draft.active !== 2 && <AddServeRoute key={draft.routeIndex} onAdd={addAlternative}/>}
           {multiRoute && draft.steps[0] && <button type="button" onClick={() => {
             if (!draft.steps[1] || window.confirm(`从这条套路移除线路 ${draft.routeIndex + 1}？`)) update(removeRoute)
           }}>移除当前线路</button>}

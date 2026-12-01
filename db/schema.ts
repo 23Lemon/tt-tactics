@@ -7,6 +7,14 @@ type ServeStep = Target & {
   alternatives?: ResponseStep[][];
 };
 type Step = ServeStep | ResponseStep;
+type ReviewShot = { tech: string; zone: string };
+type RoundEntry = ReviewShot & (
+  | { kind: "receive"; rating: "常见" | "偶尔" }
+  | { kind: "receive"; count: number }
+  | { kind: "response"; rating: "高" | "中" | "低" }
+  | { kind: "response"; attempts: number; successes: number }
+);
+type RoundReview = { id: string; recordedAt: number; entries: RoundEntry[] };
 
 export const routines = sqliteTable("routines", {
   id: text("id").primaryKey(),
@@ -18,6 +26,7 @@ export const routines = sqliteTable("routines", {
   steps: text("steps", { mode: "json" }).$type<Step[]>().notNull(),
   category: text("category").notNull().default(""),
   note: text("note").notNull(),
+  reviews: text("reviews", { mode: "json" }).$type<RoundReview[]>().notNull().default([]),
   status: text("status", { enum: ["using", "practice"] }).notNull(),
   revision: integer("revision").notNull(),
   updatedAt: integer("updated_at").notNull(),
