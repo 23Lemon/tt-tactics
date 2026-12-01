@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Check, Copy, Download, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { handName, openingKey, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
-import { exportRoutine, exportRoutineLibrary, importRoutine, importLimit } from "../lib/table-tennis/sharing.mjs"
-import { deleteRoutine, listRoutines, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
+import { exportRoutine, exportRoutineLibrary } from "../lib/table-tennis/sharing.mjs"
+import { createRoutineId, deleteRoutine, listRoutines, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
 import { ReviewEditor, ReviewHistory } from "./routine-review.jsx"
 import RoutineCardPreview from "../app/routine-card.jsx"
 import NotebookRecord from "../app/routine-notebook-record.jsx"
+import RoutineImportForm from "../app/routine-import.jsx"
 import "./routines.css"
 
 const modeNames = { serve: "我发球", receive: "我接发" }
@@ -121,36 +122,17 @@ export function ShareRoutineDialog({ item, close }) {
 }
 
 export function ImportRoutineDialog({ close, onImported }) {
-  const [raw, setRaw] = useState("")
-  const [item, setItem] = useState(null)
-  const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-  const reading = useRef(0)
-  function preview(text) {
-    try { setItem(importRoutine(text)); setError("") }
-    catch (problem) { setItem(null); setError(problem.message) }
-  }
-  async function selectFile(file) {
-    if (!file) return
-    const sequence = ++reading.current
-    setRaw(""); setItem(null); setError("")
-    if (file.size > importLimit) { setError("文件超过 32 KB。"); return }
-    try { const text = await file.text(); if (sequence === reading.current) { setRaw(text); preview(text) } }
-    catch { if (sequence === reading.current) setError("文件读取失败，请重新选择。") }
-  }
-  async function save() {
-    if (!item || busy) return
-    setBusy(true); setError("")
-    try { const result = await saveRoutine(item, { asNew: true }); onImported(result) }
-    catch (problem) { setError(problem.message); setBusy(false) }
-  }
-  return <Modal title="导入套路" close={close} busy={busy}><div className="routine-form">
-    <label className="routine-field"><span>选择 JSON 文件</span><input aria-label="选择套路 JSON 文件" type="file" accept=".json,application/json" disabled={busy} onChange={event => selectFile(event.target.files?.[0])}/></label>
-    <label className="routine-field"><span>或粘贴 JSON</span><textarea aria-label="粘贴套路 JSON" value={raw} rows={5} spellCheck={false} maxLength={importLimit} disabled={busy} onChange={event => { reading.current++; setRaw(event.target.value); setItem(null); setError("") }} placeholder="粘贴球友分享的完整套路 JSON"/></label>
-    {item && <div className="routine-import-preview"><strong>{item.title}</strong><p className="routine-muted">{modeNames[item.mode]} · 我方{handName(item.myHand)} · 对手{handName(item.hand)}</p><RouteSummary item={item}/>{item.note && <p className="routine-note">{item.note}</p>}</div>}
-    {error && <p role="alert" className="routine-error">{error}</p>}
-    <div className="routine-actions">{item ? <button type="button" className="routine-button routine-primary" disabled={busy} onClick={save}><Check size={16}/>{busy ? "正在导入…" : "加入我的套路笔记本"}</button> : <button type="button" className="routine-button routine-primary" disabled={!raw.trim() || busy} onClick={() => preview(raw)}>预览套路</button>}</div>
-  </div></Modal>
+  return <Modal title="导入套路" close={close} busy={busy}>
+    <RoutineImportForm busy={busy} setBusy={setBusy} onImported={onImported}
+      saveSingle={(item, newId) => saveRoutine(item, { newId })} restoreBackup={restoreRoutineLibrary} createImportId={createRoutineId}
+      previewRoutine={item => <div className="routine-import-preview">
+        <strong>{item.title}</strong>
+        <p className="routine-muted">{modeNames[item.mode]} · 我方{handName(item.myHand)} · 对手{handName(item.hand)}</p>
+        <RouteSummary item={item}/>
+        {item.note && <p className="routine-note">{item.note}</p>}
+      </div>}/>
+  </Modal>
 }
 
 function RoundReviewDialog({ item, close, onSaved }) {
@@ -195,9 +177,8 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
   const [mode, setMode] = useState("all")
   const [category, setCategory] = useState("*")
   const [feedback, setFeedback] = useState("")
-  const [backupAction, setBackupAction] = useState(null)
+  const [exporting, setExporting] = useState(false)
   const [backupError, setBackupError] = useState("")
-  const backupInput = useRef(null)
   const sequence = useRef(0)
   const reload = useCallback(async () => {
     const current = ++sequence.current
@@ -237,38 +218,24 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
     setOverlay(null); setFeedback(message); setSearch(""); setMode("all"); setCategory("*"); reload()
   }
   async function exportAll() {
-    setBackupAction("export"); setBackupError(""); setFeedback("")
+    setExporting(true); setBackupError(""); setFeedback("")
     try {
       const items = await listRoutines()
       const date = new Date().toLocaleDateString("sv-SE")
       downloadJson(exportRoutineLibrary(items), `tt-tactics-${date}.json`)
       setFeedback(`已导出 ${items.length} 条套路（含笔记）。`)
     } catch (problem) { setBackupError(problem.message) }
-    finally { setBackupAction(null) }
-  }
-  async function importAll(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ""
-    if (!file) return
-    setBackupAction("import"); setBackupError(""); setFeedback("")
-    try {
-      const count = await restoreRoutineLibrary(await file.text())
-      imported(count ? `已添加 ${count} 条套路。` : "这份备份没有套路。")
-    } catch (problem) { setBackupError(problem.message) }
-    finally { setBackupAction(null) }
+    finally { setExporting(false) }
   }
   return <>
-    <Modal title="套路笔记本" close={onClose} busy={Boolean(backupAction)} wide>
+    <Modal title="套路笔记本" close={onClose} busy={exporting} wide>
       <div className="routine-library-heading">
         <p className="routine-muted">保存在当前浏览器。</p>
         <div className="routine-actions">
-          <button type="button" className="routine-button" disabled={Boolean(backupAction)}
-            onClick={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "import" }) }}><Upload size={16}/>导入单条</button>
-          <button type="button" className="routine-button" disabled={Boolean(backupAction)}
-            onClick={() => backupInput.current.click()}><Upload size={16}/>{backupAction === "import" ? "正在导入…" : "导入全部"}</button>
-          <button type="button" className="routine-button" disabled={pending || Boolean(backupAction) || !records.length}
-            onClick={exportAll}><Download size={16}/>{backupAction === "export" ? "正在导出…" : "导出全部"}</button>
-          <input ref={backupInput} type="file" accept=".json,application/json" hidden onChange={importAll}/>
+          <button type="button" className="routine-button" disabled={exporting}
+            onClick={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "import" }) }}><Upload size={16}/>导入套路</button>
+          <button type="button" className="routine-button" disabled={pending || exporting || !records.length}
+            onClick={exportAll}><Download size={16}/>{exporting ? "正在导出…" : "导出全部"}</button>
           <button type="button" className="routine-icon-button" aria-label="刷新套路笔记本" disabled={pending} onClick={reload}><RefreshCw size={17} className={pending ? "routine-spinning" : ""}/></button>
         </div>
       </div>
@@ -296,7 +263,7 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
       setOverlay(null)
     }}/>}
     {overlay?.type === "share" && <ShareRoutineDialog item={overlay.item} close={() => setOverlay(null)}/>}
-    {overlay?.type === "import" && <ImportRoutineDialog close={() => setOverlay(null)} onImported={() => imported("套路已导入。")}/>}
+    {overlay?.type === "import" && <ImportRoutineDialog close={() => setOverlay(null)} onImported={imported}/>}
     {overlay?.type === "category" && <CategoryDialog item={overlay.item} categories={categories} close={() => setOverlay(null)} onSaved={() => { setOverlay(null); setFeedback("分类已更新。"); reload() }}/>}
     {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setFeedback("套路已删除。"); reload() }}/>}
   </>

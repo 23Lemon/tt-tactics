@@ -45,15 +45,15 @@ export async function listRoutines() {
   } catch (error) { throw failure(error) }
 }
 
-export async function saveRoutine(value, { asNew = false } = {}) {
+export async function saveRoutine(value, { asNew = false, newId } = {}) {
   try {
     checkStorage()
     // Round-trip through the original sharing validator so saved and imported
     // records use the same contract, including continuous landing coordinates.
     const fields = importRoutine(exportRoutine({ ...value, note: value.note ?? "", status: value.status ?? "practice" }, true))
-    const update = Boolean(value.id) && !asNew
+    const update = Boolean(value.id) && !asNew && !newId
     if (update && (!Number.isInteger(value.revision) || value.revision < 1)) throw new Error("请从套路库重新打开这条套路，再保存修改。")
-    const body = { ...fields, id: update ? value.id : createRoutineId(), ...(update ? { revision: value.revision } : {}) }
+    const body = { ...fields, id: update ? value.id : newId ?? createRoutineId(), ...(update ? { revision: value.revision } : {}) }
     const response = await routineStore(update ? "PUT" : "POST", body)
     if (!response.item) throw new Error("未收到保存结果，请重新读取套路库确认。")
     notify()
