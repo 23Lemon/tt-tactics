@@ -1,21 +1,18 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronUp, Compass, Crosshair, Info, Library, RotateCcw, Settings2, UserRound, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronUp, Compass, Info, Library, RotateCcw, Settings2, UserRound, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../lib/table-tennis/rubbers.mjs'
-import { COURT, serveOrigin, secondBounceDescription, spinDescription } from '../lib/table-tennis/physics.mjs'
+import { secondBounceDescription, spinDescription } from '../lib/table-tennis/physics.mjs'
 import { assessStroke, techniqueDescription } from '../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../lib/table-tennis/repertoire.mjs'
 import { Modal, RouteSummary } from '../app/routine-controls.jsx'
-import Court from '../app/court.jsx'
+import { FlightDetails, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../app/use-preferences.js'
-import { TRACKS, PACES, SERVES, STRENGTHS, STROKES, actorAt, addRoute, applySteps, buildRoutineSteps, canVisit, checkRoutes, chooseStroke, createDraft, focusedStep, fromRoutine, getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, moveLanding, removeRoute, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { TRACKS, PACES, SERVES, STRENGTHS, STROKES, actorAt, addRoute, applySteps, buildRoutineSteps, canVisit, checkRoutes, chooseStroke, createDraft, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, moveLanding, removeRoute, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
 import { listRoutines, subscribeRoutines } from './storage.mjs'
 import './rally.css'
 
-const clamp = value => Math.max(0, Math.min(1, value))
-const laneLabels = { fh: '正手', mid: '中间', bh: '反手' }
-const depthLabels = { short: '短', long: '长' }
 const roleName = actor => actor === 'me' ? '我方' : '对手'
 const EMPTY_GROUPS = []
 
@@ -43,136 +40,6 @@ function AddServeRoute({ onAdd }) {
       <button type="button" onClick={() => onAdd({ keepReceive: false })}>换对方接发</button>
     </div>
   </details>
-}
-
-function positionOnTable(p) {
-  return [104 * p[1] / COURT.halfLength, 50 + 46 * p[0] / COURT.halfWidth]
-}
-
-function RallyFlight({ ball, receiver }) {
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  if (!ball?.points?.length) return null
-  const offset = receiver === 'me' ? 104 : 0
-  const xy = state => {
-    const [x, y] = positionOnTable(state.p)
-    return [x + offset, y]
-  }
-  const track = ball.points.map(xy)
-  const approach = track.filter(([x]) => x >= 0 && x <= 104)
-  const tip = Math.floor(approach.length * .7)
-  const arrow = tip > 0 ? approach.slice(tip - 1, tip + 1) : []
-  const rebound = ball.follow?.states.map(xy) ?? []
-  return <g pointerEvents="none">
-    <defs><clipPath id={'bounds' + id}><rect x="0" y="4" width="104" height="92"/></clipPath>
-      <marker id={'arrow' + id} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ffd686"/></marker></defs>
-    <g clipPath={'url(#bounds' + id + ')'} fill="none" stroke="#ffd686" strokeWidth="1.35">
-      <polyline points={track.join(' ')}/>
-      {arrow.length > 0 && <polyline points={arrow.join(' ')} markerEnd={'url(#arrow' + id + ')'}/>}
-      <polyline points={rebound.join(' ')} strokeDasharray="2 2" opacity=".8"/>
-    </g>
-  </g>
-}
-
-function TableSurface({ start = 0, row = -1, column = -1 }) {
-  return <>
-    <rect x={start} y="4" width="104" height="92" className="half-surface" />
-    {row >= 0 && column >= 0 && <rect x={start + column * 52} y={4 + row * 92 / 3} width="52" height={92 / 3} className="half-selected" />}
-    <path d={`M${start + 52} 4V96 M${start} ${4 + 92 / 3}h104 M${start} ${4 + 184 / 3}h104`} className="half-grid" vectorEffect="non-scaling-stroke" />
-    <rect x={start} y="4" width="104" height="92" className="half-outline" vectorEffect="non-scaling-stroke" />
-  </>
-}
-
-function OppositeHalf({ origin, ball, receiver }) {
-  const offset = receiver === 'me' ? 104 : 0
-  const start = receiver === 'me' ? 104 : -104
-  const edge = receiver === 'me' ? 208 : -104
-  const xy = point => {
-    const [x, y] = positionOnTable(point)
-    return [x + offset, y]
-  }
-  const contact = origin && xy(origin)
-  const track = ball?.points?.map(state => xy(state.p)) ?? []
-  const bounce = ball?.serviceBounce && xy(ball.serviceBounce)
-  const clip = 'stance' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  return <svg className="opposite-half" viewBox="0 0 104 100" aria-hidden="true">
-    <defs><clipPath id={clip}><rect x={start} y="4" width="104" height="92"/></clipPath></defs>
-    <TableSurface start={start}/>
-    {track.length > 1 && <polyline points={track.join(' ')} clipPath={`url(#${clip})`} fill="none" stroke="#ffd686" strokeWidth="1.35"/>}
-    {bounce && <circle cx={bounce[0]} cy={bounce[1]} r="1.9" fill="#ffd686"/>}
-    {contact && <><path d={`M${edge} ${contact[1]}H${contact[0]}`} stroke="#b78c4e" strokeWidth="1.25" strokeDasharray="1.5 1"/>
-      <circle cx={contact[0]} cy={contact[1]} r="3.4" fill="#f9b957" stroke="#324338" strokeWidth="1.1"/></>}
-  </svg>
-}
-
-function HoldCourtButton() {
-  const [holding, setHolding] = useState(false)
-  function holdPointer(event) {
-    if (event.button !== 0 || !event.isPrimary) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    setHolding(true)
-  }
-  function holdKey(event, active) {
-    if (event.key !== ' ' && event.key !== 'Enter') return
-    event.preventDefault()
-    setHolding(active)
-  }
-  return <button type="button" className="half-preview-button" aria-pressed={holding}
-    onPointerDown={holdPointer} onPointerUp={() => setHolding(false)} onPointerCancel={() => setHolding(false)}
-    onLostPointerCapture={() => setHolding(false)} onBlur={() => setHolding(false)}
-    onContextMenu={event => event.preventDefault()}
-    onKeyDown={event => holdKey(event, true)} onKeyUp={event => holdKey(event, false)}>
-    按住看全台
-  </button>
-}
-
-function HalfTable({ draft, index, onPoint, ball, choosingLanding }) {
-  const view = getLandingView(draft, index)
-  const me = view.receiver === 'me'
-  const current = index === draft.active
-  const ready = current && (index === 0 ? Boolean(draft.setup.family && draft.setup.spin) : Boolean(draft.steps[index]))
-  const selectedZone = zoneName(view.zone)
-  let landingLabel = selectedZone || '待选落点'
-  if (current && index === 0) {
-    if (!draft.setup.family) landingLabel = '请选择发球手法'
-    else if (!draft.setup.spin) landingLabel = '请选择旋转'
-    else if (!selectedZone) landingLabel = '请点选落点'
-  }
-  const row = view.zone ? view.lanes.indexOf(view.zone.split('-')[0]) : -1
-  const column = view.zone ? view.depths.indexOf(view.zone.split('-')[1]) : -1
-  const origin = index === 0 && draft.setup.family ? serveOrigin(draft.setup, actorAt(draft, 0), draft) : null
-  function pick(event) {
-    if (!ready) return
-    if (event.detail === 0) { onPoint(index, view.u ?? .5, view.v ?? .5); return }
-    const box = event.currentTarget.querySelector('svg').getBoundingClientRect()
-    onPoint(index, clamp((event.clientX - box.left) / box.width), clamp(((event.clientY - box.top) / box.height * 100 - 4) / 92))
-  }
-  function keydown(event) {
-    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
-    if (!ready || !direction) return
-    event.preventDefault()
-    const step = event.shiftKey ? .01 : .04
-    onPoint(index, clamp((view.u ?? .5) + direction[0] * step), clamp((view.v ?? .5) + direction[1] * step))
-  }
-  const graphic = <svg className="half-table-svg" viewBox="0 0 104 100" aria-hidden="true">
-    <TableSurface row={row} column={column}/>
-    <line x1={me ? 104 : 0} y1="1" x2={me ? 104 : 0} y2="99" className="half-net" vectorEffect="non-scaling-stroke" />
-    <RallyFlight ball={ball} receiver={view.receiver}/>
-    {view.u !== null && <circle cx={view.u * 104} cy={4 + view.v * 92} r="2.8" className={`half-dot${ball && !ball.valid ? ' half-dot-invalid' : ''}`} />}
-  </svg>
-  const table = <>{graphic}<OppositeHalf origin={origin} ball={ball} receiver={view.receiver}/>{ready && view.u === null && <Crosshair size={18} className="half-empty-marker" aria-hidden="true" />}</>
-  return <div className="rally-destination">
-    <figure className={`half-view ${choosingLanding ? 'choosing-landing' : ''} ${me ? 'half-me' : 'half-opponent'}`} aria-label={`${roleName(view.receiver)}${handName(view.hand)}半台，${landingLabel}`} data-recipient={view.receiver} data-zone={view.zone || ''} data-u={view.u ?? ''} data-v={view.v ?? ''}>
-      <div className="half-depths">{view.depths.map(depth => <span key={depth}>{depthLabels[depth]}</span>)}</div>
-      <div className="half-lanes">{view.lanes.map(lane => <span key={lane}>{laneLabels[lane]}</span>)}</div>
-      {current ? <button className="half-target" type="button" aria-label={index === 0 && !ready ? landingLabel : `在${roleName(view.receiver)}半台点选落点，当前${selectedZone || '未选择'}，方向键微调`} disabled={!ready} onClick={pick} onKeyDown={keydown}>
-        {table}
-      </button> : <div className="half-target">{table}</div>}
-      <div className="half-caption">
-        <strong className="half-zone-name" aria-live={current ? 'polite' : 'off'}>{landingLabel}</strong>
-        <HoldCourtButton/>
-      </div>
-    </figure>
-  </div>
 }
 
 function ServeEditor({ draft, onChange, part, setPart, setPreview }) {
@@ -301,6 +168,7 @@ export default function RallyWorkbench() {
   const [stancePreview, setStancePreview] = useState(null)
   const [servePart, setServePart] = useState('family')
   const [dialog, setDialog] = useState(null), [manager, setManager] = useState(null), [message, setMessage] = useState(''), [records, setRecords] = useState([]), [adjustment, setAdjustment] = useState('read')
+  const fromNotebook = useRef(false)
   const rally = useRef(null)
   const focusNewRoute = useRef(false)
   const draft = drafts[mode]
@@ -333,9 +201,11 @@ export default function RallyWorkbench() {
     setServePart(null)
     setAdjustment('read')
   }
-  function openRoutine(item, routeIndex = 0) {
+  function openRoutine(item, routeIndex = 0, boardIndex) {
     try {
-      const value = fromRoutine(item, routeIndex)
+      const loaded = fromRoutine(item, routeIndex)
+      const value = Number.isInteger(boardIndex) ? goTo(loaded, boardIndex) : loaded
+      fromNotebook.current = true
       setDrafts(old => ({ ...old, [item.mode]: value }))
       setMode(item.mode)
       setManager(null)
@@ -346,6 +216,21 @@ export default function RallyWorkbench() {
     } catch (error) { setMessage(error.message); return false }
   }
   function newRoutine() { if (draft.steps.length && !window.confirm('开始一条新套路？当前未保存的修改会清空。')) return; update(() => createDraft(mode, draft.myHand, draft.hand, draft.rubbers)); setServePart('family') }
+  function newFromNotebook(selectedMode) {
+    const nextMode = selectedMode === 'receive' || selectedMode === 'serve' ? selectedMode : mode
+    const previous = drafts[nextMode]
+    if (!previous.saved && (previous.steps.length || previous.setup.family) && !window.confirm('开始新套路并清空当前未保存的草稿？')) return
+    setDrafts(old => ({ ...old, [nextMode]: createDraft(nextMode, previous.myHand, previous.hand, previous.rubbers) }))
+    setMode(nextMode); setServePart('family'); setStancePreview(null); setAdjustment('read')
+    fromNotebook.current = true
+    setManager(null)
+  }
+  function savedRoutine(item) {
+    setDrafts(old => ({ ...old, [item.mode]: createDraft(item.mode, item.myHand, item.hand, item.steps[0].rubbers) }))
+    setServePart('family'); setMessage('已保存到套路笔记本'); refreshRecords()
+    setManager(fromNotebook.current ? 'library' : null)
+    fromNotebook.current = false
+  }
   function selectRoute(index) {
     update(value => switchRoute(value, index))
     setServePart(null)
@@ -376,9 +261,15 @@ export default function RallyWorkbench() {
     if (!rally.current) return
     function align() {
       rally.current?.querySelectorAll('.rally-turn').forEach(row => {
-        const source = row.querySelector('.rally-card'), destination = row.querySelector('.rally-destination'), table = row.querySelector('.half-table-svg'), arrow = row.querySelector('.rally-arrow')
+        const source = row.querySelector('.rally-card'), destination = row.querySelector('.rally-destination'), table = row.querySelector('.tt-plane'), arrow = row.querySelector('.rally-arrow')
         if (!source || !destination || !table || !arrow) return
         const s = source.getBoundingClientRect(), d = destination.getBoundingClientRect(), t = table.getBoundingClientRect()
+        if (row.classList.contains('show-stance') && stancePreview) {
+          const label = stancePreview.closest('label')
+          source.style.marginTop = '0px'
+          destination.style.marginTop = Math.max(0, (label?.getBoundingClientRect().top ?? s.top) - s.top - d.height - 5) + 'px'
+          return
+        }
         const tableCenter = t.top - d.top + t.height / 2
         const range = source.querySelector('.rally-serve-settings[open] input[type="range"]')?.closest('label')
         const preferredCenter = range ? range.getBoundingClientRect().top - s.top - t.height * .46 - 8 : s.height / 2
@@ -401,7 +292,7 @@ export default function RallyWorkbench() {
     observer.observe(rally.current)
     rally.current.querySelectorAll('.rally-card, .rally-destination').forEach(item => observer.observe(item))
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
-  }, [draft, options, status.error])
+  }, [draft, options, status.error, stancePreview])
 
   const saveDraft = { mode, myHand: draft.myHand, hand: draft.hand, steps: buildRoutineSteps(draft), ...(draft.saved ? { id: draft.saved.id, revision: draft.saved.revision, title: draft.saved.title, note: draft.saved.note, category: draft.saved.category, status: draft.saved.status } : {}) }
   const focus = focusedStep(draft)
@@ -420,7 +311,11 @@ export default function RallyWorkbench() {
     </section>
   }
   function destination(index) {
-    return draft.steps[index] || index === draft.active ? <HalfTable draft={draft} index={index} ball={results[index]} choosingLanding={!index && draft.active === 0 && !!draft.setup.spin && !servePart && !draft.setup.zone} onPoint={point}/> : <div/> }
+    if (!draft.steps[index] && index !== draft.active) return <div/>
+    return <WorkbenchLanding draft={draft} index={index} results={results} onPoint={point}
+      showStance={Boolean(stancePreview && index === 0 && draft.active === 0)}
+      onActivate={i=>{if(canVisit(draft,i,results)){update(value=>goTo(value,i));setServePart(null)}}}/>
+  }
   return <div className="rally-app">
     <header className="rally-topbar"><div className="rally-brand"><img src="./favicon.svg" width="26" height="26" alt=""/><strong>发接发套路分析</strong></div><button className="rally-library-button" type="button" onClick={() => setManager('library')}><Library size={17}/>套路笔记本</button></header>
     <main className="rally-main">
@@ -450,11 +345,11 @@ export default function RallyWorkbench() {
       <footer className="rally-page-footer"><span>{draft.saved ? (draft.active < 0 ? draft.saved.title : '正在编辑已存套路') : `${mode === 'serve' ? '三' : '四'}板衔接`}</span><button type="button" onClick={() => setDialog('about')}><Info size={13}/>关于推荐</button></footer>
     </main>
     {message && <div className="rally-toast" role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')} aria-label="关闭提示"><X size={16}/></button></div>}
-    <RoutineManager open={manager} onClose={() => setManager(null)} draftToSave={saveDraft} onOpen={openRoutine} onSaved={item => { setManager(null); setDrafts(old => ({ ...old, [item.mode]: createDraft(item.mode, item.myHand, item.hand, item.steps[0].rubbers) })); setServePart('family'); setMessage('已保存到套路笔记本'); refreshRecords() }}/>
+    <RoutineManager open={manager} onClose={() => setManager(null)} draftToSave={saveDraft} savedRoute={draft.routeIndex} savedStep={Math.max(0,focus)} onOpen={openRoutine} onNew={newFromNotebook} onSaved={savedRoutine}/>
     {dialog === 'custom' && <CustomTechnique draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
     {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} onHands={changeHands} onRubber={changeRubber} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <Modal title="找新套路" close={() => setDialog(null)} wide><div className="rally-ideas">{[['openers', '试试这些开局'], ['branches', '同一发球换种接法']].map(([key, title]) => <section key={key}><h3>{title}</h3>{ideas?.[key]?.length ? ideas[key].map((idea, i) => <article key={i}><RouteSummary mode={mode} hands={draft} steps={idea.steps}/><p>{idea.reason}</p><button type="button" className="rally-button" onClick={() => { update(value => applySteps(value, idea.steps)); setServePart(null); setDialog(null) }}>查看线路<ArrowRight size={14}/></button></article>) : <p className="rally-muted">当前条件暂无新组合。</p>}</section>)}</div></Modal>}
-    {dialog === 'court' && <Modal title="球路详情" close={() => setDialog(null)} wide>{multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}<div className="rally-full-court"><Court mode={mode} hands={draft} active={draft.active} setup={draft.setup} steps={draft.steps} focus={focus} readResults={results} visibleResults={projected} adjustment={adjustment} setAdjustment={setAdjustment} setZone={() => {}} editable={false} expanded setExpanded={() => {}}/></div></Modal>}
+    {dialog === 'court' && <Modal title="球路详情" close={() => setDialog(null)} wide>{multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}<div className="rally-full-court"><FlightDetails key={`${mode}/${draft.routeIndex}/${focus}/${adjustment}`} draft={draft} focus={focus} results={projected} original={results[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/></div></Modal>}
     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}><div className="rally-about"><p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p><p>推荐与球路由原站的技术规则和物理近似计算。具体排序是教学参考，需结合到位情况、器材和熟练度判断。</p><p>套路保存在当前浏览器，可用 JSON 与原版互相分享、导入。</p><a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a></div></Modal>}
   </div>
 }

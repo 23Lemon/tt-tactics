@@ -1,0 +1,354 @@
+import { useId } from 'react'
+import './rally-court.css'
+import { halfToPoint, pointToHalf } from './rally-domain.mjs'
+import { forehand, handName, playerHand, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { COURT } from '../lib/table-tennis/physics.mjs'
+
+// 用厘米绘制一张横向球台。半台只裁切视野。
+const half = COURT.halfLength * 100
+const width = half * 2
+const height = COURT.halfWidth * 200
+// 只压缩台外距离。台面仍按实际比例绘制并参与命中检测。
+const margin = 24
+function fitOutside(value, max) {
+  if (value >= 0 && value <= max) return value
+  const delta = value < 0 ? -value : value - max
+  const room = margin - 3
+  const offset = (room * delta) / (room + delta)
+  return value < 0 ? -offset : max + offset
+}
+const sides = ['me', 'opponent']
+const sideName = { me: '我方', opponent: '对手' }
+const laneName = { fh: '正手', mid: '中路', bh: '反手' }
+
+const halfStart = (side) => (side === 'me' ? 0 : half)
+const clamp = (n) => Math.max(0, Math.min(1, n))
+
+function position(shot, hands) {
+  const p = pointToHalf(shot.point, shot.receiver, hands)
+  return p && [halfStart(shot.receiver) + p.u * half, p.v * height]
+}
+export function projectWorld(p) {
+  return [fitOutside(half + p[1] * 100, width), fitOutside(height / 2 + p[0] * 100, height)]
+}
+
+export function pointAtWorldLanding(p, receiver, hands) {
+  const [x, y] = projectWorld(p)
+  return halfToPoint((x - halfStart(receiver)) / half, y / height, receiver, hands)
+}
+
+function zoneRect(side, zone, hands) {
+  if (!zone) return null
+  const [lane, length] = zone.split('-')
+  const topLane = forehand(side, hands) > 0 ? 'bh' : 'fh'
+  const row = lane === 'mid' ? 1 : lane === topLane ? 0 : 2
+  const rightColumn = (side === 'me') === (length === 'short')
+  return { x: halfStart(side) + (rightColumn ? half / 2 : 0), y: (height * row) / 3, width: half / 2, height: height / 3 }
+}
+function Net({ mesh }) {
+  return (
+    <g data-geometry="net" aria-hidden="true">
+      <g transform={`matrix(1,-.46,0,1,${half},0)`}>
+        <rect x="0" y="-1" width="3.5" height={height + 2} fill={`url(#${mesh})`} stroke="#aec2b4" strokeWidth=".64" />
+        <path d={`M0 -1V${height + 1}`} stroke="#899e90" strokeWidth=".9" />
+        <path d={`M3.5 -1V${height + 1}`} stroke="#e6eee7" strokeWidth="1" />
+      </g>
+    </g>
+  )
+}
+function Table({ id, activeZone, goal }) {
+  return (
+    <>
+      <defs>
+        <pattern id={id + 'mesh'} width="1.8" height="3" patternUnits="userSpaceOnUse">
+          <rect width="1.8" height="3" fill="#dae4dc" opacity=".17" />
+          <path d="M0 3V0H1.8" fill="none" stroke="#e4f0e7" strokeWidth=".42" opacity=".8" />
+        </pattern>
+        {[
+          ['idle', 'var(--tt-line)'],
+          ['focus', 'var(--tt-active)'],
+        ].map(([name, color]) => (
+          <marker
+            key={name}
+            id={id + name}
+            viewBox="0 0 8 8"
+            refX="4"
+            refY="4"
+            markerUnits="userSpaceOnUse"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto"
+          >
+            <path d="M0 0L8 4L0 8L2 4Z" fill={color} />
+          </marker>
+        ))}
+      </defs>
+      <rect width={width} height={height} fill="var(--tt-cloth)" />
+      {activeZone && <rect {...activeZone} fill="#506e58" opacity=".52" />}
+      <path className="tt-centre" d={`M0 ${height / 2}H${width}`} />
+      <path
+        className="tt-grid"
+        d={`M${half / 2} 0V${height} M${half * 1.5} 0V${height} M0 ${height / 3}H${width} M0 ${(height * 2) / 3}H${width}`}
+      />
+      <rect className="tt-border" x=".7" y=".7" width={width - 1.4} height={height - 1.4} />
+      {goal && (
+        <rect
+          x={goal.x + 1.8}
+          y={goal.y + 1.8}
+          width={goal.width - 3.6}
+          height={goal.height - 3.6}
+          rx="1"
+          fill="none"
+          stroke="var(--tt-active)"
+          strokeWidth="1.3"
+          strokeDasharray="3 3"
+        />
+      )}
+    </>
+  )
+}
+function LandingSpread({ points }) {
+  if (!points || points.length < 2) return null
+  const xs = points.map((p) => p[0]),
+    ys = points.map((p) => p[1])
+  const left = Math.min(...xs),
+    right = Math.max(...xs),
+    top = Math.min(...ys),
+    bottom = Math.max(...ys)
+  return (
+    <ellipse
+      cx={(left + right) / 2}
+      cy={(top + bottom) / 2}
+      rx={Math.max(4, (right - left) / 2 + 2)}
+      ry={Math.max(3, (bottom - top) / 2 + 2)}
+      fill="var(--tt-active)"
+      opacity=".18"
+    />
+  )
+}
+
+function Trails({ shots, active, hands, origin, tracks, id }) {
+  return (
+    <g>
+      {shots.map((shot, i) => {
+        const end = position(shot, hands)
+        const start = i ? position(shots[i - 1], hands) : origin
+        const track = tracks?.[i]
+        let path = track?.length > 1 ? track : null
+        if (!path && start && end) path = [start, end]
+        if (!path) return null
+        const selected = i === active
+        const k = Math.floor((path.length - 1) * 0.62)
+        const a = path[k],
+          b = path[k + 1]
+        const at = [a[0] + (b[0] - a[0]) * 0.62, a[1] + (b[1] - a[1]) * 0.62]
+        return (
+          <g key={i} data-segment={i}>
+            <polyline
+              className={'tt-path' + (selected ? ' tt-selected' : '')}
+              points={path.map((p) => p.join(',')).join(' ')}
+              strokeDasharray={shot.approx || shots[i - 1]?.approx ? '3 3' : undefined}
+            />
+            <path
+              d={`M${a}L${at}`}
+              fill="none"
+              stroke="transparent"
+              markerEnd={`url(#${id + (selected ? 'focus' : 'idle')})`}
+            />
+          </g>
+        )
+      })}
+    </g>
+  )
+}
+
+// 页面传入板次、数据和回调。坐标投影、球网、球路和输入行为由这里统一处理。
+export function RallyCourt({
+  shots,
+  active,
+  hands,
+  view = 'full',
+  origin = null,
+  tracks,
+  rebound,
+  goal,
+  label,
+  onSelect,
+  onAim,
+  labelSides = true,
+  playback,
+  flightMargin = false,
+  bounce,
+  spread,
+  target,
+}) {
+  const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
+  const shot = shots[active]
+  if (!shot) return null
+  const receiver = shot.receiver
+  const full = view === 'full'
+  const side = full ? 'full' : receiver,
+    from = full ? 0 : halfStart(side),
+    span = full ? width : half
+  const zone = zoneRect(receiver, shot.zone, hands)
+  const accessible = (name) => sideName[name] + handName(playerHand(name, hands))
+  const aimLeft = full && receiver === 'opponent' ? '50%' : '0'
+  const aimWidth = full ? '50%' : '100%'
+  function pick(e) {
+    const r = e.currentTarget.getBoundingClientRect()
+    const at = pointToHalf(shot.point, receiver, hands) || { u: 0.5, v: 0.5 }
+    const u = e.detail ? (e.clientX - r.left) / r.width : at.u
+    const v = e.detail ? (e.clientY - r.top) / r.height : at.v
+    onAim(halfToPoint(clamp(u), clamp(v), receiver, hands))
+  }
+  function onKey(e) {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+    if (!d) return
+    e.preventDefault()
+    const p = pointToHalf(shot.point, receiver, hands) || { u: 0.5, v: 0.5 },
+      delta = e.shiftKey ? 0.01 : 0.04
+    onAim(halfToPoint(clamp(p.u + d[0] * delta), clamp(p.v + d[1] * delta), receiver, hands))
+  }
+  const space = flightMargin && full ? margin : 0
+  const second = rebound?.at(-1)
+  return (
+    <div
+      className="tt-board"
+      style={{ '--tt-aspect': span + ' / ' + height, '--flight-padding': (100 * space) / (span + 2 * space) + '%' }}
+      data-rally-court=""
+      data-side={side}
+      data-receiver={receiver}
+      data-active={active}
+    >
+      {labelSides && (
+        <div className="tt-top">
+          {(full ? sides : [side]).map((s) => (
+            <span key={s}>
+              {sideName[s]}
+              <small>{handName(playerHand(s, hands))}</small>
+            </span>
+          ))}
+        </div>
+      )}
+      {!full && (
+        <div className="tt-depths" aria-hidden="true">
+          <span>{receiver === 'me' ? '长' : '短'}</span>
+          <span>{receiver === 'me' ? '短' : '长'}</span>
+        </div>
+      )}
+      <div className={space ? 'tt-frame flight-margin' : 'tt-frame'}>
+        <div className="tt-plane">
+          <svg
+            className="tt-map"
+            viewBox={`${from} 0 ${span} ${height}`}
+            role="img"
+            aria-label={`${full ? '整张球台' : accessible(side) + '半台'}，第${active + 1}板，${
+              label || zoneName(shot.zone) || '落点待选'
+            }`}
+          >
+            <defs>
+              <clipPath id={id + 'view'}>
+                <rect x={from - space} y={-space} width={span + 2 * space} height={height + 2 * space} />
+              </clipPath>
+            </defs>
+            <g clipPath={`url(#${id}view)`}>
+              <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)} />
+
+              <LandingSpread points={spread} />
+              <Trails shots={shots} active={active} hands={hands} origin={origin} tracks={tracks} id={id} />
+              {rebound?.length > 1 && (
+                <polyline
+                  points={rebound.map((p) => p.join(',')).join(' ')}
+                  fill="none"
+                  stroke="var(--tt-active)"
+                  strokeWidth="1.2"
+                  vectorEffect="non-scaling-stroke"
+                  strokeDasharray="3 3"
+                />
+              )}
+              {space > 0 && origin && (
+                <circle cx={origin[0]} cy={origin[1]} r="2.7" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                  <title>发球触球点</title>
+                </circle>
+              )}
+              {bounce && (
+                <circle cx={bounce[0]} cy={bounce[1]} r="1.8" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                  <title>发球本方第一跳</title>
+                </circle>
+              )}
+              {second && (
+                <circle cx={second[0]} cy={second[1]} r="2.1" fill="var(--tt-ball)" stroke="var(--tt-ink)">
+                  <title>后续落点</title>
+                </circle>
+              )}
+              {target && (
+                <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)" strokeDasharray="1.5 1.5">
+                  <title>计划落点</title>
+                </circle>
+              )}
+              {playback && <circle cx={playback[0]} cy={playback[1]} r="3" fill="var(--tt-ball)" stroke="var(--tt-ink)" />}
+            </g>
+            <Net mesh={id + 'mesh'} />
+          </svg>
+          {(full ? sides : [side]).map((s) => (
+            <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
+              {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l) => (
+                <span key={l}>{laneName[l]}</span>
+              ))}
+            </div>
+          ))}
+          {onAim && (
+            <button
+              type="button"
+              className="tt-aim"
+              style={{ left: aimLeft, width: aimWidth }}
+              onClick={pick}
+              onKeyDown={onKey}
+              aria-label={`在${sideName[receiver]}半台点选第${active + 1}板落点，当前${
+                zoneName(shot.zone) || '待选'
+              }，方向键微调`}
+            />
+          )}
+          {shots.map((s, i) => {
+            if (!full && s.receiver !== side) return null
+            const p = position(s, hands)
+            if (!p) return null
+            const style = { left: ((p[0] - from) / span) * 100 + '%', top: (p[1] / height) * 100 + '%' }
+            const selected = i === active,
+              name = `第${i + 1}板 ${s.name || ''} ${zoneName(s.zone) || ''}`
+            const common = {
+              className: 'tt-pin' + (selected ? ' tt-current' : ''),
+              style,
+              'data-shot': i,
+              'data-approx': Boolean(s.approx),
+              'data-x': p[0],
+              'data-y': p[1],
+            }
+            // 正在录入的半台全域可点。已有球点和目标落在一起时，点击也能记在原处。
+            return onSelect && !(onAim && s.receiver === receiver) ? (
+              <button
+                {...common}
+                key={i}
+                type="button"
+                aria-pressed={selected}
+                aria-label={name}
+                onClick={() => onSelect(i)}
+              >
+                <span>{i + 1}</span>
+              </button>
+            ) : (
+              <div {...common} key={i} role="img" aria-label={name}>
+                <span>{i + 1}</span>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+      {label && (
+        <div className="tt-foot">
+          <strong aria-live="polite">{label}</strong>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { ArrowLeft, Bookmark, Check, Copy, Download, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
-import { handName, openingKey, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
+import { Bookmark, ChevronRight, Copy, Download, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
+import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../lib/table-tennis/sharing.mjs"
 import { createRoutineId, deleteRoutine, listRoutines, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
-import { ReviewEditor, ReviewHistory } from "./routine-review.jsx"
 import RoutineCardPreview from "../app/routine-card.jsx"
-import NotebookRecord from "../app/routine-notebook-record.jsx"
+import NotebookDetail, { NotebookMenu } from "./notebook-detail.jsx"
 import RoutineImportForm from "../app/routine-import.jsx"
 import "./routines.css"
 
@@ -23,7 +22,7 @@ function downloadJson(json, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function Modal({ title, close, busy = false, wide = false, children }) {
+function Modal({ title, close, busy = false, wide = false, className = "", children }) {
   const element = useRef(null)
   const titleId = useId()
   useEffect(() => {
@@ -31,7 +30,7 @@ function Modal({ title, close, busy = false, wide = false, children }) {
     dialog.showModal()
     return () => { if (dialog.open) dialog.close() }
   }, [])
-  return <dialog ref={element} className={`routine-modal${wide ? " routine-wide" : ""}`} aria-labelledby={titleId}
+  return <dialog ref={element} className={`routine-modal ${className}${wide ? " routine-wide" : ""}`} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); if (!busy) close() }}
     onClick={event => { if (event.target === element.current && !busy) close() }}>
     <div className="routine-modal-content">
@@ -87,7 +86,7 @@ export function SaveRoutineDialog({ item, categories, close, onSaved }) {
       <label className="routine-field"><span>套路名称</span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy}/></label>
       <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
-      <label className="routine-field"><span>实战笔记 <small>选填</small></span><textarea aria-label="实战笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="记录使用条件、衔接和下次要改进的地方"/></label>
+      <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="记录使用条件、衔接和下次要改进的地方"/></label>
       {error && <p role="alert" className="routine-error">{error}</p>}
       <div className="routine-actions">{item.id && <button type="button" className="routine-button" disabled={busy || !form.title.trim()} onClick={() => save(true)}><Plus size={16}/>另存一条</button>}<button type="submit" className="routine-button routine-primary" disabled={busy || !form.title.trim()}><Bookmark size={16}/>{busy ? "正在保存…" : item.id ? "保存修改" : "保存新套路"}</button></div>
     </form>
@@ -110,7 +109,7 @@ export function ShareRoutineDialog({ item, close }) {
   }
   return <Modal title="分享套路" close={close}><div className="routine-form">
     <strong className="routine-share-title">{item.title}</strong>
-    {item.note && <label className="routine-check"><input type="checkbox" checked={includeNote} onChange={event => setIncludeNote(event.target.checked)}/>附上实战笔记</label>}
+    {item.note && <label className="routine-check"><input type="checkbox" checked={includeNote} onChange={event => setIncludeNote(event.target.checked)}/>附上套路笔记</label>}
     <textarea ref={output} className="routine-json" aria-label="套路 JSON" readOnly value={json} rows={7} spellCheck={false}/>
     <p className="routine-muted">球友可在原网站或此页面的套路笔记本导入这份 JSON。</p>
     <div className="routine-actions">
@@ -135,13 +134,6 @@ export function ImportRoutineDialog({ close, onImported }) {
   </Modal>
 }
 
-function RoundReviewDialog({ item, close, onSaved }) {
-  const [busy, setBusy] = useState(false)
-  return <Modal title="局后复盘" close={close} busy={busy}>
-    <ReviewEditor item={item} busy={busy} setBusy={setBusy} onSaved={onSaved}/>
-  </Modal>
-}
-
 function CategoryDialog({ item, categories, close, onSaved }) {
   const [category, setCategory] = useState(item.category || "")
   const [busy, setBusy] = useState(false)
@@ -163,16 +155,18 @@ function DeleteDialog({ item, close, onDeleted }) {
     try { await deleteRoutine(item); onDeleted() }
     catch (problem) { setError(problem.message); setBusy(false) }
   }
-  return <Modal title="删除这条套路？" close={close} busy={busy}><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">删除后无法恢复；需要保留时可先分享导出。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
+  return <Modal title="删除这条套路？" close={close} busy={busy}><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
 }
 
-export default function RoutineManager({ open, onClose, onOpen, draftToSave, onSaved }) {
+export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
   const view = open === true ? "library" : open
   const [records, setRecords] = useState([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [overlay, setOverlay] = useState(null)
-  const [reviewed, setReviewed] = useState(null)
+  const [cursor, setCursor] = useState(null)
+  const directory = useRef(null)
+  const listPosition = useRef(null)
   const [search, setSearch] = useState("")
   const [mode, setMode] = useState("all")
   const [category, setCategory] = useState("*")
@@ -188,34 +182,56 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
     finally { if (current === sequence.current) setPending(false) }
   }, [])
   useEffect(() => {
-    setFeedback("")
-    setBackupError("")
-    if (!view) { setOverlay(null); return }
-    reload()
-    const unsubscribe = subscribeRoutines(reload)
-    return () => { sequence.current++; unsubscribe() }
+    if (!view) return
+    let watching = true
+    const refresh = () => { if (watching) reload() }
+    queueMicrotask(refresh)
+    const unsubscribe = subscribeRoutines(refresh)
+    return () => { watching = false; unsubscribe() }
   }, [view, reload])
+  function closeLibrary() {
+    setOverlay(null); setFeedback(""); setBackupError(""); onClose()
+  }
   const categories = useMemo(() => [...new Set(records.map(item => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh")), [records])
-  const groups = useMemo(() => {
+  const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
-    const map = new Map()
-    for (const item of records) {
-      if (mode !== "all" && item.mode !== mode || category !== "*" && (item.category || "") !== category) continue
-      const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => `${shotName(step, shotActor(item.mode, index), item)} ${zoneName(step.zone)}`))
-      const text = [item.title, item.note, item.category, ...shots].join(" ").toLocaleLowerCase()
-      if (query && !text.includes(query)) continue
-      const key = openingKey(item.mode, item, item.steps[0])
-      if (!map.has(key)) map.set(key, [])
-      map.get(key).push(item)
-    }
-    return [...map.values()]
+    return records.filter(item => {
+      if ((mode !== "all" && item.mode !== mode) || (category !== "*" && (item.category || "") !== category)) return false
+      if (!query) return true
+      const shots = routineRoutes(item.steps).flatMap(route => route.map((s,i) => shotName(s,shotActor(item.mode,i),item)+" "+zoneName(s.zone)))
+      return [item.title,item.note,item.category,...shots].join(" ").toLocaleLowerCase().includes(query)
+    })
   }, [records, search, mode, category])
+  const selected = cursor && records.find(item=>item.id===cursor.id)
+  function selectItem(item) {
+    const dialog=directory.current?.closest("dialog")
+    listPosition.current={ id:item.id, top:dialog?.scrollTop || 0 }
+    setCursor({ id:item.id, route:0, step:0, tab:"route" })
+    requestAnimationFrame(()=>{if(dialog)dialog.scrollTop=0;dialog?.querySelector(".notebook-nav button")?.focus({preventScroll:true})})
+  }
+  function backToDirectory() {
+    setCursor(null)
+    requestAnimationFrame(()=>{
+      const row=[...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n=>n.dataset.routineId===listPosition.current?.id)
+      row?.focus({preventScroll:true})
+      const dialog=directory.current?.closest("dialog")
+      if(dialog)dialog.scrollTop=listPosition.current?.top || 0
+    })
+  }
   if (!view) return null
-  function saved(item) { onSaved?.(item); onClose?.() }
+  function saved(item) {
+    setRecords(previous=>[item,...previous.filter(r=>r.id!==item.id)])
+    setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
+    onSaved(item)
+  }
   if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
-  function openRecord(item, routeIndex) { if (onOpen?.(item, routeIndex) !== false) onClose?.() }
+  function libraryAction(type) {
+    if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
+    else if(type==="export")exportAll()
+    else reload()
+  }
   function imported(message) {
-    setOverlay(null); setFeedback(message); setSearch(""); setMode("all"); setCategory("*"); reload()
+    setOverlay(null); setCursor(null); setFeedback(message); setSearch(""); setMode("all"); setCategory("*"); reload()
   }
   async function exportAll() {
     setExporting(true); setBackupError(""); setFeedback("")
@@ -228,43 +244,52 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
     finally { setExporting(false) }
   }
   return <>
-    <Modal title="套路笔记本" close={onClose} busy={exporting} wide>
-      <div className="routine-library-heading">
-        <p className="routine-muted">保存在当前浏览器。</p>
-        <div className="routine-actions">
-          <button type="button" className="routine-button" disabled={exporting}
-            onClick={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "import" }) }}><Upload size={16}/>导入套路</button>
-          <button type="button" className="routine-button" disabled={pending || exporting || !records.length}
-            onClick={exportAll}><Download size={16}/>{exporting ? "正在导出…" : "导出全部"}</button>
-          <button type="button" className="routine-icon-button" aria-label="刷新套路笔记本" disabled={pending} onClick={reload}><RefreshCw size={17} className={pending ? "routine-spinning" : ""}/></button>
-        </div>
+    <Modal title="套路笔记本" close={closeLibrary} busy={exporting} wide className="notebook-dialog">
+      <div className="notebook-spread" data-detail={Boolean(selected)}>
+        <section ref={directory} className="notebook-directory" aria-label="套路目录">
+          <div className="notebook-directory-tools">
+            <label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索套路、技术或落点"/></label>
+            <NotebookMenu label="管理">
+              <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
+              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出全部</button>
+              <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
+            </NotebookMenu>
+          </div>
+          <div className="notebook-filters">
+            <div className="notebook-tabs" role="group" aria-label="筛选套路模式">{[["all","全部"],["serve","我发球"],["receive","我接发"]].map(([value,name])=>
+              <button type="button" key={value} aria-pressed={mode===value} onClick={()=>setMode(value)}>{name}</button>)}</div>
+            <select aria-label="按分类筛选" value={category} onChange={e=>setCategory(e.target.value)}>
+              <option value="*">全部分类</option><option value="">未分类</option>{categories.map(c=><option key={c}>{c}</option>)}
+            </select>
+          </div>
+          {error && <p className="routine-error" role="alert">{error} <button type="button" className="routine-text-button" onClick={reload}>重新读取</button></p>}
+          {backupError && <p className="routine-error" role="alert">{backupError}</p>}
+          {feedback && <p role="status" className="routine-feedback">{feedback}</p>}
+          {pending && !records.length && <p role="status">正在读取套路…</p>}
+          {!pending && !filtered.length && !error && <p className="routine-empty">{records.length ? "没有符合条件的套路" : "还没有保存的套路"}</p>}
+          {["using","practice"].map(status=>{
+            const group=filtered.filter(r=>r.status===status)
+            if(!group.length)return null
+            return <section className="notebook-directory-group" key={status}><h3>{statuses[status]} <small>{group.length}</small></h3>
+              {group.map(item=><button type="button" className="notebook-item" data-routine-id={item.id}
+                aria-current={selected?.id===item.id ? "true" : undefined} key={item.id} onClick={()=>selectItem(item)}>
+                <span><strong>{item.title}</strong><small>{modeNames[item.mode]} · {item.category||"未分类"} · {routineRoutes(item.steps).length} 条线路</small></span>
+                <ChevronRight size={17} aria-hidden="true"/>
+              </button>)}</section>
+          })}
+          <button type="button" className="routine-button routine-primary notebook-new" onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
+        </section>
+        {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor} onBack={backToDirectory}
+          onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex)=>setOverlay({type,item:selected,routeIndex})}
+          onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>
-      <div className="routine-library-controls"><div className="routine-segments" role="group" aria-label="筛选套路模式">{[["all", "全部"], ["serve", "我发球"], ["receive", "我接发"]].map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div><label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索名称、技术、落点或笔记"/></label><select aria-label="按分类筛选" value={category} onChange={event => setCategory(event.target.value)}><option value="*">全部分类</option><option value="">未分类</option>{category && category !== "*" && !categories.includes(category) && <option value={category}>{category}</option>}{categories.map(value => <option key={value} value={value}>{value}</option>)}</select></div>
-      {error && <p className="routine-error" role="alert">{error} <button type="button" className="routine-text-button" onClick={reload}>重新读取</button></p>}
-      {backupError && <p className="routine-error" role="alert">{backupError}</p>}
-      {feedback && <p role="status" className="routine-feedback">{feedback}</p>}
-      {pending && !records.length && <p className="routine-empty" role="status">正在读取套路…</p>}
-      {!pending && !groups.length && !error && <div className="routine-empty"><Bookmark size={27}/><h3>{records.length ? "没有符合条件的套路" : "还没有保存的套路"}</h3><p>{records.length ? "试试其他关键词或分类。" : "在球台选完三／四板后，就能保存一套套路。"}</p><button type="button" className="routine-button" onClick={onClose}><ArrowLeft size={16}/>返回球台</button></div>}
-      <div className="routine-groups">{groups.map(items => {
-        const first = items[0]
-        return <section className="routine-group" key={openingKey(first.mode, first, first.steps[0])}><header><div><small>{modeNames[first.mode]}</small><h3>{shotName(first.steps[0], shotActor(first.mode, 0), first)} <span>· {zoneName(first.steps[0].zone)}</span></h3></div><span>{items.length} 条</span></header>{items.map(item => <NotebookRecord key={item.id} item={item} onOpen={index => openRecord(item, index)}
-          onAction={(type, routeIndex) => setOverlay({ type, item, routeIndex })}>
-          <ReviewHistory reviews={item.reviews} recentlySaved={reviewed === item.id}/>
-        </NotebookRecord>)}</section>
-      })}</div>
     </Modal>
     {overlay?.type === "card" && <Modal title="套路卡片" close={() => setOverlay(null)}>
       <RoutineCardPreview item={overlay.item} initialRoute={overlay.routeIndex}/>
     </Modal>}
-    {overlay?.type === "review" && <RoundReviewDialog item={overlay.item} close={() => setOverlay(null)} onSaved={reviews => {
-      const id = overlay.item.id
-      setRecords(previous => previous.map(item => item.id === id ? { ...item, reviews } : item))
-      setReviewed(id)
-      setOverlay(null)
-    }}/>}
     {overlay?.type === "share" && <ShareRoutineDialog item={overlay.item} close={() => setOverlay(null)}/>}
     {overlay?.type === "import" && <ImportRoutineDialog close={() => setOverlay(null)} onImported={imported}/>}
     {overlay?.type === "category" && <CategoryDialog item={overlay.item} categories={categories} close={() => setOverlay(null)} onSaved={() => { setOverlay(null); setFeedback("分类已更新。"); reload() }}/>}
-    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setFeedback("套路已删除。"); reload() }}/>}
+    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setCursor(null); setFeedback("套路已删除。"); reload() }}/>}
   </>
 }

@@ -1,6 +1,6 @@
 import { validateSteps } from "../lib/table-tennis/catalog.mjs"
 
-import { validateRoundReview } from "../lib/table-tennis/round-review.mjs"
+import { changeRoundSummary, validateRoundReview } from "../lib/table-tennis/round-review.mjs"
 
 const storeName = "routines"
 
@@ -47,6 +47,15 @@ export async function routineStore(method = "GET", body) {
     const request = store.get(body.id)
     request.onsuccess = () => {
       const existing = request.result
+      if (method === "REVIEW_SUMMARY") {
+        try {
+          const before = existing?.reviews ?? []
+          const reviews = changeRoundSummary(before, body.roundId, body.previous, body.summary)
+          if (reviews !== before) store.put({ ...existing, reviews })
+          result = { reviews }
+        } catch (error) { failure = error; transaction.abort() }
+        return
+      }
       if (method === "REVIEW") {
         const round = validateRoundReview(body.round)
         if (!existing || !round) {

@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../lib/table-tennis/catalog.mjs"
-import { readReviewEntry, reviewKinds, reviewOptions, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
-import { saveRoundReview } from "./storage.mjs"
+import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
+import { createRoutineId, saveRoundReview, updateRoundSummary } from "./storage.mjs"
 
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" })
@@ -23,14 +23,14 @@ function entryFrom({ shot, values }) {
     : { ...shot, count: numberValue(values.count), attempts: numberValue(values.attempts), successes: numberValue(values.successes) })
 }
 
-function ReviewNumbers({ kind, values, onChange }) {
+function ReviewNumbers({ kind, values, onChange, allowZero = false }) {
   function numberInput(key, label, min) {
     return <label className="routine-field"><span>{label}</span><input type="number" min={min} step="1" inputMode="numeric"
       value={values[key]} onChange={event => onChange(key, event.target.value)}/></label>
   }
   return <div className="routine-review-numbers">{kind === "receive"
     ? numberInput("count", "出现次数", 1)
-    : <>{numberInput("attempts", "尝试次数", 1)}{numberInput("successes", "成功次数", 0)}</>}</div>
+    : <>{numberInput("attempts", "尝试次数", allowZero ? 0 : 1)}{numberInput("successes", "成功次数", 0)}</>}</div>
 }
 
 function ReviewFields({ shot, values, onChange }) {
@@ -66,7 +66,11 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, busy, setBusy, onSaved }) {
+export function ReviewEditor({ item, rally, defaultResponse, busy, setBusy, onSaved }) {
+  const [summary, setSummary] = useState("")
+  const [games, setGames] = useState("")
+  const [opportunity, setOpportunity] = useState("")
+  const [target, setTarget] = useState(defaultResponse ? reviewShotKey(defaultResponse) : "")
   const [kind, setKind] = useState(null)
   const [selected, setSelected] = useState(null)
   const [other, setOther] = useState({ tech: "", zone: "" })
@@ -75,12 +79,24 @@ export function ReviewEditor({ item, busy, setBusy, onSaved }) {
   const round = useRef(null)
   const panelId = useId()
   const options = reviewOptions(item)
+  const responses = options.filter(option => option.kind === "response")
+  const quickShot = responses.find(option => reviewShotKey(option) === target) ?? responses[0]
+  const quickKey = quickShot && reviewShotKey(quickShot)
+  const quick = draft[quickKey]?.values.format === "number" ? draft[quickKey].values : blank
   const draftRows = Object.values(draft).filter(row => isFilled(row.shot.kind, row.values))
   const shots = new Map([...options, ...draftRows.map(row => row.shot)]
     .filter(shot => shot.kind === kind).map(shot => [reviewShotKey(shot), shot]))
   const shot = selected === "other" ? other.tech && other.zone ? { kind, ...other } : null : shots.get(selected)
   const key = shot && reviewShotKey(shot)
   const values = draft[key]?.values ?? blank
+
+  const hasContent = Boolean(summary.trim() || draftRows.length || games || opportunity || rally)
+  function changeQuick(field, value) {
+    setDraft(previous => ({ ...previous, [quickKey]: { shot: quickShot, values: {
+      ...(previous[quickKey]?.values ?? blank), format: "number", [field]: value,
+    } } }))
+    setError("")
+  }
 
   function selectKind(value) {
     if (kind === value) {
@@ -99,18 +115,37 @@ export function ReviewEditor({ item, busy, setBusy, onSaved }) {
 
   async function submit(event) {
     event.preventDefault()
-    if (busy || !draftRows.length) return
-    const entries = draftRows.map(entryFrom)
+    if (busy || !hasContent) return
+    const invalid = event.currentTarget.querySelector("input:invalid, textarea:invalid")
+    if (invalid) {
+      invalid.closest("details")?.setAttribute("open", "")
+      invalid.reportValidity()
+      return
+    }
+    const entries = draftRows.filter(({shot,values}) => !(shot.kind === "response" && values.format === "number" &&
+      values.attempts === "0" && values.successes === "0" && (games || rally || summary.trim()))).map(entryFrom)
     if (entries.some(entry => !entry)) {
       setError("请填写完整次数。次数须为整数，尝试次数至少为 1，成功次数不能超过尝试次数。")
       return
     }
-    round.current ??= { id: crypto.randomUUID(), recordedAt: Date.now() }
+    const gameCount = games === "" ? undefined : numberValue(games)
+    const chances = opportunity === "" ? undefined : numberValue(opportunity)
+    if ((gameCount !== undefined && (!Number.isSafeInteger(gameCount) || gameCount < 1)) ||
+        (chances !== undefined && (!Number.isSafeInteger(chances) || gameCount === undefined || chances > gameCount ||
+          (chances === 0 && entries.some(entry => entry.attempts > 0))))) {
+      setError("请核对局数。有机会的局数须在 0 和总局数之间，并与尝试次数一致。")
+      return
+    }
+    round.current ??= { id: createRoutineId(), recordedAt: Date.now() }
     setBusy(true)
     setError("")
     try {
-      const reviews = await saveRoundReview(item.id, { ...round.current, entries })
-      onSaved(reviews)
+      const reviews = await saveRoundReview(item.id, {
+        ...round.current, entries, ...(summary.trim() ? { summary: summary.trim() } : {}),
+        ...(rally ? { rally } : {}), ...(gameCount !== undefined ? { games: gameCount } : {}),
+        ...(chances !== undefined ? { opportunityGames: chances } : {}),
+      })
+      onSaved(reviews, round.current.id)
     } catch (problem) {
       setError(problem.message)
     } finally {
@@ -119,7 +154,24 @@ export function ReviewEditor({ item, busy, setBusy, onSaved }) {
   }
 
   return <form className="routine-form" onSubmit={submit} noValidate>
-    <strong>{item.title}</strong>
+    <label className="routine-field notebook-summary"><strong>本次实战小结</strong>
+      <textarea value={summary} onChange={event=>setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
+        disabled={busy} placeholder="哪一板打出来了？下次想改哪一点？"/>
+    </label>
+    <details className="notebook-counts">
+      <summary>补记局数与次数 <small>选填</small></summary>
+      <fieldset disabled={busy}>
+        <div className="routine-review-numbers">
+          <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e=>setGames(e.target.value)}/></label>
+          <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e=>setOpportunity(e.target.value)}/></label>
+        </div>
+        {quickShot && <><label className="routine-field">统计目标<select value={quickKey} onChange={e=>setTarget(e.target.value)}>
+          {responses.map(option=><option key={reviewShotKey(option)} value={reviewShotKey(option)}>{reviewShotLabel(option)}</option>)}
+        </select></label>
+        <ReviewNumbers kind="response" allowZero values={quick} onChange={changeQuick}/></>}
+      </fieldset>
+    </details>
+    <details className="notebook-counts"><summary>记录其他接法或定性评价</summary>
     <fieldset className="routine-review-pick" disabled={busy}>
       {Object.entries(reviewKinds).map(([value, config]) => <div key={value} className="routine-review-choice">
         <button type="button" className="routine-button" aria-controls={`${panelId}-${value}`} aria-expanded={kind === value}
@@ -138,11 +190,11 @@ export function ReviewEditor({ item, busy, setBusy, onSaved }) {
           </div>}
         </div>
       </div>)}
-    </fieldset>
+    </fieldset></details>
     {error && <p role="alert" className="routine-error">{error}</p>}
     <div className="routine-actions">
-      <button type="submit" className="routine-button routine-primary" disabled={busy || !draftRows.length}>
-        {busy ? "正在保存…" : "保存本局"}
+      <button type="submit" className="routine-button routine-primary" disabled={busy || !hasContent}>
+        {busy ? "正在保存…" : "保存本次实战"}
       </button>
     </div>
   </form>
@@ -161,17 +213,52 @@ function ReviewEntries({ entries }) {
   </li>)}</ul>
 }
 
-export function ReviewHistory({ reviews, recentlySaved }) {
-  const roundsId = useId()
-  if (!reviews?.length) return null
+function SavedSummary({ itemId, round, onSaved }) {
+  const [edit, setEdit] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  async function save(event) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true); setError("")
+    try {
+      onSaved(await updateRoundSummary(itemId, round.id, edit.previous, edit.text.trim()))
+      setEdit(null)
+    } catch (problem) { setError(problem.message) }
+    finally { setBusy(false) }
+  }
+  if (!edit) return <div className="notebook-saved-note">
+    {round.summary && <p>{round.summary}</p>}
+    <button type="button" className="routine-text-button" onClick={()=>{
+      setError(""); setEdit({ previous: round.summary ?? "", text: round.summary ?? "" })
+    }}>{round.summary ? "编辑小结" : "补写小结"}</button>
+  </div>
+  return <form className="routine-form" onSubmit={save}>
+    <label className="routine-field">修改这次实战小结<textarea rows={3} maxLength={maxSummaryLength}
+      value={edit.text} onChange={e=>setEdit({ ...edit, text:e.target.value })} disabled={busy}/></label>
+    {error && <p className="routine-error" role="alert">{error}</p>}
+    <div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={()=>setEdit(null)}>取消</button>
+      <button className="routine-button routine-primary" disabled={busy || edit.text.trim() === edit.previous}>保存小结</button></div>
+  </form>
+}
+
+export function ReviewHistory({ item, recentlySaved, onSaved, onReplay }) {
+  const reviews = item.reviews ?? []
+  if (!reviews.length) return null
   const totals = summarizeReviews(reviews)
-  const rounds = [...reviews].sort((a, b) => b.recordedAt - a.recordedAt)
-  return <details className="routine-review-history" open={recentlySaved || undefined}>
-    <summary>复盘记录 · {rounds.length} 局</summary>
-    {totals.length > 0 && <div className="routine-review-totals"><h4>累计统计</h4><ReviewEntries entries={totals}/></div>}
-    <div className="routine-review-rounds">{rounds.map((round, index) => <details key={round.id} name={roundsId}>
-      <summary>第 {rounds.length - index} 局 · <time dateTime={new Date(round.recordedAt).toISOString()}>{dateFormat.format(round.recordedAt)}</time></summary>
-      <ReviewEntries entries={round.entries}/>
+  const rounds = [...reviews].sort((a,b)=>b.recordedAt-a.recordedAt)
+  const measured = reviews.filter(r=>r.games !== undefined)
+  const games = measured.reduce((sum,r)=>sum+r.games,0)
+  const chances = measured.reduce((sum,r)=>sum+(r.opportunityGames ?? 0),0)
+  return <section className="routine-review-history" aria-label="实战记录">
+    <h3>实战记录 · {rounds.length} 条</h3>
+    {games > 0 && <p className="routine-muted">覆盖 {games} 局{measured.every(r=>r.opportunityGames!==undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
+    {totals.length > 0 && <details className="routine-review-totals"><summary>累计统计</summary><ReviewEntries entries={totals}/></details>}
+    <div className="routine-review-rounds">{rounds.map(round=><details key={round.id} open={recentlySaved === round.id || undefined}>
+      <summary><time dateTime={new Date(round.recordedAt).toISOString()}>{dateFormat.format(round.recordedAt)}</time>{round.games ? ` · ${round.games} 局` : ""}{round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>}</summary>
+      {round.entries.length>0 && <ReviewEntries entries={round.entries}/>}
+      <SavedSummary itemId={item.id} round={round} onSaved={onSaved}/>
+      {round.rally && <button type="button" className="routine-text-button" onClick={()=>onReplay(round.id)}>回看这次球路</button>}
     </details>)}</div>
-  </details>
+  </section>
 }
