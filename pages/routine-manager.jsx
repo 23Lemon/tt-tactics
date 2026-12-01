@@ -12,6 +12,16 @@ import "./routines.css"
 const modeNames = { serve: "我发球", receive: "我接发" }
 const statuses = { practice: "想练", using: "在用" }
 
+// Records are replaced on reload, so edits and imports get fresh search text.
+const searchTextByRecord = new WeakMap()
+function routineSearchText(item) {
+  if (searchTextByRecord.has(item)) return searchTextByRecord.get(item)
+  const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => `${shotName(step, shotActor(item.mode, index), item)} ${zoneName(step.zone)}`))
+  const text = [item.title, item.note, item.category, ...shots].join(" ").toLocaleLowerCase()
+  searchTextByRecord.set(item, text)
+  return text
+}
+
 function downloadJson(json, filename) {
   const url = URL.createObjectURL(new Blob([json], { type: "application/json" }))
   const link = document.createElement("a")
@@ -201,9 +211,7 @@ export default function RoutineManager({ open, onClose, onOpen, draftToSave, onS
     const map = new Map()
     for (const item of records) {
       if (mode !== "all" && item.mode !== mode || category !== "*" && (item.category || "") !== category) continue
-      const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => `${shotName(step, shotActor(item.mode, index), item)} ${zoneName(step.zone)}`))
-      const text = [item.title, item.note, item.category, ...shots].join(" ").toLocaleLowerCase()
-      if (query && !text.includes(query)) continue
+      if (query && !routineSearchText(item).includes(query)) continue
       const key = openingKey(item.mode, item, item.steps[0])
       if (!map.has(key)) map.set(key, [])
       map.get(key).push(item)
