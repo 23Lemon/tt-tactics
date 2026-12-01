@@ -5,8 +5,8 @@ import { buildRoutineCard } from "../lib/table-tennis/routine-card.mjs"
 import { drawRoutineCard } from "./routine-card-canvas.mjs"
 import "./routine-card.css"
 
-export default function RoutineCardPreview({ item }) {
-  const [routeIndex, setRouteIndex] = useState(0)
+export default function RoutineCardPreview({ item, initialRoute = 0 }) {
+  const [routeIndex, setRouteIndex] = useState(initialRoute)
   const [preview, setPreview] = useState(null)
   const routes = routineRoutes(item.steps)
   const hasAlternatives = routes.length > 1
