@@ -1,6 +1,6 @@
 import {
   DEFAULT_POSITION, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  forehand, other, playerHand, pointZone, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  forehand, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
 } from '../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../lib/table-tennis/physics.mjs'
@@ -27,6 +27,7 @@ export function createDraft(mode = 'serve', myHand = 'right', hand = 'right', ru
   if (!handsAreValid(myHand) || !handsAreValid(hand)) throw new TypeError('持拍手设置无效。')
   return {
     mode, myHand, hand, rubbers: normalizeRubbers(rubbers) ?? {}, active: 0, saved: null,
+    routeIndex: 0, otherRoutes: [],
     setup: {
       family: '', spin: '', zone: '', strength: 'medium', pace: 'normal',
       position: DEFAULT_POSITION, distance: SERVE_DISTANCE.default,
@@ -72,6 +73,12 @@ export function updateServe(draft, changes) {
     setup.zone = pointZone(setup.point)
   }
   if (sameShot(draft.setup, setup)) return draft
+  // All branches share the opening. Keep the selected response when a
+  // temporary change (such as selecting a new serve family) clears the spin.
+  const pendingRoutes = draft.otherRoutes.length ? routeTails(draft) : null
+  if (pendingRoutes && !serveIsReady(setup)) return { ...draft, setup, active: 0, steps: [], pendingRoutes }
+  if (pendingRoutes) return { ...draft, setup, active: 0, pendingRoutes: null,
+    steps: [setup, ...pendingRoutes[draft.routeIndex]] }
   return { ...draft, setup, active: 0, steps: serveIsReady(setup) ? [{ ...setup, ...(setup.point ? { point: clonePoint(setup.point) } : {}) }] : [] }
 }
 
@@ -84,13 +91,14 @@ export function setHands(draft, changes) {
     }
   }
   if (Object.entries(patch).every(([key, value]) => draft[key] === value)) return draft
-  return { ...draft, ...patch, active: 0, steps: draft.steps.slice(0, 1) }
+  return { ...draft, ...patch, active: 0, steps: draft.otherRoutes.length ? draft.steps : draft.steps.slice(0, 1) }
 }
 
 export function setRubber(draft, actor, face, id) {
   if (rubberFor(draft, actor, face) === id) return draft
   const rubbers = normalizeRubbers({ ...draft.rubbers, [actor]: { ...draft.rubbers[actor], [face]: id } })
   if (!rubbers) throw new TypeError('请选择有效的胶皮。')
+  if (draft.otherRoutes.length) return { ...draft, rubbers }
   const firstChanged = draft.steps.findIndex((step, index) =>
     actorAt(draft, index) === actor && (index === 0 ? serveFace(step) : strokeFace(step.tech)) === face)
   return firstChanged < 0 ? { ...draft, rubbers } :
@@ -233,9 +241,55 @@ export function buildSteps(draft) {
   })
 }
 
+export function routeTails(draft) {
+  if (draft.pendingRoutes) return draft.pendingRoutes
+  const routes = [...draft.otherRoutes]
+  routes.splice(draft.routeIndex, 0, draft.steps.slice(1))
+  return routes
+}
+
+function selectTail(draft, tails, index, active) {
+  const otherRoutes = [...tails]
+  const [tail] = otherRoutes.splice(index, 1)
+  return { ...draft, active, routeIndex: index, otherRoutes, steps: [draft.steps[0], ...tail] }
+}
+
+export function switchRoute(draft, index) {
+  const tails = routeTails(draft)
+  if (!draft.steps[0] || !tails[index] || index === draft.routeIndex) return draft
+  return selectTail(draft, tails, index, tails[index].length < 2 ? tails[index].length + 1 : -1)
+}
+
+export function addRoute(draft, status = getStatus(draft)) {
+  const tails = routeTails(draft)
+  if (draft.mode !== 'serve' || !status.complete || tails.length >= MAX_SERVE_ROUTES || tails.some(tail => tail.length < 2)) return draft
+  return selectTail(draft, [...tails, []], tails.length, 1)
+}
+
+export function removeRoute(draft) {
+  const tails = routeTails(draft)
+  if (!draft.steps[0] || tails.length < 2) return draft
+  tails.splice(draft.routeIndex, 1)
+  const index = Math.min(draft.routeIndex, tails.length - 1)
+  return selectTail(draft, tails, index, Math.min(2, tails[index].length + 1))
+}
+
+export function checkRoutes(draft, current = getStatus(draft)) {
+  return routeTails(draft).map((tail, index) => index === draft.routeIndex ? current :
+    getStatus({ ...draft, active: -1, steps: draft.steps[0] ? [draft.steps[0], ...tail] : [] }))
+}
+
+export function buildRoutineSteps(draft) {
+  const steps = buildSteps(draft)
+  if (!steps.length || !draft.otherRoutes.length) return steps
+  const [primary, ...alternatives] = routeTails(draft)
+  return [{ ...steps[0], alternatives }, ...primary]
+}
+
 export function toRoutinePayload(draft, form) {
-  if (!getStatus(draft).complete) throw new TypeError('请先选完有效的整条线路。')
-  const steps = validateSteps(draft.mode, buildSteps(draft))
+  if (!getStatus(draft).complete) throw new TypeError(draft.otherRoutes.length ? '请先选完每条线路。' : '请先选完有效的整条线路。')
+  if (draft.otherRoutes.length && checkRoutes(draft).some(route => !route.complete)) throw new TypeError('请先选完每条线路。')
+  const steps = validateSteps(draft.mode, buildRoutineSteps(draft))
   if (!steps) throw new TypeError('线路包含无效的技术、旋转或落点。')
   const title = String(form.title ?? '').trim()
   const note = String(form.note ?? '').trim()
@@ -246,20 +300,24 @@ export function toRoutinePayload(draft, form) {
   return { mode: draft.mode, myHand: draft.myHand, hand: draft.hand, steps, title, note, category, status: form.status }
 }
 
-export function fromRoutine(item) {
+export function fromRoutine(item, routeIndex = 0) {
   if (!TRACKS[item?.mode]) throw new TypeError('无法识别这条套路的模式。')
   const steps = validateSteps(item.mode, item.steps)
   if (!steps) throw new TypeError('这条套路的线路不完整或格式无效。')
-  return {
+  const [[serve, ...primary], ...alternatives] = routineRoutes(steps)
+  const draft = {
     ...createDraft(item.mode, item.myHand ?? 'right', item.hand, steps[0].rubbers),
-    setup: steps[0], steps, active: -1, saved: item,
+    setup: serve, steps: [serve, ...primary], otherRoutes: alternatives.map(route => route.slice(1)),
+    active: -1, saved: item,
   }
+  return switchRoute(draft, routeIndex)
 }
 
 export function applySteps(draft, rawSteps) {
   const steps = validateSteps(draft.mode, rawSteps)
   if (!steps) throw new TypeError('无法应用这条线路。')
-  return { ...draft, rubbers: steps[0].rubbers ?? draft.rubbers, setup: steps[0], steps, active: 0, saved: null }
+  return { ...draft, rubbers: steps[0].rubbers ?? draft.rubbers, setup: steps[0], steps, active: 0, saved: null,
+    routeIndex: 0, otherRoutes: [], pendingRoutes: null }
 }
 
 export function getIdeas(draft, records = [], preferences = []) {

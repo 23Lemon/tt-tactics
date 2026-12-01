@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  actorAt, applySteps, buildSteps, canVisit, chooseStroke, createDraft, fromRoutine,
+  actorAt, addRoute, applySteps, buildSteps, canVisit, checkRoutes, chooseStroke, createDraft, fromRoutine,
   getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint,
-  moveLanding, pointToHalf, receiverAt, setHands, setRubber, stepCount, toRoutinePayload, updateServe,
+  moveLanding, pointToHalf, receiverAt, removeRoute, setHands, setRubber, stepCount, switchRoute, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
-import { pointZone, validateSteps } from '../lib/table-tennis/catalog.mjs'
+import { pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
 import { COURT, targetPoint } from '../lib/table-tennis/physics.mjs'
-import { exportRoutine, importRoutine } from '../lib/table-tennis/sharing.mjs'
+import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../lib/table-tennis/sharing.mjs'
 
 const form = { title: '侧下旋衔接', note: '接发后准备下一板', status: 'practice', category: '接发' }
 const approx = (a, b, epsilon = .00051) => assert.ok(Math.abs(a - b) <= epsilon, `${a} != ${b}`)
@@ -24,6 +24,38 @@ function finish(draft) {
   }
   return draft
 }
+
+test('同一发球的两条接法可独立编辑、保存、分享和核验', () => {
+  const original = finish(opening())
+  const old = toRoutinePayload(original, form)
+  assert.equal(JSON.parse(exportRoutine(old)).version, 1)
+  assert.deepEqual(importRoutine(exportRoutine(old, true)), old)
+  const extra = addRoute(original)
+  assert.equal(extra.active, 1)
+  assert.equal(extra.steps.length, 1)
+  assert.throws(() => toRoutinePayload(switchRoute(extra, 0), form), /每条线路/)
+  const other = getSuggestions(extra, 1).find(option => option.tech !== original.steps[1].tech)
+  assert.ok(other)
+  const multi = finish(chooseStroke(extra, 1, other))
+  assert.equal(multi.routeIndex, 1)
+  const payload = toRoutinePayload(multi, form)
+  assert.equal(JSON.parse(exportRoutine(payload)).version, 2)
+  assert.deepEqual(importRoutineLibrary(exportRoutineLibrary([old, payload])), [old, payload])
+  const stored = importRoutine(exportRoutine(payload, true))
+  const routes = routineRoutes(stored.steps)
+  assert.deepEqual(routes, [buildSteps(original), buildSteps(multi)])
+  const reopened = fromRoutine(stored, 1)
+  assert.equal(reopened.active, -1)
+  assert.ok(checkRoutes(reopened).every(route => route.complete))
+  assert.notDeepEqual(getAnalysis(reopened)[1].landing, getAnalysis(switchRoute(reopened, 0))[1].landing)
+  const moved = moveLanding(goTo(reopened, 1), 1, .98, .5)
+  assert.equal(moved.steps.length, 2)
+  assert.equal(checkRoutes(moved)[0].complete, true)
+  assert.equal(checkRoutes(moved)[1].complete, false)
+  assert.throws(() => toRoutinePayload(switchRoute(moved, 0), form), /每条线路/)
+  assert.deepEqual(toRoutinePayload(removeRoute(moved), form), old)
+  assert.equal(validateSteps('serve', [{ ...payload.steps[0], alternatives: [[other]] }, ...payload.steps.slice(1)]), null)
+})
 
 test('更换胶皮后重新推荐受影响的板次，并随套路保存和回读', () => {
   const inverted = updateServe(createDraft(), { family: 'plain', spin: 'under', zone: 'bh-long', position: -.8 })

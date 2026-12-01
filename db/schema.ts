@@ -1,10 +1,12 @@
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 type Target = { zone: string; point?: { lateral: number; depth: number } };
-type Step = Target & (
-  { family: string; spin: string; strength: string; position?: number; distance?: number; pace?: string } |
-  { tech: string; label?: string }
-);
+type ResponseStep = Target & { tech: string; label?: string };
+type ServeStep = Target & {
+  family: string; spin: string; strength: string; position?: number; distance?: number; pace?: string;
+  alternatives?: ResponseStep[][];
+};
+type Step = ServeStep | ResponseStep;
 
 export const routines = sqliteTable("routines", {
   id: text("id").primaryKey(),
