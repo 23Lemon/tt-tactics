@@ -52,25 +52,14 @@
   pointer-events: none;
 }
 .tt-board .tt-path,
-.tt-board .tt-border,
-.tt-board .tt-grid,
-.tt-board .tt-centre {
+.tt-board .tt-grid {
   fill: none;
   vector-effect: non-scaling-stroke;
-}
-.tt-board .tt-border {
-  stroke: var(--tt-mark);
-  stroke-width: 1.6;
 }
 .tt-board .tt-grid {
   stroke: var(--tt-grid);
   stroke-width: 0.72;
   stroke-dasharray: 2.3 3.3;
-}
-.tt-board .tt-centre {
-  stroke: var(--tt-mark);
-  stroke-opacity: 0.63;
-  stroke-width: 1;
 }
 .tt-board .tt-path {
   stroke: currentColor;
@@ -182,61 +171,89 @@
   padding: var(--flight-padding);
 }
 
-.notebook-destination {
+/* The editing row keeps a single full-sized court behind the active choices. */
+.rally-turn.current {
+  isolation: isolate;
+}
+.rally-turn.current > .rally-destination {
+  grid-area: 1 / 1 / 2 / -1;
+  width: 100%;
   min-width: 0;
-  width: 100%;
-}
-.rally-turn > .rally-card:first-child {
-  grid-area: 1/1;
-}
-.rally-turn > .rally-card:nth-child(3) {
-  grid-area: 1/3;
-}
-.rally-turn > .rally-arrow {
-  grid-area: 1/2;
-}
-.notebook-destination[data-receiver='me'] {
-  grid-area: 1/1;
-}
-.notebook-destination[data-receiver='opponent'] {
-  grid-area: 1/3;
-}
-.notebook-destination[data-receiver='me'] .tt-plane {
-  width: calc(100% + var(--rally-gutter) / 2);
-}
-.notebook-destination[data-receiver='opponent'] .tt-plane {
-  width: calc(100% + var(--rally-gutter) / 2);
-  margin-inline-start: calc(-1 * var(--rally-gutter) / 2);
-}
-.rally-exchanges:has(.notebook-destination)::before {
-  width: 2px;
-  left: 50%;
-  transform: none;
-  z-index: 0;
-  border: 0;
-  box-shadow: none;
-  background: var(--rally-hard);
-}
-.rally-turn.show-stance > .notebook-destination {
-  width: 100%;
-  z-index: 4;
+  z-index: 1;
   pointer-events: none;
 }
-.rally-turn.show-stance .tt-board {
-  width: calc(200% + var(--rally-gutter));
+.rally-turn.current > .rally-card:first-child { grid-area: 1 / 1; }
+.rally-turn.current > .rally-card:nth-child(3) { grid-area: 1 / 3; }
+.rally-turn.current > .rally-arrow {
+  grid-area: 1 / 2;
+  z-index: 4;
+  color: var(--court-focus);
 }
-.rally-turn.show-stance [data-receiver='opponent'] > .tt-board {
-  margin-inline-start: calc(-100% - var(--rally-gutter));
-}
-.rally-turn.show-stance .tt-top,
-.rally-turn.show-stance .tt-foot,
-.rally-turn.show-stance > .rally-arrow {
+.rally-turn.current > .rally-arrow svg { filter: drop-shadow(0 1px 1px #0a3028); }
+.rally-turn:has(.court-starter-switch) > .rally-arrow,
+.rally-turn.show-stance > .rally-arrow,
+.rally-turn.show-stance .rally-destination .tt-foot,
+.tt-board:has(.court-starter-switch) .tt-depths {
   visibility: hidden;
 }
-.rally-turn.show-stance .tt-plane {
-  width: 100%;
-  margin: 0;
+.rally-turn.current .rally-card {
+  width: calc(100% - 12px);
+  margin-inline: 6px;
+  background: color-mix(in srgb, var(--rally-paper) 90%, transparent);
+  box-shadow: 0 3px 12px #1e322430;
 }
+.rally-card-fields :is(.rally-incoming, .rally-choice-tools, .rally-serve-settings[open]) {
+  background: var(--rally-paper);
+  border-radius: 4px;
+  padding-inline: 4px;
+}
+.rally-destination :is(.tt-aim, .court-starter-switch) { pointer-events: auto; }
+.rally-destination :is(.tt-depths, .tt-foot) { width: 50%; }
+.rally-destination[data-receiver='opponent'] :is(.tt-depths, .tt-foot) { margin-left: auto; }
+.rally-destination .tt-depths { height: 19px; margin-bottom: 0; }
+.rally-destination .tt-foot {
+  justify-content: center;
+  text-align: center;
+  color: var(--rally-ink);
+  min-height: 21px;
+  padding-inline: 5px;
+  border-radius: 4px;
+}
+.rally-turn.show-stance > .rally-destination { z-index: 4; }
+
+.starting-court { margin: 0 3px 12px; padding-bottom: 12px; }
+.starting-court > p {
+  margin: 0 0 28px;
+  text-align: center;
+  color: var(--rally-muted);
+  font-size: 13px;
+}
+.tt-board .court-starter {
+  position: absolute;
+  inset: 0 50% 0 0;
+  z-index: 2;
+  display: grid;
+  place-content: center;
+  gap: 3px;
+  border: 0;
+  border-radius: 0;
+  padding: 4px;
+  color: var(--court-chalk);
+  background: transparent;
+  text-align: center;
+}
+.tt-board .court-starter.opponent { inset: 0 0 0 50%; }
+.court-starter:hover, .court-starter:focus-visible { background: #ffffff19; }
+.tt-board .court-starter:focus-visible { outline-color: var(--court-focus); outline-offset: -5px; }
+.court-starter strong, .court-starter small { background: var(--court-felt); border-radius: 3px; }
+.court-starter-initial strong { padding-inline: 4px; font-size: 19px; }
+.court-starter-initial small { padding-inline: 4px; color: var(--court-track); font-size: 12px; }
+.court-starter-switch strong { padding: 4px 7px; border: 1px solid #9dbeb0; font-size: 14px; }
+
+@media (max-width: 350px) {
+  .rally-turn.current .rally-card { width: calc(100% - 8px); margin-inline: 4px; }
+}
+
 .notebook-flight > :not(:first-child) {
   margin-top: 8px;
 }
@@ -266,77 +283,6 @@
 .tt-board .tt-pin-percent[data-below='true'] {
   bottom: auto;
   top: calc(50% + 12px);
-}
-
-.notebook-destination {
-  position: relative;
-}
-.rally-app .notebook-destination .half-preview-button {
-  justify-self: center;
-  min-height: 34px;
-  padding: 3px 12px;
-  border: 1px solid var(--rally-line);
-  border-radius: 5px;
-  background: var(--rally-paper);
-  color: var(--rally-accent);
-  font: inherit;
-  font-size: 12px;
-  touch-action: none;
-  user-select: none;
-  -webkit-touch-callout: none;
-}
-.notebook-destination .tt-foot {
-  justify-content: center;
-  text-align: center;
-}
-.notebook-destination[data-receiver='me'] :is(.half-preview-button, .tt-foot) {
-  position: relative;
-  left: calc(var(--rally-gutter) / 4);
-}
-.notebook-destination[data-receiver='opponent'] :is(.half-preview-button, .tt-foot) {
-  position: relative;
-  left: calc(-1 * var(--rally-gutter) / 4);
-}
-.notebook-hold-preview {
-  position: absolute;
-  top: var(--notebook-hold-top, 0px);
-  width: calc(200% + var(--rally-gutter));
-  z-index: 5;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 220ms ease;
-}
-.notebook-destination[data-receiver='me'] .notebook-hold-preview {
-  left: 0;
-}
-.notebook-destination[data-receiver='opponent'] .notebook-hold-preview {
-  right: 0;
-}
-.notebook-destination .notebook-hold-preview .tt-plane {
-  width: 100%;
-  margin: 0;
-}
-.notebook-destination[data-holding='true'] .notebook-hold-preview {
-  opacity: 1;
-}
-.rally-turn:has(.notebook-destination[data-holding='true']) > .rally-card {
-  opacity: .14;
-  filter: blur(2px);
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .notebook-hold-preview,
-  .rally-turn:has(.notebook-destination) > .rally-card {
-    transition: none;
-  }
-}
-
-.notebook-destination > .tt-board .tt-depths {
-  height: 19px;
-  margin-bottom: 0;
-}
-.notebook-destination {
-  --notebook-hold-top: 19px;
 }
 
 .tt-board[data-orientation='vertical'] {

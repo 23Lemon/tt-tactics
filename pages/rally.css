@@ -98,7 +98,7 @@
 .rally-topbar{background:var(--rally-soft)}
 .rally-top-actions{gap:6px}
 .rally-top-actions button{display:inline-flex;justify-content:center;gap:6px;padding:6px 10px;border:1px solid var(--rally-line);background:var(--rally-paper);color:var(--rally-ink);font-size:13px;white-space:nowrap}
-.rally-exchanges::before,.rally-exchanges:has(.notebook-destination)::before{content:none}
+.rally-exchanges::before{content:none}
 .rally-card-heading:focus{outline:none}
 .rally-step-summary{display:flex;align-items:center;gap:10px;text-align:left;width:100%;min-height:46px;padding:7px 11px;background:var(--rally-paper);border:1px solid var(--rally-line);border-radius:7px;color:var(--rally-ink);font-size:13px}
 .rally-step-summary:not(:disabled):hover{border-color:var(--rally-accent);background:var(--rally-selected)}
@@ -141,11 +141,12 @@
   .rally-top-actions svg{width:13px}
 }
 
-.rally-segments.rally-mode-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
-.rally-mode-picker button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;border-radius:7px;color:var(--rally-ink);font-size:14px}
-.rally-mode-picker button:hover{border-color:var(--rally-accent)}
-.rally-mode-picker span{font-size:13px;color:var(--rally-muted)}
-.rally-mode-picker button[aria-pressed=true] span{color:inherit}
+.rally-selected-mode{display:flex;align-items:center;justify-content:space-between;min-height:44px;margin-bottom:5px;color:var(--rally-accent)}
+.rally-selected-mode>div{display:flex;align-items:baseline;gap:7px}
+.rally-selected-mode span{color:var(--rally-muted);font-size:12px}
+.rally-selected-mode button{min-height:44px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:var(--rally-accent);font-weight:600;font-size:12px}
+.rally-selected-mode button:is(:hover,:focus-visible){background:var(--rally-selected)}
+.rally-restart-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .rally-toolbar .rally-context-actions{justify-content:flex-start;gap:14px;margin-top:0}
 .rally-toolbar .rally-context-actions button{white-space:nowrap}
 .rally-card-fields:last-child{padding-bottom:10px}

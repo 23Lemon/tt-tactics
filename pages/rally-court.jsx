@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import './rally-court.css'
+import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
 import { forehand, handName, playerHand, zoneName } from '../lib/table-tennis/catalog.mjs'
@@ -58,7 +59,7 @@ function Net({ mesh }) {
     </g>
   )
 }
-function Table({ id, activeZone, goal }) {
+function Table({ id, activeZone, goal, showGrid }) {
   return (
     <>
       <defs>
@@ -69,12 +70,11 @@ function Table({ id, activeZone, goal }) {
       </defs>
       <rect width={width} height={height} fill="var(--tt-cloth)" />
       {activeZone && <rect {...activeZone} fill="#506e58" opacity=".52" />}
-      <path className="tt-centre" d={`M0 ${height / 2}H${width}`} />
-      <path
+      {showGrid && <path
         className="tt-grid"
         d={`M${half / 2} 0V${height} M${half * 1.5} 0V${height} M0 ${height / 3}H${width} M0 ${(height * 2) / 3}H${width}`}
-      />
-      <rect className="tt-border" x=".7" y=".7" width={width - 1.4} height={height - 1.4} />
+      />}
+      <CourtMarkings width={width} height={height}/>
       {goal && (
         <rect
           x={goal.x + 1.8}
@@ -175,6 +175,8 @@ export function RallyCourt({
   spread,
   target,
   vertical = false,
+  presentation = 'overview',
+  sideControls,
 }) {
   const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
   const shot = shots[active]
@@ -182,6 +184,9 @@ export function RallyCourt({
   const receiver = shot.receiver
   const full = view === 'full'
   const portrait = full && vertical
+  const illustrated = presentation === 'entry'
+  const editing = presentation === 'editor'
+  const sidesWithLabels = full && !editing ? sides : [receiver]
   const side = full ? 'full' : receiver,
     from = full ? 0 : halfStart(side),
     span = full ? width : half
@@ -218,11 +223,12 @@ export function RallyCourt({
       data-receiver={receiver}
       data-orientation={portrait ? 'vertical' : undefined}
       data-active={active}
+      data-presentation={presentation}
     >
       {labelSides && (
         <div className="tt-top">{(portrait ? ['opponent'] : full ? sides : [side]).map(sideLabel)}</div>
       )}
-      {!full && (
+      {(!full || (editing && !flightMargin)) && (
         <div className="tt-depths" aria-hidden="true">
           <span>{receiver === 'me' ? '长' : '短'}</span>
           <span>{receiver === 'me' ? '短' : '长'}</span>
@@ -244,8 +250,11 @@ export function RallyCourt({
               </clipPath>
             </defs>
             <g transform={portrait ? `translate(0 ${span}) rotate(-90)` : undefined}>
+              {illustrated && <CourtUndercarriage width={width} height={height}/>}
               <g clipPath={`url(#${id}view)`}>
-                <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)} />
+                <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)}
+                  showGrid={presentation === 'overview' || flightMargin || Boolean(onAim)}/>
+                {illustrated && <CourtHiddenLeg width={width}/>}
 
                 <LandingSpread points={spread} />
                 {reference && (
@@ -300,16 +309,19 @@ export function RallyCourt({
                 )}
                 {playback && <circle cx={playback[0]} cy={playback[1]} r="3" fill="var(--tt-ball)" stroke="var(--tt-ink)" />}
               </g>
-              <Net mesh={id + 'mesh'} />
+              {presentation === 'overview'
+                ? <Net mesh={id + 'mesh'}/>
+                : <WorkbenchNet half={half} height={height} mesh={id + 'workbench-mesh'} illustrated={illustrated}/>}
             </g>
           </svg>
-          {!portrait && (full ? sides : [side]).map((s) => (
+          {!portrait && !illustrated && !sideControls && sidesWithLabels.map((s) => (
             <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
               {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l) => (
                 <span key={l}>{laneName[l]}</span>
               ))}
             </div>
           ))}
+          {sideControls}
           {onAim && (
             <button
               type="button"
