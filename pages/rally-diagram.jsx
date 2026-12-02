@@ -33,7 +33,30 @@ export function draftOrigin(draft) {
 
 const pathOf = (states) => states?.map((state) => projectWorld(state.p))
 
+function HoldCourtButton({ holding, setHolding }) {
+  function holdPointer(event) {
+    if (event.button !== 0 || !event.isPrimary) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setHolding(true)
+  }
+  function holdKey(event, active) {
+    if (event.key !== ' ' && event.key !== 'Enter') return
+    event.preventDefault()
+    setHolding(active)
+  }
+  return (
+    <button type="button" className="half-preview-button" aria-pressed={holding}
+      onPointerDown={holdPointer} onPointerUp={() => setHolding(false)}
+      onPointerCancel={() => setHolding(false)} onLostPointerCapture={() => setHolding(false)}
+      onBlur={() => setHolding(false)} onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => holdKey(event, true)} onKeyUp={(event) => holdKey(event, false)}>
+      按住看全台
+    </button>
+  )
+}
+
 export function WorkbenchLanding({ draft, index, onPoint, onActivate, results, showStance }) {
+  const [holding, setHolding] = useState(false)
   const shots = draftShots(draft).slice(0, index + 1),
     shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
@@ -48,23 +71,34 @@ export function WorkbenchLanding({ draft, index, onPoint, onActivate, results, s
     const { u, v } = pointToHalf(p, shot.receiver, draft)
     onPoint(index, u, v)
   }
+  const court = {
+    hands: draft,
+    shots,
+    active: index,
+    origin: draftOrigin(draft),
+    tracks: results.slice(0, index + 1).map((ball) => pathOf(ball?.points)),
+    rebound: pathOf(results[index]?.follow?.states),
+    bounce: index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null,
+  }
   return (
-    <div className="rally-destination notebook-destination" data-receiver={shot.receiver}>
+    <div className="rally-destination notebook-destination" data-receiver={shot.receiver} data-holding={holding && !showStance}>
       <RallyCourt
-        hands={draft}
-        shots={shots}
-        active={index}
+        {...court}
         view={showStance ? 'full' : 'half'}
         labelSides={showStance}
         label={label}
-        origin={draftOrigin(draft)}
-        tracks={results.slice(0, index + 1).map((ball) => pathOf(ball?.points))}
-        rebound={pathOf(results[index]?.follow?.states)}
         flightMargin={showStance}
-        bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
         onSelect={showStance ? undefined : onActivate}
-        onAim={ready && !showStance ? aim : undefined}
+        onAim={ready && !showStance && !holding ? aim : undefined}
       />
+      {!showStance && (
+        <>
+          <HoldCourtButton holding={holding} setHolding={setHolding} />
+          <div className="notebook-hold-preview" aria-hidden="true">
+            <RallyCourt {...court} labelSides={false} />
+          </div>
+        </>
+      )}
     </div>
   )
 }

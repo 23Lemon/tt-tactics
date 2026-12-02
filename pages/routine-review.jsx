@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../lib/table-tennis/catalog.mjs"
-import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
+import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
 import { createRoutineId, saveRoundReview, updateRoundSummary } from "./storage.mjs"
 
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
@@ -66,7 +66,7 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, onSaved }) {
+export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, onEdit, onSaved }) {
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
@@ -78,10 +78,10 @@ export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, on
   const round = useRef(null)
   const panelId = useId()
   const options = reviewOptions(item)
-  const quickKey = countTarget && reviewShotKey(countTarget)
+  const quickKey = countTarget && reviewEntryKey(countTarget)
   const quick = draft[quickKey]?.values.format === "number" ? draft[quickKey].values : blank
   const draftRows = Object.values(draft).filter(row => isFilled(row.shot.kind, row.values))
-  const shots = new Map([...options, ...draftRows.map(row => row.shot)]
+  const shots = new Map([...options, ...draftRows.filter(row => row.shot.board === undefined).map(row => row.shot)]
     .filter(shot => shot.kind === kind).map(shot => [reviewShotKey(shot), shot]))
   const shot = selected === "other" ? other.tech && other.zone ? { kind, ...other } : null : shots.get(selected)
   const key = shot && reviewShotKey(shot)
@@ -106,6 +106,7 @@ export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, on
   }
 
   function change(keyName, value) {
+    onEdit()
     setDraft(previous => ({ ...previous, [key]: { shot, values: { ...values, [keyName]: value } } }))
     setError("")
   }
@@ -150,7 +151,7 @@ export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, on
     }
   }
 
-  return <form className="routine-form" onSubmit={submit} noValidate>
+  return <form className="routine-form" onSubmit={submit} onChangeCapture={onEdit} noValidate>
     <label className="routine-field notebook-summary"><strong>本次实战小结</strong>
       <textarea value={summary} onChange={event=>setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
         disabled={busy} placeholder="哪一板打出来了？下次想改哪一点？"/>
@@ -204,8 +205,8 @@ function reviewValue(entry) {
 }
 
 function ReviewEntries({ entries }) {
-  return <ul className="routine-review-entries">{entries.map(entry => <li key={reviewShotKey(entry)}>
-    <span>{reviewKinds[entry.kind].name} · {reviewShotLabel(entry)}</span>
+  return <ul className="routine-review-entries">{entries.map(entry => <li key={reviewEntryKey(entry)}>
+    <span>{entry.board && `第 ${entry.board} 板 · `}{reviewKinds[entry.kind].name} · {reviewShotLabel(entry)}</span>
     <strong>{reviewValue(entry)}</strong>
   </li>)}</ul>
 }

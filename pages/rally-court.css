@@ -266,3 +266,74 @@
   bottom: auto;
   top: calc(50% + 12px);
 }
+
+.notebook-destination {
+  position: relative;
+}
+.rally-app .notebook-destination .half-preview-button {
+  justify-self: center;
+  min-height: 34px;
+  padding: 3px 12px;
+  border: 1px solid var(--rally-line);
+  border-radius: 5px;
+  background: var(--rally-paper);
+  color: var(--rally-accent);
+  font: inherit;
+  font-size: 12px;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.notebook-destination .tt-foot {
+  justify-content: center;
+  text-align: center;
+}
+.notebook-destination[data-receiver='me'] :is(.half-preview-button, .tt-foot) {
+  position: relative;
+  left: calc(var(--rally-gutter) / 4);
+}
+.notebook-destination[data-receiver='opponent'] :is(.half-preview-button, .tt-foot) {
+  position: relative;
+  left: calc(-1 * var(--rally-gutter) / 4);
+}
+.notebook-hold-preview {
+  position: absolute;
+  top: var(--notebook-hold-top, 0px);
+  width: calc(200% + var(--rally-gutter));
+  z-index: 5;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
+}
+.notebook-destination[data-receiver='me'] .notebook-hold-preview {
+  left: 0;
+}
+.notebook-destination[data-receiver='opponent'] .notebook-hold-preview {
+  right: 0;
+}
+.notebook-destination .notebook-hold-preview .tt-plane {
+  width: 100%;
+  margin: 0;
+}
+.notebook-destination[data-holding='true'] .notebook-hold-preview {
+  opacity: 1;
+}
+.rally-turn:has(.notebook-destination[data-holding='true']) > .rally-card {
+  opacity: .14;
+  filter: blur(2px);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .notebook-hold-preview,
+  .rally-turn:has(.notebook-destination) > .rally-card {
+    transition: none;
+  }
+}
+
+.notebook-destination > .tt-board .tt-depths {
+  height: 19px;
+  margin-bottom: 0;
+}
+.notebook-destination {
+  --notebook-hold-top: 19px;
+}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
-import { pointZone, responseRouteLabel, routineRoutes, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { patternKey, pointZone, responseRouteLabel, routineRoutes, zoneName } from '../lib/table-tennis/catalog.mjs'
 import { latestRatedRally, maxObservedShots } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
@@ -132,8 +132,16 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
   )
 }
 
-function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) {
-  const [observed, setObserved] = useState(() => Array(draft.steps.length).fill(null))
+function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocus, onSaved }) {
+  const [session, setSession] = useState(null)
+  const draft = session?.draft ?? currentDraft
+  const sessionItem = session?.item ?? item
+  function freezePlan() {
+    setSession((current) => current ?? { draft: currentDraft, item })
+  }
+  const planChanged = session && (!currentDraft || patternKey(sessionItem.mode, sessionItem, draft.steps) !==
+    patternKey(item.mode, item, currentDraft.steps))
+  const [observed, setObserved] = useState(() => Array(currentDraft?.steps.length ?? 0).fill(null))
   const [replayStep, setReplayStep] = useState(0)
   const [recent, setRecent] = useState(null)
   const [replay, setReplay] = useState(null)
@@ -142,12 +150,13 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
   const court = useRef(null)
   const historical = replay && item.reviews?.find((r) => r.id === replay)
   const archivedRally = historical?.rally
-  const hands = archivedRally || item
+  const hands = archivedRally || sessionItem
   const reference = useMemo(() => {
     // Old recorded rallies have no snapshot; never substitute today's plan on replay.
     const source = archivedRally ? archivedRally.plan && fromRoutine({ ...archivedRally, steps: archivedRally.plan }) : draft
     return source ? { shots: draftShots(source), origin: draftOrigin(source) } : undefined
   }, [archivedRally, draft])
+  if (!draft && !archivedRally) return <p role="status">这条线路已移除，请选择其他线路。</p>
   const raw = archivedRally?.shots ?? observed
   const shots = Array.from({ length: Math.max(raw.length, reference?.shots.length ?? 0) }, (_, i) => {
     const actual = raw[i]
@@ -163,27 +172,29 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
   const setStep = historical ? setReplayStep : onFocus
   const shot = shots[active],
     target = reference?.shots[active]
-  const technique = draft.steps[active]
+  const technique = draft?.steps[active]
   const countTarget = technique?.tech
     ? {
         kind: shot.receiver === 'opponent' ? 'response' : 'receive',
         tech: technique.tech,
         zone: technique.zone,
+        board: active + 1,
       }
     : null
 
   function changeShot(patch) {
     if (busy || historical) return
+    freezePlan()
     setObserved((current) => current.map((value, i) => (i === active ? { ...value, ...patch } : value)))
   }
   const hasRally = observed.some((s) => s?.label?.trim() || s?.point || s?.estimatedRate != null)
   const rally = hasRally
     ? {
-        mode: item.mode,
-        myHand: item.myHand ?? 'right',
-        hand: item.hand,
+        mode: sessionItem.mode,
+        myHand: sessionItem.myHand ?? 'right',
+        hand: sessionItem.hand,
         route: routeIndex,
-        plan: draft.steps,
+        plan: draft?.steps,
         shots: observed,
       }
     : undefined
@@ -195,7 +206,8 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
       setReplay(id)
       setReplayStep(active)
     }
-    setObserved(Array(draft.steps.length).fill(null))
+    setSession(null)
+    setObserved(Array(currentDraft?.steps.length ?? 0).fill(null))
     onFocus(0)
   }
   function viewRound(id) {
@@ -215,6 +227,9 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
             返回当前实战
           </button>
         </div>
+      )}
+      {!historical && planChanged && (
+        <p role="status" className="routine-feedback">套路已在另一处更新。这次实战仍按开始填写时的线路保存。</p>
       )}
       <div className="notebook-rate-layout">
         <div className="notebook-practice-court" ref={court}>
@@ -276,6 +291,7 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
                 type="button"
                 className="routine-text-button"
                 onClick={() => {
+                  freezePlan()
                   setObserved((values) => [...values, null])
                   setStep(observed.length)
                 }}
@@ -289,12 +305,13 @@ function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) 
       <div hidden={Boolean(historical)}>
         <ReviewEditor
           key={formKey}
-          item={item}
+          item={sessionItem}
           rally={rally}
           countTarget={countTarget}
           step={active}
           busy={busy}
           setBusy={setBusy}
+          onEdit={freezePlan}
           onSaved={save}
         />
         {recent && (
@@ -317,7 +334,9 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
   const planned = draftShots(draft).map((shot, i) => ({ ...shot, estimatedRate: lastRated?.shots[i]?.estimatedRate }))
   const step = Math.min(cursor.step, planned.length - 1),
     match = cursor.tab === 'round'
-  function choose(tab, nextRoute = route, nextStep = step) {
+  const practiceRoute = match && visited.includes(cursor.route) ? cursor.route : route
+  const practiceViews = Math.max(routes.length, ...visited.map((index) => index + 1))
+  function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
     if (tab === 'round') setVisited((previous) => (previous.includes(nextRoute) ? previous : [...previous, nextRoute]))
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
   }
@@ -366,10 +385,11 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
           实战
         </button>
       </div>
-      {routes.length > 1 && (
+      {(routes.length > 1 || practiceRoute >= routes.length) && (
         <label className="notebook-route">
           线路
-          <select aria-label="选择线路" value={route} onChange={(e) => choose(cursor.tab, Number(e.target.value), 0)}>
+          <select aria-label="选择线路" value={match ? practiceRoute : route} onChange={(e) => choose(cursor.tab, Number(e.target.value), 0)}>
+            {practiceRoute >= routes.length && <option value={practiceRoute}>原线路已移除</option>}
             {routes.map((r, i) => (
               <option key={i} value={i}>
                 {i + 1} / {routes.length}　{responseRouteLabel(r.slice(1), item) || '线路 ' + (i + 1)}
@@ -397,13 +417,13 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
         />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
       </div>
-      {routes.map((_, i) => {
-        if (!visited.includes(i) && !(match && route === i)) return null
+      {Array.from({ length: practiceViews }, (_, i) => {
+        if (!visited.includes(i) && !(match && practiceRoute === i)) return null
         return (
-          <div key={i} hidden={!match || route !== i}>
+          <div key={i} hidden={!match || practiceRoute !== i}>
             <PracticeView
               item={item}
-              draft={i === route ? draft : fromRoutine(item, i)}
+              draft={i === route ? draft : routes[i] ? fromRoutine(item, i) : undefined}
               routeIndex={i}
               focusStep={cursor.step}
               onFocus={(n) => choose('round', i, n)}
