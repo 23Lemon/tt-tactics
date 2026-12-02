@@ -85,6 +85,15 @@ export async function saveRoundReview(id, round) {
   } catch (error) { throw failure(error) }
 }
 
+export async function updateRoundSummary(id, roundId, previous, summary) {
+  try {
+    checkStorage()
+    const { reviews } = await routineStore("REVIEW_SUMMARY", { id, roundId, previous, summary })
+    notify()
+    return reviews
+  } catch (error) { throw failure(error) }
+}
+
 export async function deleteRoutine(item) {
   try {
     checkStorage()
