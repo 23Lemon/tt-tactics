@@ -14,6 +14,12 @@
 
 这些工程来自原工作区的 `stroke-preview/`，优先按名称查找更新后的用户文件。归档中原始数据、拟合参数和工程版本可以不同，使用时核对文件内的来源字段及保存时间。
 
+## 独立横拍模型
+
+在 Blender 中选择「文件 → 导入 → glTF 2.0」打开球拍。模型长约 257 mm、宽约 154 mm，原点在握柄中部，方便绑定到手骨。导入后，+X 沿拍柄指向柄尾，+Z 指向红色胶面的外侧。两张 1024 × 1024 贴图均内嵌在文件中。[下载球拍 GLB](../assets/models/creaform-paddle.glb)
+
+原作为 Creaform 3D 的 *Ping pong Paddle scanned with ACADEMIA 50*，按 CC BY 4.0 授权。本版本将扫描换算为米、对齐握点和拍面、合并网格，并用原扫描色彩和光泽通道生成金属度／粗糙度材质。保留了原有的 91,582 个三角面和 UV。[作者原作](https://sketchfab.com/3d-models/ping-pong-paddle-scanned-with-academia-50-43565fda2deb470fbe86e5561a2e1e4e) · [Objaverse 分发文件](https://huggingface.co/datasets/allenai/objaverse/blob/main/glbs/000-153/43565fda2deb470fbe86e5561a2e1e4e.glb) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ## 获取和检查
 
 随附的五个工程使用 Blender 5.1 文件格式，已用 Blender 5.1.1 验证。请用 Blender 5.1 或更新版本打开。
