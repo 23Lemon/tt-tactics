@@ -174,12 +174,14 @@ export function RallyCourt({
   bounce,
   spread,
   target,
+  vertical = false,
 }) {
   const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
   const shot = shots[active]
   if (!shot) return null
   const receiver = shot.receiver
   const full = view === 'full'
+  const portrait = full && vertical
   const side = full ? 'full' : receiver,
     from = full ? 0 : halfStart(side),
     span = full ? width : half
@@ -204,24 +206,21 @@ export function RallyCourt({
   }
   const space = flightMargin && full ? margin : 0
   const second = rebound?.at(-1)
+  const viewBox = portrait ? `0 0 ${height} ${span}` : `${from} 0 ${span} ${height}`
+  const courtAspect = portrait ? [height, span] : [span, height]
+  const sideLabel = name => <span key={name}>{sideName[name]} <small>{handName(playerHand(name, hands))}</small></span>
   return (
     <div
       className="tt-board"
-      style={{ '--tt-aspect': span + ' / ' + height, '--flight-padding': (100 * space) / (span + 2 * space) + '%' }}
+      style={{ '--tt-aspect': courtAspect.join(' / '), '--flight-padding': (100 * space) / (courtAspect[0] + 2 * space) + '%' }}
       data-rally-court=""
       data-side={side}
       data-receiver={receiver}
+      data-orientation={portrait ? 'vertical' : undefined}
       data-active={active}
     >
       {labelSides && (
-        <div className="tt-top">
-          {(full ? sides : [side]).map((s) => (
-            <span key={s}>
-              {sideName[s]}
-              <small>{handName(playerHand(s, hands))}</small>
-            </span>
-          ))}
-        </div>
+        <div className="tt-top">{(portrait ? ['opponent'] : full ? sides : [side]).map(sideLabel)}</div>
       )}
       {!full && (
         <div className="tt-depths" aria-hidden="true">
@@ -233,7 +232,7 @@ export function RallyCourt({
         <div className="tt-plane">
           <svg
             className="tt-map"
-            viewBox={`${from} 0 ${span} ${height}`}
+            viewBox={viewBox}
             role="img"
             aria-label={`${full ? '整张球台' : accessible(side) + '半台'}，第${active + 1}板，${
               label || zoneName(shot.zone) || '落点待选'
@@ -244,65 +243,67 @@ export function RallyCourt({
                 <rect x={from - space} y={-space} width={span + 2 * space} height={height + 2 * space} />
               </clipPath>
             </defs>
-            <g clipPath={`url(#${id}view)`}>
-              <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)} />
+            <g transform={portrait ? `translate(0 ${span}) rotate(-90)` : undefined}>
+              <g clipPath={`url(#${id}view)`}>
+                <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)} />
 
-              <LandingSpread points={spread} />
-              {reference && (
+                <LandingSpread points={spread} />
+                {reference && (
+                  <Trails
+                    shots={reference.shots}
+                    active={active}
+                    hands={hands}
+                    origin={reference.origin}
+                    ratedShots={showRates ? shots : undefined}
+                    layer="plan"
+                    observations={shots}
+                  />
+                )}
                 <Trails
-                  shots={reference.shots}
+                  shots={shots}
                   active={active}
                   hands={hands}
-                  origin={reference.origin}
+                  origin={origin}
+                  tracks={tracks}
                   ratedShots={showRates ? shots : undefined}
-                  layer="plan"
-                  observations={shots}
+                  layer={reference ? 'actual' : 'route'}
                 />
-              )}
-              <Trails
-                shots={shots}
-                active={active}
-                hands={hands}
-                origin={origin}
-                tracks={tracks}
-                ratedShots={showRates ? shots : undefined}
-                layer={reference ? 'actual' : 'route'}
-              />
-              {rebound?.length > 1 && (
-                <polyline
-                  points={rebound.map((p) => p.join(',')).join(' ')}
-                  fill="none"
-                  stroke="var(--tt-active)"
-                  strokeWidth="1.2"
-                  vectorEffect="non-scaling-stroke"
-                  strokeDasharray="3 3"
-                />
-              )}
-              {space > 0 && origin && (
-                <circle cx={origin[0]} cy={origin[1]} r="2.7" fill="var(--tt-active)" stroke="var(--tt-ink)">
-                  <title>发球触球点</title>
-                </circle>
-              )}
-              {bounce && (
-                <circle cx={bounce[0]} cy={bounce[1]} r="1.8" fill="var(--tt-active)" stroke="var(--tt-ink)">
-                  <title>发球本方第一跳</title>
-                </circle>
-              )}
-              {second && (
-                <circle cx={second[0]} cy={second[1]} r="2.1" fill="var(--tt-ball)" stroke="var(--tt-ink)">
-                  <title>后续落点</title>
-                </circle>
-              )}
-              {target && (
-                <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)" strokeDasharray="1.5 1.5">
-                  <title>计划落点</title>
-                </circle>
-              )}
-              {playback && <circle cx={playback[0]} cy={playback[1]} r="3" fill="var(--tt-ball)" stroke="var(--tt-ink)" />}
+                {rebound?.length > 1 && (
+                  <polyline
+                    points={rebound.map((p) => p.join(',')).join(' ')}
+                    fill="none"
+                    stroke="var(--tt-active)"
+                    strokeWidth="1.2"
+                    vectorEffect="non-scaling-stroke"
+                    strokeDasharray="3 3"
+                  />
+                )}
+                {space > 0 && origin && (
+                  <circle cx={origin[0]} cy={origin[1]} r="2.7" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                    <title>发球触球点</title>
+                  </circle>
+                )}
+                {bounce && (
+                  <circle cx={bounce[0]} cy={bounce[1]} r="1.8" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                    <title>发球本方第一跳</title>
+                  </circle>
+                )}
+                {second && (
+                  <circle cx={second[0]} cy={second[1]} r="2.1" fill="var(--tt-ball)" stroke="var(--tt-ink)">
+                    <title>后续落点</title>
+                  </circle>
+                )}
+                {target && (
+                  <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)" strokeDasharray="1.5 1.5">
+                    <title>计划落点</title>
+                  </circle>
+                )}
+                {playback && <circle cx={playback[0]} cy={playback[1]} r="3" fill="var(--tt-ball)" stroke="var(--tt-ink)" />}
+              </g>
+              <Net mesh={id + 'mesh'} />
             </g>
-            <Net mesh={id + 'mesh'} />
           </svg>
-          {(full ? sides : [side]).map((s) => (
+          {!portrait && (full ? sides : [side]).map((s) => (
             <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
               {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l) => (
                 <span key={l}>{laneName[l]}</span>
@@ -329,8 +330,8 @@ export function RallyCourt({
             const rate = s.estimatedRate,
               selected = i === active
             const style = {
-              left: ((p[0] - from) / span) * 100 + '%',
-              top: (p[1] / height) * 100 + '%',
+              left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
+              top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
               ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
             }
             const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
@@ -376,6 +377,7 @@ export function RallyCourt({
           })}
         </div>
       </div>
+      {portrait && labelSides && <div className="tt-top tt-bottom">{sideLabel('me')}</div>}
       {label && (
         <div className="tt-foot">
           <strong aria-live="polite">{label}</strong>

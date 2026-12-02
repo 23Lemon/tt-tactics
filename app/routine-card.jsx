@@ -1,50 +1,63 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Download } from "lucide-react"
-import { responseRouteLabel, routineRoutes } from "../lib/table-tennis/catalog.mjs"
-import { buildRoutineCard } from "../lib/table-tennis/routine-card.mjs"
+import { responseRouteLabel, routineRoutes, zoneName } from "../lib/table-tennis/catalog.mjs"
+import { routineCardTitle } from "../lib/table-tennis/routine-card.mjs"
+import { RallyCourt } from "../pages/rally-court.jsx"
+import { notebookRoute } from "../pages/rally-diagram.jsx"
 import { drawRoutineCard } from "./routine-card-canvas.mjs"
 import "./routine-card.css"
 
-export default function RoutineCardPreview({ item, initialRoute = 0 }) {
+export default function RoutineCardPreview({ item, initialRoute = 0, initialStep = 0 }) {
   const [routeIndex, setRouteIndex] = useState(initialRoute)
+  const [step, setStep] = useState(initialStep)
   const [preview, setPreview] = useState(null)
-  const routes = routineRoutes(item.steps)
+  const court = useRef(null)
+  const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
   const hasAlternatives = routes.length > 1
+  const model = useMemo(() => notebookRoute(item, routeIndex), [item, routeIndex])
+  const active = Math.min(step, model.shots.length - 1)
+  const title = routineCardTitle(item.mode, routes[routeIndex][0])
+  const label = `第${active + 1}板 · ${model.shots[active].name} · ${zoneName(model.shots[active].zone)}`
 
   useEffect(() => {
-    let active = true
+    let cancelled = false
     let url
-    try {
-      const card = buildRoutineCard(item, routeIndex)
-      const canvas = document.createElement("canvas")
-      drawRoutineCard(canvas, card)
-      canvas.toBlob(blob => {
-        if (!active) return
-        if (!blob) {
-          setPreview({ error: "无法生成图片，请重新打开卡片试一次。" })
-          return
-        }
+    async function render() {
+      try {
+        const blob = await drawRoutineCard(court.current, {
+          title,
+          subtitle: [item.mode === "serve" ? "我发球" : "我接发", item.category || "未分类",
+            item.status === "using" ? "在用" : "想练", hasAlternatives && `线路 ${routeIndex + 1} / ${routes.length}`].filter(Boolean).join(" · "),
+          ...model, active, label,
+        })
+        if (cancelled) return
         url = URL.createObjectURL(blob)
         setPreview({
           url,
-          filename: `${card.title}${hasAlternatives ? `-线路${routeIndex + 1}` : ""}.png`,
-          description: [card.title, ...card.rows.map(row => `${row.role} ${row.technique} ${row.target}`)].join("。"),
+          filename: `${title}${hasAlternatives ? `-线路${routeIndex + 1}` : ""}.png`,
+          description: [title, ...model.shots.map(shot => `${shot.name} ${zoneName(shot.zone)}`)].join("。"),
         })
-      }, "image/png")
-    } catch (error) {
-      setPreview({ error: error.message || "暂时无法生成套路卡片。" })
+      } catch (error) {
+        if (!cancelled) setPreview({ error: error.message || "暂时无法生成套路卡片。" })
+      }
     }
+    render()
     return () => {
-      active = false
+      cancelled = true
       if (url) URL.revokeObjectURL(url)
     }
-  }, [item, routeIndex, hasAlternatives])
+  }, [item, model, active, label, title, routeIndex, hasAlternatives, routes.length])
 
   return <div className="routine-card-preview">
+    <div className="routine-card-court-source" aria-hidden="true" ref={court}>
+      <RallyCourt hands={item} shots={model.shots} active={active} origin={model.origin}
+        showRates={model.showRates} label={label}/>
+    </div>
     {hasAlternatives && <label className="routine-field routine-card-route">
       <span>选择线路</span>
       <select value={routeIndex} onChange={event => {
         setPreview(null)
+        setStep(0)
         setRouteIndex(Number(event.target.value))
       }}>
         {routes.map((route, index) => <option key={index} value={index}>

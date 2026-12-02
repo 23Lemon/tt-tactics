@@ -1,33 +1,25 @@
-:root {
+.rally-app {
   color-scheme: light;
-  --book-paper: #fffaf0;
-  --book-directory: #f6eddd;
-  --book-cover: #405c45;
-  --book-ink: #26312a;
-  --book-muted: #566052;
-  --book-rule: #d8c8ac;
-  --book-selected: #e8eadc;
-  --book-action: #264f3d;
-  --court-felt: #263a32;
+  --rally-paper: #ffffff;
+  --rally-soft: #f6f8f6;
+  --rally-line: #dce5de;
+  --rally-hard: #839589;
+  --rally-selected: #e7efe9;
+  --rally-accent: #2c5b49;
+  --rally-ink: #20352d;
+  --rally-muted: #5f6f67;
+  --book-paper: var(--rally-paper);
+  --book-directory: var(--rally-soft);
+  --book-cover: var(--rally-accent);
+  --book-ink: var(--rally-ink);
+  --book-muted: var(--rally-muted);
+  --book-rule: var(--rally-line);
+  --book-selected: var(--rally-selected);
+  --book-action: var(--rally-accent);
+  --court-felt: #23483e;
   --court-chalk: #e9efe6;
-  --court-track: #c9d5cb;
-  --court-focus: #f6d18a;
-  --rally-ink: var(--book-ink);
-  --rally-muted: var(--book-muted);
-  --rally-line: var(--book-rule);
-  --rally-hard: #879280;
-  --rally-soft: var(--book-directory);
-  --rally-selected: var(--book-selected);
-  --rally-paper: var(--book-paper);
-  --rally-accent: var(--book-action);
-}
-.rally-app,
-.rally-app .modal {
-  background: var(--book-paper);
-  color: var(--book-ink);
-}
-.rally-app .rally-topbar {
-  background: var(--book-directory);
+  --court-track: #c0d3c8;
+  --court-focus: #f2c778;
 }
 .rally-app .rally-field-toggle[aria-expanded='true'] {
   background: var(--book-selected);
@@ -564,3 +556,38 @@
     min-height: 44px;
   }
 }
+
+.notebook-directory-tools { flex-wrap: wrap; }
+.notebook-directory-tools .routine-search { flex: 1 1 160px; }
+.notebook-directory-tools .notebook-organize { flex: none; padding-inline: 10px; }
+.notebook-organizer {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  margin-block: 10px;
+  border: 1px solid var(--book-rule);
+  border-radius: 8px;
+  background: var(--book-paper);
+}
+.notebook-selection-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+}
+.notebook-selection-tools strong { margin-inline-end: auto; }
+.notebook-directory .notebook-select-item {
+  justify-content: start;
+  cursor: pointer;
+}
+.notebook-select-item:has(input:checked) {
+  background: var(--book-selected);
+  border-color: var(--book-action);
+}
+.notebook-select-item input {
+  flex: none;
+  inline-size: 17px;
+  block-size: 17px;
+  accent-color: var(--book-action);
+}
+.notebook-new[hidden] { display: none; }

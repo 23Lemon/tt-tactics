@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { patternKey, pointZone, responseRouteLabel, routineRoutes, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { latestRatedRally, maxObservedShots } from '../lib/table-tennis/round-review.mjs'
+import { maxObservedShots } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
-import { draftOrigin, draftShots } from './rally-diagram.jsx'
+import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import { rateColor, rateGradient } from './shot-rate.mjs'
 import { ReviewEditor, ReviewHistory } from './routine-review.jsx'
 
@@ -329,9 +329,7 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
   const [visited, setVisited] = useState([])
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
   const route = Math.min(cursor.route, routes.length - 1)
-  const draft = useMemo(() => fromRoutine(item, route), [item, route])
-  const lastRated = useMemo(() => latestRatedRally(item, route, draft.steps), [item, route, draft])
-  const planned = draftShots(draft).map((shot, i) => ({ ...shot, estimatedRate: lastRated?.shots[i]?.estimatedRate }))
+  const { draft, shots: planned, origin, showRates } = useMemo(() => notebookRoute(item, route), [item, route])
   const step = Math.min(cursor.step, planned.length - 1),
     match = cursor.tab === 'round'
   const practiceRoute = match && visited.includes(cursor.route) ? cursor.route : route
@@ -339,10 +337,6 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
   function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
     if (tab === 'round') setVisited((previous) => (previous.includes(nextRoute) ? previous : [...previous, nextRoute]))
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
-  }
-  function action(type) {
-    if (type === 'check') onEdit(route)
-    else onAction(type, route)
   }
   return (
     <section className="notebook-detail" aria-label="套路详情">
@@ -352,7 +346,7 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
           目录
         </button>
         <button type="button" className="routine-text-button" onClick={() => onEdit(route, step)}>
-          编辑套路
+          {routes.length > 1 ? '打开此线路' : '编辑套路'}
         </button>
       </div>
       <div className="notebook-title">
@@ -368,10 +362,9 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
             ['share', '分享套路'],
             ['card', '生成套路卡片'],
             ['category', '调整分类'],
-            ['check', '核验所选线路'],
             ['delete', '删除套路'],
           ].map(([key, name]) => (
-            <button type="button" key={key} onClick={() => action(key)}>
+            <button type="button" key={key} onClick={() => onAction(key, route, step)}>
               {name}
             </button>
           ))}
@@ -403,17 +396,17 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
           hands={item}
           shots={planned}
           active={step}
-          origin={draftOrigin(draft)}
-          showRates={Boolean(lastRated)}
+          origin={origin}
+          showRates={showRates}
           onSelect={(i) => choose('route', route, i)}
           label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
         />
-        {lastRated && <p className="notebook-previous-rate">最近一次逐板估计</p>}
+        {showRates && <p className="notebook-previous-rate">最近一次逐板估计</p>}
         <StrokeList
           shots={planned}
           active={step}
           onSelect={(i) => choose('route', route, i)}
-          showRates={Boolean(lastRated)}
+          showRates={showRates}
         />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
       </div>

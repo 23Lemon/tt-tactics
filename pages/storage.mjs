@@ -94,6 +94,15 @@ export async function updateRoundSummary(id, roundId, previous, summary) {
   } catch (error) { throw failure(error) }
 }
 
+export async function setRoutineCategories(items, category) {
+  try {
+    checkStorage()
+    const records = items.map(({ id, revision }) => ({ id, revision }))
+    await routineStore("CATEGORIES", { records, category })
+    notify()
+  } catch (error) { throw failure(error) }
+}
+
 export async function deleteRoutine(item) {
   try {
     checkStorage()

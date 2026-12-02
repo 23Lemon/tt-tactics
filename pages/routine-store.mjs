@@ -44,6 +44,23 @@ export async function routineStore(method = "GET", body) {
       return
     }
 
+    if (method === "CATEGORIES") {
+      const updatedAt = Date.now()
+      for (const { id, revision } of body.records) {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const item = request.result
+          if (!item || item.revision !== revision) {
+            failure = new Error("所选套路已在另一处更新，请刷新后重试。")
+            transaction.abort()
+            return
+          }
+          store.put({ ...item, category: body.category, revision: revision + 1, updatedAt })
+        }
+      }
+      return
+    }
+
     const request = store.get(body.id)
     request.onsuccess = () => {
       const existing = request.result

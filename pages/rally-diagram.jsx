@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
 import {
   COURT,
@@ -10,7 +10,8 @@ import {
   targetPoint,
 } from '../lib/table-tennis/physics.mjs'
 import { comparePlacement } from '../lib/table-tennis/tactics.mjs'
-import { actorAt, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { latestRatedRally } from '../lib/table-tennis/round-review.mjs'
+import { actorAt, fromRoutine, getLandingView, pointToHalf } from './rally-domain.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 
 export function draftShots(draft) {
@@ -31,7 +32,41 @@ export function draftOrigin(draft) {
   return draft.setup.family ? projectWorld(serveOrigin(draft.setup, actorAt(draft, 0), draft)) : null
 }
 
+export function notebookRoute(item, route) {
+  const draft = fromRoutine(item, route)
+  const rated = latestRatedRally(item, route, draft.steps)
+  const shots = draftShots(draft).map((shot, index) => ({
+    ...shot,
+    estimatedRate: rated?.shots[index]?.estimatedRate,
+  }))
+  return { draft, shots, origin: draftOrigin(draft), showRates: Boolean(rated) }
+}
+
 const pathOf = (states) => states?.map((state) => projectWorld(state.p))
+
+export function RallyThumbnail({ ball }) {
+  if (!ball?.points?.length) return null
+  const path = ball.points.map(({ p }) => [
+    28 + 23 * p[1] / COURT.halfLength,
+    14 + 10 * p[0] / COURT.halfWidth,
+  ])
+  const [x, y] = path.at(-1)
+  return <svg className="rally-thumbnail" viewBox="0 0 56 28" aria-hidden="true">
+    <rect x="1" y="2" width="54" height="24" rx="2"/>
+    <path d="M28 2v24 M1 14h54"/>
+    <polyline points={path.join(' ')}/>
+    <circle cx={x} cy={y} r="1.7"/>
+  </svg>
+}
+
+const narrowCourtQuery = '(max-width: 560px)'
+const isNarrowCourt = () => window.matchMedia(narrowCourtQuery).matches
+const desktopCourt = () => false
+function watchCourtWidth(notify) {
+  const media = window.matchMedia(narrowCourtQuery)
+  media.addEventListener('change', notify)
+  return () => media.removeEventListener('change', notify)
+}
 
 function HoldCourtButton({ holding, setHolding }) {
   function holdPointer(event) {
@@ -55,13 +90,14 @@ function HoldCourtButton({ holding, setHolding }) {
   )
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, onActivate, results, showStance }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance }) {
   const [holding, setHolding] = useState(false)
   const shots = draftShots(draft).slice(0, index + 1),
     shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
+  const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const label = shot.zone
-    ? zoneName(shot.zone)
+    ? [zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
     : !draft.setup.family
     ? '请选择发球手法'
     : !draft.setup.spin
@@ -88,7 +124,6 @@ export function WorkbenchLanding({ draft, index, onPoint, onActivate, results, s
         labelSides={showStance}
         label={label}
         flightMargin={showStance}
-        onSelect={showStance ? undefined : onActivate}
         onAim={ready && !showStance && !holding ? aim : undefined}
       />
       {!showStance && (
@@ -104,6 +139,7 @@ export function WorkbenchLanding({ draft, index, onPoint, onActivate, results, s
 }
 
 export function FlightDetails({ draft, focus, results, original, adjustment, setAdjustment }) {
+  const vertical = useSyncExternalStore(watchCourtWidth, isNarrowCourt, desktopCourt)
   const [frame, setFrame] = useState(null)
   const animation = useRef(null)
   useEffect(() => () => cancelAnimationFrame(animation.current), [])
@@ -125,7 +161,9 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
   const serveBounce = results[0]?.serviceBounce
   const chosen = draft.steps[focus]
   const target = chosen?.point && projectWorld(targetPoint(chosen.zone, shots[focus].receiver, draft, chosen.point))
-  const deviation = selected && comparePlacement(selected, chosen.zone)
+  const deviation = selected && comparePlacement(selected, chosen?.zone)
+  const bounceLabel = selected?.valid ? secondBounceDescription(selected) : ''
+  const clearance = selected?.net?.clearance == null ? '' : clearanceDescription(selected)
   const label = selected?.valid
     ? '第一落点 · ' + zoneName(selected.zone)
     : selected?.issue || { out: '预计出界', net: '预计下网' }[selected?.status] || '这一板前已失误'
@@ -153,6 +191,7 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
         rebound={rebound}
         playback={frame}
         flightMargin
+        vertical={vertical}
         bounce={serveBounce && projectWorld(serveBounce)}
         target={target}
         spread={selected?.spread?.map(projectWorld)}
@@ -161,11 +200,10 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
       <button type="button" className="rally-button" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
         重播球路
       </button>
-      {selected?.valid && (
-        <p>
-          {secondBounceDescription(selected)} · {clearanceDescription(selected)}
-        </p>
-      )}
+      {(bounceLabel || clearance) && <dl className="rally-flight-facts">
+        {bounceLabel && <div><dt>第二跳</dt><dd>{bounceLabel.replace(/^二跳/, '')}</dd></div>}
+        {clearance && <div><dt>过网高度</dt><dd>{clearance}</dd></div>}
+      </dl>}
       {next?.floor && (
         <p>
           空心点为预计落地处 · 距台边{' '}

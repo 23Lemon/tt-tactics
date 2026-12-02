@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronUp, Compass, Info, Library, RotateCcw, Settings2, UserRound, X } from 'lucide-react'
-import { contactSetbackCm, storedServeDistance, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronUp, Compass, Info, Library, Plus, Settings2, UserRound, X } from 'lucide-react'
+import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../lib/table-tennis/physics.mjs'
 import { assessStroke, techniqueDescription } from '../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../lib/table-tennis/repertoire.mjs'
 import { Modal, RouteSummary } from '../app/routine-controls.jsx'
-import { FlightDetails, WorkbenchLanding } from './rally-diagram.jsx'
+import { FlightDetails, RallyThumbnail, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../app/use-preferences.js'
 import { TRACKS, PACES, SERVES, STRENGTHS, STROKES, actorAt, addRoute, applySteps, buildRoutineSteps, canVisit, checkRoutes, chooseStroke, createDraft, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, moveLanding, removeRoute, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
@@ -42,9 +42,45 @@ function AddServeRoute({ onAdd }) {
   </details>
 }
 
+function playLabel(shot, actor, draft) {
+  const name = shotName(shot, actor, draft)
+  const target = zoneName(shot.zone)
+  if (!target) return name
+  return shot.family ? name + ' · ' + target : name + ' → ' + target
+}
+
+function IdeasDialog({ draft, ideas, close, onPick }) {
+  return <Modal title="推荐开局" close={close} wide>
+    <div className="rally-ideas">
+      {[['openers', '试试这些开局'], ['branches', '同一发球换种接法']].map(([key, title]) => <section key={key}>
+        <h3>{title}</h3>
+        {ideas?.[key]?.length ? ideas[key].map((idea, index) => <article className="rally-idea" key={index}>
+          <div className="rally-idea-heading">
+            <div>
+              <strong>{playLabel(idea.steps[0], actorAt(draft, 0), draft)}</strong>
+              <small>{idea.steps.slice(1).map((shot, i) => shotName(shot, actorAt(draft, i + 1), draft)).join(' → ')}</small>
+            </div>
+          </div>
+          <details><summary>查看详情</summary>
+            <RouteSummary mode={draft.mode} hands={draft} steps={idea.steps}/>
+            <p>{idea.reason}</p>
+            <button type="button" className="rally-button" onClick={() => onPick(idea.steps)}>查看线路<ArrowRight size={14}/></button>
+          </details>
+        </article>) : <p className="rally-muted">当前条件暂无新组合。</p>}
+      </section>)}
+    </div>
+  </Modal>
+}
+
 function ServeEditor({ draft, onChange, part, setPart, setPreview }) {
   const setup = draft.setup
   const expanded = part || (!setup.family ? 'family' : !setup.spin ? 'spin' : null)
+  const changedSettings = [
+    setup.position !== DEFAULT_POSITION && servePositionName(setup.position),
+    setup.distance !== SERVE_DISTANCE.default && `端线后 ${contactSetbackCm(setup.distance)} cm`,
+    setup.pace !== 'normal' && PACES[setup.pace],
+    setup.spin !== 'dead' && setup.strength !== 'medium' && `${STRENGTHS[setup.strength]}旋转`,
+  ].filter(Boolean).join(' · ')
   function endPreview(event) {
     const input = event.currentTarget
     // Clicking another slider can focus it after its pointerdown already opened the preview.
@@ -67,14 +103,14 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview }) {
   }
   const group = (key, title, options) => <div className="rally-field" key={key}>
     <button className="rally-field-toggle" type="button" aria-expanded={expanded === key} onClick={() => setPart(expanded === key ? null : key)}><span>{title}</span><strong>{key === 'family' ? SERVES[setup.family]?.name || '请选择' : setup.spin ? serveSpinName(setup, actorAt(draft, 0), draft) : '请选择'}</strong>{expanded === key ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>
-    {expanded === key && <div className="rally-pick-list">{options.map(([value, label]) => <button key={value} type="button" aria-pressed={setup[key] === value} onClick={() => { onChange({ [key]: value }); setPart(key === 'family' ? 'spin' : null) }}>{label}{setup[key] === value && <Check size={13} />}</button>)}</div>}
+    {expanded === key && <div className={`rally-pick-list${key === "family" ? " rally-serve-picker" : ""}`}>{options.map(([value, label]) => <button key={value} type="button" aria-pressed={setup[key] === value} onClick={() => { onChange({ [key]: value }); setPart(key === 'family' ? 'spin' : null) }}>{label}{setup[key] === value && <Check size={13} />}</button>)}</div>}
   </div>
   return <>
     {group('family', '发球手法', Object.entries(SERVES).map(([key, value]) => [key, value.name]))}
     {setup.family && group('spin', '旋转', SERVES[setup.family].spins.map(spin => [spin, serveSpinName({ ...setup, spin }, actorAt(draft, 0), draft)]))}
     {setup.family && <details className="rally-disclosure rally-serve-settings"><summary>
       <Settings2 size={16} aria-hidden="true"/>
-      <span><strong>发球设置</strong><small>横向站位 · 触球点距离 · 球速</small></span>
+      <span><strong>发球设置</strong>{changedSettings && <small>{changedSettings}</small>}</span>
       <ChevronDown size={15} className="rally-serve-settings-chevron" aria-hidden="true"/>
     </summary><div className="rally-advanced-fields">
       <label>球速<select aria-label="发球球速" value={setup.pace} onChange={event => onChange({ pace: event.target.value })}>{Object.entries(PACES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
@@ -91,11 +127,27 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom }) {
   const [more, setMore] = useState(false)
   const selected = options.find(option => option.tech === shot?.tech)
   return <>
-    <div className="rally-incoming"><span>来球</span><strong>{incoming?.valid ? zoneName(incoming.zone) : '上一板待调整'}</strong><span>{incoming?.valid ? spinDescription(incoming) : ''}</span>{incoming?.valid && <small>{secondBounceDescription(incoming)}</small>}</div>
+    <div className="rally-incoming">
+      {incoming?.valid ? <>
+        <strong>{zoneName(incoming.zone)}</strong><span>{spinDescription(incoming)}</span>
+        {secondBounceDescription(incoming) && <strong>{secondBounceDescription(incoming)}</strong>}
+      </> : <strong>上一板待调整</strong>}
+    </div>
     <div className="rally-decisions" role="group" aria-label={`${roleName(actorAt(draft, draft.active))}第${draft.active + 1}板接法`}>
-      {(more ? options : options.slice(0, 3)).map((option) => <button type="button" key={option.tech} className="rally-option" aria-pressed={shot?.tech === option.tech} onClick={() => onChoose(shot?.tech === option.tech ? shot : option)}>
-        <span><strong>{shot?.tech === option.tech && shot.label ? shot.label : STROKES[option.tech].name}</strong>{option.priority && <small className="rally-priority">{actorAt(draft, draft.active) === 'me' ? '优先考虑' : '优先预判'}</small>}<small>{option.effort} · {zoneName(shot?.tech === option.tech ? shot.zone : option.zone)}{option.conditional ? ' · 有条件' : ''}</small></span><span className="rally-selection" aria-hidden="true">{shot?.tech === option.tech && <Check size={11} />}</span>
-      </button>)}
+      {(more ? options : options.slice(0, 3)).map(option => {
+        const chosen = shot?.tech === option.tech
+        return <button type="button" key={option.tech} className="rally-option" aria-pressed={chosen} onClick={() => onChoose(chosen ? shot : option)}>
+          <span>
+            <strong>{chosen && shot.label ? shot.label : STROKES[option.tech].name} <span className="rally-option-target">→ {zoneName(chosen ? shot.zone : option.zone)}</span></strong>
+            <span className="rally-option-meta">
+              <span>{option.effort}</span>
+              {option.priority && <span className="rally-priority">{actorAt(draft, draft.active) === 'me' ? '优先考虑' : '优先预判'}</span>}
+              {option.conditional && <span className="rally-conditional">有条件</span>}
+            </span>
+          </span>
+          <span className="rally-selection" aria-hidden="true">{chosen && <Check size={11}/>}</span>
+        </button>
+      })}
     </div>
     {!options.length && <p className="rally-inline-message">暂无适用建议，可调整上一板或自选技术。</p>}
     {shot && !selected && <div className="rally-custom-selected"><Check size={13}/>{shotName(shot, actorAt(draft, draft.active), draft)}</div>}
@@ -170,7 +222,7 @@ export default function RallyWorkbench() {
   const [dialog, setDialog] = useState(null), [manager, setManager] = useState(null), [message, setMessage] = useState(''), [records, setRecords] = useState([]), [adjustment, setAdjustment] = useState('read')
   const fromNotebook = useRef(false)
   const rally = useRef(null)
-  const focusNewRoute = useRef(false)
+  const focusActiveStep = useRef(false)
   const draft = drafts[mode]
   const results = useMemo(() => getAnalysis(draft), [draft])
   const status = useMemo(() => getStatus(draft, results), [draft, results])
@@ -215,7 +267,7 @@ export default function RallyWorkbench() {
       setMessage('')
     } catch (error) { setMessage(error.message); return false }
   }
-  function newRoutine() { if (draft.steps.length && !window.confirm('开始一条新套路？当前未保存的修改会清空。')) return; update(() => createDraft(mode, draft.myHand, draft.hand, draft.rubbers)); setServePart('family') }
+  function newRoutine() { if (!draft.saved && (draft.steps.length || draft.setup.family) && !window.confirm('开始一条新套路？当前未保存的修改会清空。')) return; update(() => createDraft(mode, draft.myHand, draft.hand, draft.rubbers)); setServePart('family'); setStancePreview(null) }
   function newFromNotebook(selectedMode) {
     const nextMode = selectedMode === 'receive' || selectedMode === 'serve' ? selectedMode : mode
     const previous = drafts[nextMode]
@@ -239,7 +291,7 @@ export default function RallyWorkbench() {
   function addAlternative(options) {
     const nextDraft = addRoute(draft, options)
     if (nextDraft === draft) return
-    focusNewRoute.current = true
+    focusActiveStep.current = true
     update(() => nextDraft)
     setServePart(null)
   }
@@ -254,7 +306,14 @@ export default function RallyWorkbench() {
   function next() {
     if (!status.ready) return
     if (draft.active === TRACKS[mode].length - 1) saveRoutes()
-    else update(value => goTo(value, value.active + 1))
+    else visitStep(draft.active + 1)
+  }
+  function visitStep(index) {
+    if (index === draft.active || !canVisit(draft, index, results)) return
+    focusActiveStep.current = true
+    update(value => goTo(value, index))
+    setServePart(null)
+    setStancePreview(null)
   }
   function showIdeas() { setIdeas(getIdeas(draft, records, pickedGroups)); setDialog('ideas') }
   useLayoutEffect(() => {
@@ -280,9 +339,16 @@ export default function RallyWorkbench() {
       })
     }
     align()
-    if (focusNewRoute.current) {
-      focusNewRoute.current = false
-      rally.current.querySelector('.rally-card.open')?.focus()
+    if (focusActiveStep.current) {
+      focusActiveStep.current = false
+      const card = rally.current.querySelector('.rally-card.open')
+      const heading = card?.querySelector('.rally-card-heading')
+      if (card && heading) {
+        heading.focus({ preventScroll: true })
+        const rect = card.getBoundingClientRect()
+        const height = window.visualViewport?.height ?? window.innerHeight
+        if (rect.top < 0 || rect.bottom > height) card.scrollIntoView({ block: rect.height > height ? 'start' : 'nearest' })
+      }
     }
     let frame
     const observer = new ResizeObserver(() => {
@@ -300,27 +366,44 @@ export default function RallyWorkbench() {
   function actionCard(index) {
     const current = index === draft.active, shot = draft.steps[index], allowed = canVisit(draft, index, results)
     const heading = <span className="rally-card-title"><b className="rally-number">{index + 1}</b><strong>{titleAt(draft, index)}</strong></span>
-    if (!current) return <button type="button" className={`rally-card closed${allowed ? '' : ' future'}`} disabled={!allowed} onClick={() => { update(value => goTo(value, index)); setServePart(null) }} aria-expanded="false" aria-label={`第${index + 1}板，${titleAt(draft, index)}`}>{heading}<span className="rally-summary">{shot ? shotName(shot, actorAt(draft, index), draft) : '待选择'}</span></button>
-    return <section className="rally-card open" tabIndex={-1} aria-current="step" aria-label={`第${index + 1}板，${titleAt(draft, index)}，在${actorAt(draft, index) === 'me' ? '左' : '右'}侧选择`}>
-      <header className="rally-card-heading">{heading}<span>轮到{roleName(actorAt(draft, index))}</span></header>
+    if (!current) {
+      const play = shot ? playLabel(shot, actorAt(draft, index), draft) : null
+      return <button type="button" className={`rally-step-summary${shot ? ' has-shot' : ''}`} disabled={!allowed}
+        onClick={() => visitStep(index)} aria-expanded="false"
+        aria-label={`第${index + 1}板，${titleAt(draft, index)}${play ? '，' + play : ''}`}>
+        <span className="rally-number" aria-hidden="true">{index + 1}</span>
+        <strong>{play || titleAt(draft, index)}</strong>
+        {shot ? <RallyThumbnail ball={results[index]}/> : <span className="rally-pending">待选择</span>}
+        {allowed && <ChevronDown size={15} aria-hidden="true"/>}
+      </button>
+    }
+    return <section className="rally-card open" aria-current="step" aria-label={`第${index + 1}板，${titleAt(draft, index)}，在${actorAt(draft, index) === 'me' ? '左' : '右'}侧选择`}>
+      <header className="rally-card-heading" tabIndex={-1}>{heading}</header>
       <div className="rally-card-fields">{index === 0 ? <ServeEditor draft={draft} onChange={patch => update(value => updateServe(value, patch))} part={servePart} setPart={setServePart} setPreview={setStancePreview} /> : <DecisionEditor key={`${mode}-${draft.routeIndex}-${index}`} draft={draft} results={results} options={options} onChoose={choose} onCustom={() => setDialog('custom')} />}
-        {status.error && <div className="rally-inline-error" role="alert"><p>{status.error}</p>{status.invalidIndex >= 0 && status.invalidIndex !== index && <button type="button" onClick={() => update(value => goTo(value, status.invalidIndex))}>返回第 {status.invalidIndex + 1} 板</button>}</div>}
+        {status.error && <div className="rally-inline-error" role="alert"><p>{status.error}</p>{status.invalidIndex >= 0 && status.invalidIndex !== index && <button type="button" onClick={() => visitStep(status.invalidIndex)}>返回第 {status.invalidIndex + 1} 板</button>}</div>}
       </div>
       <button className="rally-next" type="button" disabled={!status.ready || (index === TRACKS[mode].length - 1 && !status.complete)} onClick={next}>{index === TRACKS[mode].length - 1 ? <><Bookmark size={14}/>保存套路</> : <>{actorAt(draft, index + 1) === 'me' && <ArrowLeft size={14}/>}轮到{roleName(actorAt(draft, index + 1))}{actorAt(draft, index + 1) !== 'me' && <ArrowRight size={14}/>}</>}</button>
       {index === 2 && canAddRoute && <div className="rally-route-actions rally-card-route-action"><AddServeRoute key={draft.routeIndex} onAdd={addAlternative}/></div>}
     </section>
   }
   function destination(index) {
-    if (!draft.steps[index] && index !== draft.active) return <div/>
     return <WorkbenchLanding draft={draft} index={index} results={results} onPoint={point}
-      showStance={Boolean(stancePreview && index === 0 && draft.active === 0)}
-      onActivate={i=>{if(canVisit(draft,i,results)){update(value=>goTo(value,i));setServePart(null)}}}/>
+      showStance={Boolean(stancePreview && index === 0)}/>
   }
   return <div className="rally-app">
     <header className="rally-topbar"><div className="rally-brand"><img src="./favicon.svg" width="26" height="26" alt=""/><strong>发接发套路分析</strong></div><button className="rally-library-button" type="button" onClick={() => setManager('library')}><Library size={17}/>套路笔记本</button></header>
     <main className="rally-main">
-      <div className="rally-toolbar"><Segments label="分析模式" values={{ serve: '我发球', receive: '我接发' }} value={mode} onChange={changeMode}/><div className="rally-top-actions"><button type="button" aria-label="开始新套路" onClick={newRoutine}><RotateCcw size={16}/></button><button type="button" aria-label="双方设置" onClick={() => setDialog('players')}><Settings2 size={17}/></button></div></div>
-      <div className="rally-context-actions"><button type="button" onClick={showIdeas}><Compass size={14}/>找新套路</button><button type="button" disabled={!draft.steps.length} onClick={() => { setAdjustment('read'); setDialog('court') }}>球路详情<ArrowRight size={13}/></button></div>
+      <div className="rally-toolbar">
+        <Segments label="分析模式" values={{ serve: '我发球', receive: '我接发' }} value={mode} onChange={changeMode}/>
+        <div className="rally-top-actions">
+          <button type="button" onClick={newRoutine}><Plus size={15} aria-hidden="true"/>新建套路</button>
+          <button type="button" onClick={() => setDialog('players')}><Settings2 size={16} aria-hidden="true"/>双方设置</button>
+        </div>
+      </div>
+      <div className="rally-context-actions">
+        <button type="button" onClick={showIdeas}><Compass size={15} aria-hidden="true"/>推荐开局</button>
+        <button type="button" disabled={!draft.steps.length} onClick={() => { setAdjustment('read'); setDialog('court') }}>球路详情<ArrowRight size={13} aria-hidden="true"/></button>
+      </div>
       {(multiRoute || canAddRoute && draft.active !== 2) && <section className="rally-serve-routes" aria-label="同一发球，多条线路">
         {multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}
         <div className="rally-route-actions">
@@ -333,14 +416,19 @@ export default function RallyWorkbench() {
       </section>}
       <section className="rally-sides" aria-label="双方持拍手与胶皮">{['me', 'opponent'].map(actor => <button key={actor} type="button" onClick={() => setDialog('players')}><span><UserRound size={18}/><strong>{roleName(actor)}</strong></span><small>{handName(playerHand(actor, draft))} · {rubberName(rubberFor(draft, actor, 'fh'))}／{rubberName(rubberFor(draft, actor, 'bh'))}</small></button>)}<span className="rally-net-label">球网</span></section>
       <div className="rally-exchanges" ref={rally} aria-label="球网两侧的逐板选择">
-        {TRACKS[mode].map((_, index) => <div className={`rally-turn${index === draft.active ? ' current' : ''}${index === 0 ? ' rally-serve-turn' : ''}${stancePreview && index === 0 && draft.active === 0 ? ' show-stance' : ''}`} key={`${mode}-${index}`}>
-          {actorAt(draft, index) === 'me' ? actionCard(index) : destination(index)}
-          <div className="rally-arrow" aria-hidden="true">{(draft.steps[index] || index === draft.active) && (actorAt(draft, index) === 'me' ? <ArrowRight size={24}/> : <ArrowLeft size={24}/>)}</div>
-          {actorAt(draft, index) === 'opponent' ? actionCard(index) : destination(index)}
-        </div>)}
+        {TRACKS[mode].map((_, index) => {
+          const key = `${mode}-${index}`
+          if (index !== draft.active) return <div key={key}>{actionCard(index)}</div>
+          const mine = actorAt(draft, index) === 'me'
+          return <div className={`rally-turn current${index === 0 ? ' rally-serve-turn' : ''}${stancePreview && index === 0 ? ' show-stance' : ''}`} key={key}>
+            {mine ? actionCard(index) : destination(index)}
+            <div className="rally-arrow" aria-hidden="true">{mine ? <ArrowRight size={24}/> : <ArrowLeft size={24}/>}</div>
+            {mine ? destination(index) : actionCard(index)}
+          </div>
+        })}
       </div>
       {draft.active < 0 && status.error && <div className="rally-inline-error" role="alert">
-        <p>{status.error}</p><button type="button" onClick={() => update(value => goTo(value, status.invalidIndex))}>检查第 {status.invalidIndex + 1} 板</button>
+        <p>{status.error}</p><button type="button" onClick={() => visitStep(status.invalidIndex)}>检查第 {status.invalidIndex + 1} 板</button>
       </div>}
       <footer className="rally-page-footer"><span>{draft.saved ? (draft.active < 0 ? draft.saved.title : '正在编辑已存套路') : `${mode === 'serve' ? '三' : '四'}板衔接`}</span><button type="button" onClick={() => setDialog('about')}><Info size={13}/>关于推荐</button></footer>
     </main>
@@ -348,7 +436,8 @@ export default function RallyWorkbench() {
     <RoutineManager open={manager} onClose={() => setManager(null)} draftToSave={saveDraft} savedRoute={draft.routeIndex} savedStep={Math.max(0,focus)} onOpen={openRoutine} onNew={newFromNotebook} onSaved={savedRoutine}/>
     {dialog === 'custom' && <CustomTechnique draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
     {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} onHands={changeHands} onRubber={changeRubber} close={() => setDialog(null)}/>}
-    {dialog === 'ideas' && <Modal title="找新套路" close={() => setDialog(null)} wide><div className="rally-ideas">{[['openers', '试试这些开局'], ['branches', '同一发球换种接法']].map(([key, title]) => <section key={key}><h3>{title}</h3>{ideas?.[key]?.length ? ideas[key].map((idea, i) => <article key={i}><RouteSummary mode={mode} hands={draft} steps={idea.steps}/><p>{idea.reason}</p><button type="button" className="rally-button" onClick={() => { update(value => applySteps(value, idea.steps)); setServePart(null); setDialog(null) }}>查看线路<ArrowRight size={14}/></button></article>) : <p className="rally-muted">当前条件暂无新组合。</p>}</section>)}</div></Modal>}
+    {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} close={() => setDialog(null)}
+      onPick={steps => { update(value => applySteps(value, steps)); setServePart(null); setDialog(null) }}/>}
     {dialog === 'court' && <Modal title="球路详情" close={() => setDialog(null)} wide>{multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}<div className="rally-full-court"><FlightDetails key={`${mode}/${draft.routeIndex}/${focus}/${adjustment}`} draft={draft} focus={focus} results={projected} original={results[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/></div></Modal>}
     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}><div className="rally-about"><p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p><p>推荐与球路由原站的技术规则和物理近似计算。具体排序是教学参考，需结合到位情况、器材和熟练度判断。</p><p>套路保存在当前浏览器，可用 JSON 与原版互相分享、导入。</p><a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a></div></Modal>}
   </div>

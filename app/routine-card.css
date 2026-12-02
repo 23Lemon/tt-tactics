@@ -17,7 +17,7 @@
   overflow: auto;
   border: 1px solid var(--routine-line);
   border-radius: 9px;
-  background: #f2f5ef;
+  background: var(--routine-soft);
 }
 .routine-card-image img {
   display: block;
@@ -31,4 +31,12 @@
 .routine-card-download:focus-visible {
   outline: 2px solid var(--routine-green);
   outline-offset: 3px;
+}
+
+.routine-card-court-source {
+  position: absolute;
+  inline-size: 640px;
+  inset-inline-end: 100%;
+  visibility: hidden;
+  pointer-events: none;
 }
