@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  actorAt, addRoute, applySteps, buildSteps, canVisit, checkRoutes, chooseStroke, createDraft, fromRoutine,
+  actorAt, addRoute, appendStep, applySteps, boardCount, buildSteps, canVisit, checkRoutes, chooseStroke, createDraft, fromRoutine,
   getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint,
-  moveLanding, pointToHalf, receiverAt, removeRoute, setHands, setRubber, stepCount, switchRoute, toRoutinePayload, updateServe,
+  moveLanding, pointToHalf, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
-import { pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
+import { MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
 import { COURT, targetPoint } from '../lib/table-tennis/physics.mjs'
 import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../lib/table-tennis/sharing.mjs'
 
@@ -384,4 +384,74 @@ test('新增线路可以保留精确接发并直接选择我方回球', () => {
   assert.deepEqual(reopened.steps[1], switchRoute(reopened, 0).steps[1])
   assert.notEqual(reopened.steps[2].tech, switchRoute(reopened, 0).steps[2].tech)
   assert.equal(addRoute(reopened, { keepReceive: false }).active, 1)
+})
+
+test('短下旋发球接摆短、反手劈长及侧身第五板，可保存和回读', () => {
+  let draft = updateServe(createDraft(), { family: 'plain', spin: 'under', zone: 'fh-short' })
+  draft = chooseStroke(draft, 1, 'fhTouch', 'mid-short')
+  draft = chooseStroke(draft, 2, 'bhPush', 'bh-long')
+  assert.equal(boardCount(draft), 3)
+  assert.equal(getStatus(draft).complete, true)
+  assert.equal(canVisit(draft, 3), false)
+
+  draft = appendStep(draft)
+  assert.equal(titleAt(draft, 3), '对手第四板')
+  assert.equal(getStatus(draft).complete, false)
+  assert.equal(boardCount(goTo(draft, 2)), 4)
+  assert.equal(boardCount(removeLastStep(draft)), 3)
+  draft = chooseStroke(draft, 3, 'bhPushControl', 'bh-long')
+  draft = appendStep(draft)
+  assert.equal(titleAt(draft, 4), '我的第五板')
+  assert.ok(getSuggestions(draft).some(({ tech }) => tech === 'pivotRush'))
+  draft = chooseStroke(draft, 4, 'pivotRush', 'bh-long')
+  const item = toRoutinePayload(draft, form)
+  const shared = exportRoutine(item, true)
+  assert.equal(JSON.parse(shared).version, 3)
+  assert.deepEqual(fromRoutine(importRoutine(shared)).steps, item.steps)
+
+  const changed = moveLanding(goTo(draft, 1), 1, .7, .65)
+  assert.equal(changed.steps.length, 2)
+  assert.equal(boardCount(changed), 3)
+  assert.equal(getStatus(changed).complete, false)
+})
+
+test('两种模式都按来球续加到八板，可以移除末板', () => {
+  for (const mode of ['serve', 'receive']) {
+    let draft = finish(opening(mode))
+    assert.equal(boardCount(draft), stepCount(mode))
+    while (draft.steps.length < MAX_ROUTINE_STEPS) {
+      draft = appendStep(draft)
+      assert.equal(draft.active, draft.steps.length)
+      assert.notEqual(actorAt(draft, draft.active), actorAt(draft, draft.active - 1))
+      draft = chooseStroke(draft, draft.active, getSuggestions(draft)[0])
+      assert.equal(getStatus(draft).complete, true)
+    }
+    assert.equal(appendStep(draft), draft)
+    assert.equal(validateSteps(mode, [...draft.steps, draft.steps.at(-1)]), null)
+    const shorter = removeLastStep(draft)
+    assert.equal(shorter.steps.length, MAX_ROUTINE_STEPS - 1)
+    assert.ok(getStatus(shorter).complete)
+  }
+})
+
+test('同一发球可以保存不同板数的线路，实战记录的第五板随整库备份往返', () => {
+  const original = finish(opening())
+  let draft = finish(addRoute(original, { keepReceive: true }))
+  while (draft.steps.length < 5) {
+    draft = appendStep(draft)
+    draft = chooseStroke(draft, draft.active, getSuggestions(draft)[0])
+  }
+  const item = toRoutinePayload(draft, form)
+  const routes = routineRoutes(item.steps)
+  assert.deepEqual(routes.map(route => route.length), [3, 5])
+  assert.equal(JSON.parse(exportRoutine(item)).version, 3)
+  assert.deepEqual(fromRoutine(item, 1).steps, routes[1])
+
+  const entries = [{ kind: 'response', tech: routes[1][4].tech, zone: routes[1][4].zone, board: 5, attempts: 3, successes: 2 }]
+  const rally = { mode: 'serve', myHand: item.myHand, hand: item.hand, route: 1, plan: routes[1], shots: [null, null, null, null, { estimatedRate: 70 }] }
+  const reviews = [{ id: '11111111-1111-4111-8111-111111111111', recordedAt: 1000, entries, rally }]
+  const old = { ...toRoutinePayload(original, form), reviews }
+  const backup = exportRoutineLibrary([old, item])
+  assert.equal(JSON.parse(backup).version, 7)
+  assert.deepEqual(importRoutineLibrary(backup), [old, item])
 })
