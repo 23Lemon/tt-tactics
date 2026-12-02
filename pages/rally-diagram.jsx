@@ -68,33 +68,43 @@ function watchCourtWidth(notify) {
   return () => media.removeEventListener('change', notify)
 }
 
-function HoldCourtButton({ holding, setHolding }) {
-  function holdPointer(event) {
-    if (event.button !== 0 || !event.isPrimary) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    setHolding(true)
-  }
-  function holdKey(event, active) {
-    if (event.key !== ' ' && event.key !== 'Enter') return
-    event.preventDefault()
-    setHolding(active)
-  }
-  return (
-    <button type="button" className="half-preview-button" aria-pressed={holding}
-      onPointerDown={holdPointer} onPointerUp={() => setHolding(false)}
-      onPointerCancel={() => setHolding(false)} onLostPointerCapture={() => setHolding(false)}
-      onBlur={() => setHolding(false)} onContextMenu={(event) => event.preventDefault()}
-      onKeyDown={(event) => holdKey(event, true)} onKeyUp={(event) => holdKey(event, false)}>
-      按住看全台
-    </button>
-  )
+function CourtStarterButton({ mode, onClick, initial = false }) {
+  const mine = mode === 'serve'
+  const starter = mine ? '我方先发' : '对手先发'
+  return <button
+    type="button"
+    className={`court-starter ${mine ? 'me' : 'opponent'} ${initial ? 'court-starter-initial' : 'court-starter-switch'}`}
+    aria-label={initial ? starter : '改为' + starter}
+    onClick={() => onClick(mode)}
+  >
+    <strong>{initial ? starter : '改为' + starter}</strong>
+    {initial && <small>{mine ? '发向对手 →' : '← 发向我方'}</small>}
+  </button>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance }) {
-  const [holding, setHolding] = useState(false)
-  const shots = draftShots(draft).slice(0, index + 1),
-    shot = shots[index]
+export function StartingCourt({ draft, onPick }) {
+  return <section className="starting-court" aria-label="新建套路 · 选发球方">
+    <p>点半台选择谁先发球</p>
+    <RallyCourt
+      hands={draft}
+      shots={[{ receiver: 'opponent' }]}
+      active={0}
+      labelSides={false}
+      presentation="entry"
+      sideControls={<>
+        <CourtStarterButton mode="serve" initial onClick={onPick}/>
+        <CourtStarterButton mode="receive" initial onClick={onPick}/>
+      </>}
+    />
+  </section>
+}
+
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch }) {
+  const shots = draftShots(draft).slice(0, index + 1)
+  const shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
+  const canAim = ready && !showStance
+  const quickSwitch = switchMode && !ready && !showStance
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const label = shot.zone
     ? [zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
@@ -103,37 +113,27 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
     : !draft.setup.spin
     ? '请选择旋转'
     : '请点选落点'
-  function aim(p) {
-    const { u, v } = pointToHalf(p, shot.receiver, draft)
+  function aim(point) {
+    const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
   }
-  const court = {
-    hands: draft,
-    shots,
-    active: index,
-    origin: draftOrigin(draft),
-    tracks: results.slice(0, index + 1).map((ball) => pathOf(ball?.points)),
-    rebound: pathOf(results[index]?.follow?.states),
-    bounce: index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null,
-  }
   return (
-    <div className="rally-destination notebook-destination" data-receiver={shot.receiver} data-holding={holding && !showStance}>
+    <div className="rally-destination" data-receiver={shot.receiver}>
       <RallyCourt
-        {...court}
-        view={showStance ? 'full' : 'half'}
-        labelSides={showStance}
-        label={label}
+        hands={draft}
+        shots={shots}
+        active={index}
+        origin={draftOrigin(draft)}
+        tracks={results.slice(0, index + 1).map(ball => pathOf(ball?.points))}
+        rebound={pathOf(results[index]?.follow?.states)}
+        bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
+        presentation="editor"
+        labelSides={false}
+        label={quickSwitch ? undefined : label}
         flightMargin={showStance}
-        onAim={ready && !showStance && !holding ? aim : undefined}
+        onAim={canAim ? aim : undefined}
+        sideControls={quickSwitch ? <CourtStarterButton mode={switchMode} onClick={onSwitch}/> : undefined}
       />
-      {!showStance && (
-        <>
-          <HoldCourtButton holding={holding} setHolding={setHolding} />
-          <div className="notebook-hold-preview" aria-hidden="true">
-            <RallyCourt {...court} labelSides={false} />
-          </div>
-        </>
-      )}
     </div>
   )
 }
