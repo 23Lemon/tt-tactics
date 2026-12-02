@@ -1,6 +1,6 @@
 import {
   DEFAULT_POSITION, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  forehand, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  defaultStepCount, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
 } from '../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../lib/table-tennis/physics.mjs'
@@ -18,8 +18,10 @@ const handsAreValid = hand => hand === 'right' || hand === 'left'
 const setupFields = new Set(['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'point'])
 const clonePoint = point => point ? { lateral: point.lateral, depth: point.depth } : undefined
 
-export function stepCount(mode) {
-  return mode === 'receive' ? 4 : 3
+export { defaultStepCount as stepCount }
+
+export function boardCount(draft) {
+  return Math.max(defaultStepCount(draft.mode), draft.steps.length + (draft.pendingStep ? 1 : 0))
 }
 
 export function createDraft(mode = 'serve', myHand = 'right', hand = 'right', rubbers) {
@@ -27,7 +29,7 @@ export function createDraft(mode = 'serve', myHand = 'right', hand = 'right', ru
   if (!handsAreValid(myHand) || !handsAreValid(hand)) throw new TypeError('持拍手设置无效。')
   return {
     mode, myHand, hand, rubbers: normalizeRubbers(rubbers) ?? {}, active: 0, saved: null,
-    routeIndex: 0, otherRoutes: [],
+    routeIndex: 0, otherRoutes: [], pendingStep: false,
     setup: {
       family: '', spin: '', zone: '', strength: 'medium', pace: 'normal',
       position: DEFAULT_POSITION, distance: SERVE_DISTANCE.default,
@@ -45,7 +47,8 @@ export function receiverAt(draft, index) {
 }
 
 export function titleAt(draft, index) {
-  return TRACKS[draft.mode]?.[index] ?? ''
+  const actor = actorAt(draft, index) === 'me' ? '我的' : '对手'
+  return TRACKS[draft.mode]?.[index] ?? `${actor}第${'一二三四五六七八'[index]}板`
 }
 
 function serveIsReady(serve) {
@@ -76,10 +79,10 @@ export function updateServe(draft, changes) {
   // All branches share the opening. Keep the selected response when a
   // temporary change (such as selecting a new serve family) clears the spin.
   const pendingRoutes = draft.otherRoutes.length ? routeTails(draft) : null
-  if (pendingRoutes && !serveIsReady(setup)) return { ...draft, setup, active: 0, steps: [], pendingRoutes }
-  if (pendingRoutes) return { ...draft, setup, active: 0, pendingRoutes: null,
+  if (pendingRoutes && !serveIsReady(setup)) return { ...draft, setup, active: 0, steps: [], pendingRoutes, pendingStep: false }
+  if (pendingRoutes) return { ...draft, setup, active: 0, pendingRoutes: null, pendingStep: false,
     steps: [setup, ...pendingRoutes[draft.routeIndex]] }
-  return { ...draft, setup, active: 0, steps: serveIsReady(setup) ? [{ ...setup, ...(setup.point ? { point: clonePoint(setup.point) } : {}) }] : [] }
+  return { ...draft, setup, active: 0, pendingStep: false, steps: serveIsReady(setup) ? [{ ...setup, ...(setup.point ? { point: clonePoint(setup.point) } : {}) }] : [] }
 }
 
 export function setHands(draft, changes) {
@@ -91,7 +94,7 @@ export function setHands(draft, changes) {
     }
   }
   if (Object.entries(patch).every(([key, value]) => draft[key] === value)) return draft
-  return { ...draft, ...patch, active: 0, steps: draft.otherRoutes.length ? draft.steps : draft.steps.slice(0, 1) }
+  return { ...draft, ...patch, active: 0, pendingStep: false, steps: draft.otherRoutes.length ? draft.steps : draft.steps.slice(0, 1) }
 }
 
 export function setRubber(draft, actor, face, id) {
@@ -102,7 +105,7 @@ export function setRubber(draft, actor, face, id) {
   const firstChanged = draft.steps.findIndex((step, index) =>
     actorAt(draft, index) === actor && (index === 0 ? serveFace(step) : strokeFace(step.tech)) === face)
   return firstChanged < 0 ? { ...draft, rubbers } :
-    { ...draft, rubbers, active: Math.min(focusedStep(draft), firstChanged), steps: draft.steps.slice(0, Math.max(1, firstChanged)) }
+    { ...draft, rubbers, active: Math.min(focusedStep(draft), firstChanged), pendingStep: false, steps: draft.steps.slice(0, Math.max(1, firstChanged)) }
 }
 
 export function focusedStep(draft) {
@@ -123,7 +126,7 @@ export function getAnalysis(draft, adjustment = 'read') {
 }
 
 export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft)) {
-  if (index <= 0 || index >= stepCount(draft.mode)) return []
+  if (index <= 0 || index >= boardCount(draft)) return []
   return optionsFor(results[index - 1], draft, preferences)
 }
 
@@ -132,7 +135,7 @@ export function assessChoice(draft, index, tech, results = getAnalysis(draft)) {
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
-  if (!Number.isInteger(index) || index < 1 || index >= stepCount(draft.mode)) return draft
+  if (!Number.isInteger(index) || index < 1 || index >= boardCount(draft)) return draft
   if (!canVisit(draft, index)) return draft
   const value = typeof techOrOption === 'string' ? { tech: techOrOption } : techOrOption
   if (!value || !STROKES[value.tech]) throw new TypeError('请选择有效的接法。')
@@ -156,7 +159,7 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   if (sameShot(previous, shot)) return draft.active === index ? draft : { ...draft, active: index }
   const unchangedFlight = sameTechnique && previous.zone === shot.zone && samePoint(previous.point, shot.point)
   const steps = [...draft.steps.slice(0, index), shot, ...(unchangedFlight ? draft.steps.slice(index + 1) : [])]
-  return { ...draft, active: index, steps }
+  return { ...draft, active: index, steps, pendingStep: unchangedFlight && draft.pendingStep }
 }
 
 /** Screen half-table: u increases right, v increases down; net is right for me. */
@@ -176,14 +179,14 @@ export function pointToHalf(point, receiver, hands) {
 }
 
 export function moveLanding(draft, index, u, v) {
-  if (!Number.isInteger(index) || index < 0 || index >= stepCount(draft.mode)) return draft
+  if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return draft
   const point = halfToPoint(u, v, receiverAt(draft, index), draft)
   const zone = pointZone(point)
   if (index === 0) return updateServe(draft, { zone, point })
   const previous = draft.steps[index]
   if (!previous) return draft
   if (previous.zone === zone && samePoint(previous.point, point)) return draft.active === index ? draft : { ...draft, active: index }
-  return { ...draft, active: index, steps: [...draft.steps.slice(0, index), { ...previous, zone, point }] }
+  return { ...draft, active: index, pendingStep: false, steps: [...draft.steps.slice(0, index), { ...previous, zone, point }] }
 }
 
 export function getLandingView(draft, index) {
@@ -203,7 +206,7 @@ export function getLandingView(draft, index) {
 }
 
 export function canVisit(draft, index, results = getAnalysis(draft)) {
-  if (!Number.isInteger(index) || index < 0 || index >= stepCount(draft.mode)) return false
+  if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return false
   for (let i = 0; i < index; i++) {
     if (!draft.steps[i] || !results[i]?.valid || (i > 0 && !assessChoice(draft, i, draft.steps[i].tech, results).allowed)) return false
   }
@@ -229,8 +232,19 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   }
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
     results[draft.active]?.valid && (!assessment || assessment.allowed))
-  const complete = draft.steps.length === stepCount(draft.mode) && invalidIndex === -1
+  const complete = draft.steps.length >= defaultStepCount(draft.mode) && !draft.pendingStep && invalidIndex === -1
   return { ready, complete, results, assessment, error, invalidIndex }
+}
+
+export function appendStep(draft) {
+  if (boardCount(draft) >= MAX_ROUTINE_STEPS || !getStatus(draft).complete) return draft
+  return { ...draft, active: draft.steps.length, pendingStep: true }
+}
+
+export function removeLastStep(draft) {
+  if (boardCount(draft) <= defaultStepCount(draft.mode)) return draft
+  const steps = draft.pendingStep ? draft.steps : draft.steps.slice(0, -1)
+  return { ...draft, steps, active: Math.min(draft.active, steps.length - 1), pendingStep: false }
 }
 
 export function buildSteps(draft) {
@@ -251,7 +265,7 @@ export function routeTails(draft) {
 function selectTail(draft, tails, index, active) {
   const otherRoutes = [...tails]
   const [tail] = otherRoutes.splice(index, 1)
-  return { ...draft, active, routeIndex: index, otherRoutes, steps: [draft.steps[0], ...tail] }
+  return { ...draft, active, routeIndex: index, otherRoutes, pendingStep: false, steps: [draft.steps[0], ...tail] }
 }
 
 export function switchRoute(draft, index) {
@@ -277,7 +291,7 @@ export function removeRoute(draft) {
 
 export function checkRoutes(draft, current = getStatus(draft)) {
   return routeTails(draft).map((tail, index) => index === draft.routeIndex ? current :
-    getStatus({ ...draft, active: -1, steps: draft.steps[0] ? [draft.steps[0], ...tail] : [] }))
+    getStatus({ ...draft, active: -1, pendingStep: false, steps: draft.steps[0] ? [draft.steps[0], ...tail] : [] }))
 }
 
 export function buildRoutineSteps(draft) {
@@ -317,7 +331,7 @@ export function fromRoutine(item, routeIndex = 0) {
 export function applySteps(draft, rawSteps) {
   const steps = validateSteps(draft.mode, rawSteps)
   if (!steps) throw new TypeError('无法应用这条线路。')
-  return { ...draft, rubbers: steps[0].rubbers ?? draft.rubbers, setup: steps[0], steps, active: 0, saved: null,
+  return { ...draft, rubbers: steps[0].rubbers ?? draft.rubbers, setup: steps[0], steps, active: 0, saved: null, pendingStep: false,
     routeIndex: 0, otherRoutes: [], pendingRoutes: null }
 }
 
