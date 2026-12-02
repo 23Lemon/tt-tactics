@@ -73,13 +73,12 @@
   stroke-width: 1;
 }
 .tt-board .tt-path {
-  stroke: var(--tt-line);
+  stroke: currentColor;
   stroke-width: 1.5;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 .tt-board .tt-path.tt-selected {
-  stroke: var(--tt-active);
   stroke-width: 2.5;
 }
 .tt-board .tt-lanes {
@@ -153,9 +152,9 @@
   width: 20px;
   height: 20px;
   background: var(--tt-cloth);
-  border: 1.5px solid var(--tt-active);
+  border: 1.5px solid var(--tt-pin-color, var(--tt-active));
   border-radius: 50%;
-  color: var(--tt-active);
+  color: var(--tt-pin-color, var(--tt-active));
   font: 650 12px/1 system-ui, sans-serif;
 }
 .tt-board .tt-pin[data-approx='true'] span {
@@ -163,10 +162,10 @@
 }
 .tt-board .tt-pin[aria-pressed='true'] span,
 .tt-board .tt-pin.tt-current span {
-  background: var(--tt-active);
+  background: var(--tt-pin-color, var(--tt-active));
   border-color: var(--tt-cloth);
   color: var(--tt-ink);
-  outline: 1px solid var(--tt-active);
+  outline: 1px solid var(--tt-pin-color, var(--tt-active));
   outline-offset: 1px;
 }
 .tt-board .tt-pin:not(button) {
@@ -226,12 +225,18 @@
 .rally-turn.show-stance .tt-board {
   width: calc(200% + var(--rally-gutter));
 }
-.rally-turn.show-stance [data-receiver=opponent] > .tt-board {
+.rally-turn.show-stance [data-receiver='opponent'] > .tt-board {
   margin-inline-start: calc(-100% - var(--rally-gutter));
 }
-.rally-turn.show-stance .tt-top, .rally-turn.show-stance .tt-foot,
-.rally-turn.show-stance > .rally-arrow { visibility: hidden; }
-.rally-turn.show-stance .tt-plane { width: 100%; margin: 0; }
+.rally-turn.show-stance .tt-top,
+.rally-turn.show-stance .tt-foot,
+.rally-turn.show-stance > .rally-arrow {
+  visibility: hidden;
+}
+.rally-turn.show-stance .tt-plane {
+  width: 100%;
+  margin: 0;
+}
 .notebook-flight > :not(:first-child) {
   margin-top: 8px;
 }
@@ -243,4 +248,21 @@
   margin-bottom: 3px;
   font-size: 11px;
   color: var(--book-muted);
+}
+
+.tt-board .tt-pin-percent {
+  position: absolute;
+  bottom: calc(50% + 12px);
+  min-width: 2.3em;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--tt-cloth);
+  color: var(--tt-pin-color);
+  font: 600 11px/1.25 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.tt-board .tt-pin-percent[data-below='true'] {
+  bottom: auto;
+  top: calc(50% + 12px);
 }

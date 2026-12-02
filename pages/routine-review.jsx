@@ -66,11 +66,10 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, rally, defaultResponse, busy, setBusy, onSaved }) {
+export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, onSaved }) {
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
-  const [target, setTarget] = useState(defaultResponse ? reviewShotKey(defaultResponse) : "")
   const [kind, setKind] = useState(null)
   const [selected, setSelected] = useState(null)
   const [other, setOther] = useState({ tech: "", zone: "" })
@@ -79,9 +78,7 @@ export function ReviewEditor({ item, rally, defaultResponse, busy, setBusy, onSa
   const round = useRef(null)
   const panelId = useId()
   const options = reviewOptions(item)
-  const responses = options.filter(option => option.kind === "response")
-  const quickShot = responses.find(option => reviewShotKey(option) === target) ?? responses[0]
-  const quickKey = quickShot && reviewShotKey(quickShot)
+  const quickKey = countTarget && reviewShotKey(countTarget)
   const quick = draft[quickKey]?.values.format === "number" ? draft[quickKey].values : blank
   const draftRows = Object.values(draft).filter(row => isFilled(row.shot.kind, row.values))
   const shots = new Map([...options, ...draftRows.map(row => row.shot)]
@@ -92,7 +89,7 @@ export function ReviewEditor({ item, rally, defaultResponse, busy, setBusy, onSa
 
   const hasContent = Boolean(summary.trim() || draftRows.length || games || opportunity || rally)
   function changeQuick(field, value) {
-    setDraft(previous => ({ ...previous, [quickKey]: { shot: quickShot, values: {
+    setDraft(previous => ({ ...previous, [quickKey]: { shot: countTarget, values: {
       ...(previous[quickKey]?.values ?? blank), format: "number", [field]: value,
     } } }))
     setError("")
@@ -165,10 +162,10 @@ export function ReviewEditor({ item, rally, defaultResponse, busy, setBusy, onSa
           <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e=>setGames(e.target.value)}/></label>
           <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e=>setOpportunity(e.target.value)}/></label>
         </div>
-        {quickShot && <><label className="routine-field">统计目标<select value={quickKey} onChange={e=>setTarget(e.target.value)}>
-          {responses.map(option=><option key={reviewShotKey(option)} value={reviewShotKey(option)}>{reviewShotLabel(option)}</option>)}
-        </select></label>
-        <ReviewNumbers kind="response" allowZero values={quick} onChange={changeQuick}/></>}
+        {countTarget && <>
+          <span className="routine-muted">第 {step+1} 板 · {reviewShotLabel(countTarget)}</span>
+          <ReviewNumbers kind={countTarget.kind} allowZero values={quick} onChange={changeQuick}/>
+        </>}
       </fieldset>
     </details>
     <details className="notebook-counts"><summary>记录其他接法或定性评价</summary>
