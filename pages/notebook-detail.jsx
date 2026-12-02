@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowLeft } from 'lucide-react'
-import { patternKey, pointZone, responseRouteLabel, routineRoutes, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react'
+import { commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
 import { maxObservedShots } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
@@ -39,6 +39,62 @@ export function NotebookMenu({ label, children }) {
       </div>
     </details>
   )
+}
+
+const describeShot = (item, shot, index) => shotName(shot, shotActor(item.mode, index), item)
+
+export function NotebookSummary({ item, metadata = false, windowed = false }) {
+  const routes = routineRoutes(item.steps)
+  const [first] = routes
+  const multiroute = routes.length > 1
+  const shared = multiroute ? commonRoutineBoards(routes) : first.length
+  const trail = first.slice(1, shared)
+  const compact = multiroute && windowed && trail.length > 1
+  const moves = (compact ? trail.slice(-1) : trail)
+    .map(shot => describeShot(item, shot, first.indexOf(shot))).join(' → ')
+  const branch = Math.min(shared + 1, Math.max(...routes.map(route => route.length)))
+  return <span className="notebook-item-copy">
+    <strong className="notebook-serve-title">{describeShot(item, first[0], 0)} <span>发{zoneName(first[0].zone)}</span></strong>
+    {(moves || multiroute) && <span className="notebook-subtitle">
+      {moves && <span className="notebook-moves">{compact ? '… → ' : ''}{moves}{multiroute && ' →'}</span>}
+      {multiroute && <span className="notebook-line-count">第 {branch} 板 · {routes.length} 条线路</span>}
+    </span>}
+    {metadata && <small>{item.mode === 'serve' ? '我发球' : '我接发'} · {item.category || '未分类'}{!multiroute && ' · 1 条线路'}</small>}
+  </span>
+}
+
+export function NotebookDirectoryRow({ item, selected, revealed, onReveal, onOpen, onDelete }) {
+  const gesture = useRef(null)
+  const cancelClick = useRef(false)
+  function start(event) {
+    if (event.pointerType === 'mouse') return
+    cancelClick.current = false
+    gesture.current = { x: event.clientX, y: event.clientY }
+  }
+  function finish(event) {
+    if (!gesture.current) return
+    const dx = event.clientX - gesture.current.x
+    const dy = event.clientY - gesture.current.y
+    gesture.current = null
+    if (Math.abs(dx) < 35 || Math.abs(dx) < Math.abs(dy) * 1.4) return
+    cancelClick.current = true
+    onReveal(dx < 0)
+  }
+  return <div className="notebook-swipe-row" data-revealed={revealed}
+      onPointerDown={start} onPointerUp={finish} onPointerCancel={() => { gesture.current = null }}>
+    <button className="notebook-swipe-delete" type="button" aria-label={`删除套路：${item.title}`}
+      tabIndex={revealed ? 0 : -1} aria-hidden={!revealed} onClick={onDelete}>
+      <Trash2 size={16}/>删除
+    </button>
+    <button type="button" className="notebook-item" data-routine-id={item.id} title={item.title}
+      aria-current={selected ? 'true' : undefined} onClick={() => {
+        if (cancelClick.current) { cancelClick.current = false; return }
+        if (revealed) onReveal(false)
+        else onOpen()
+      }}>
+      <NotebookSummary item={item} metadata windowed/><ChevronRight size={17} aria-hidden="true"/>
+    </button>
+  </div>
 }
 
 function ShotRateSlider({ index, rate, onChange, disabled }) {
@@ -325,9 +381,10 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   )
 }
 
-export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit, onAction, onSaved }) {
+export default function NotebookDetail({ item, customTitle, cursor, setCursor, onEdit, onAction, onSaved }) {
   const [visited, setVisited] = useState([])
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
+  const shared = commonRoutineBoards(routes)
   const route = Math.min(cursor.route, routes.length - 1)
   const { draft, shots: planned, origin, showRates } = useMemo(() => notebookRoute(item, route), [item, route])
   const step = Math.min(cursor.step, planned.length - 1),
@@ -340,35 +397,30 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
   }
   return (
     <section className="notebook-detail" aria-label="套路详情">
-      <div className="notebook-nav">
-        <button type="button" className="routine-text-button" onClick={onBack}>
-          <ArrowLeft size={15} />
-          目录
-        </button>
-        <button type="button" className="routine-text-button" onClick={() => onEdit(route, step)}>
-          {routes.length > 1 ? '打开此线路' : '编辑套路'}
-        </button>
-      </div>
       <div className="notebook-title">
         <div>
           <small>
             {item.mode === 'serve' ? '我发球' : '我接发'} · {item.category || '未分类'} ·{' '}
             {item.status === 'using' ? '在用' : '想练'}
           </small>
-          <h3>{item.title}</h3>
+          <h3><NotebookSummary item={item}/></h3>
+          {customTitle && <small className="notebook-saved-title">{item.title}</small>}
         </div>
+      </div>
+      <div className="notebook-detail-actions">
+        <button type="button" className="routine-button" onClick={() => onEdit(route, step)}>编辑套路</button>
         <NotebookMenu label="更多">
           {[
             ['share', '分享套路'],
             ['card', '生成套路卡片'],
             ['category', '调整分类'],
-            ['delete', '删除套路'],
           ].map(([key, name]) => (
-            <button type="button" key={key} onClick={() => onAction(key, route, step)}>
-              {name}
-            </button>
+            <button type="button" key={key} onClick={() => onAction(key, route, step)}>{name}</button>
           ))}
         </NotebookMenu>
+        <button type="button" className="routine-button notebook-delete-button" onClick={() => onAction('delete', route, step)}>
+          删除套路
+        </button>
       </div>
       <div className="notebook-tabs" role="group" aria-label="笔记本页签">
         <button type="button" aria-pressed={!match} onClick={() => choose('route')}>
@@ -381,11 +433,16 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
       {(routes.length > 1 || practiceRoute >= routes.length) && (
         <label className="notebook-route">
           线路
-          <select aria-label="选择线路" value={match ? practiceRoute : route} onChange={(e) => choose(cursor.tab, Number(e.target.value), 0)}>
+          <select aria-label="选择线路" value={match ? practiceRoute : route} onChange={(e) => {
+            const next = Number(e.target.value)
+            choose(cursor.tab, next, match ? 0 : routes[next].length - 1)
+          }}>
             {practiceRoute >= routes.length && <option value={practiceRoute}>原线路已移除</option>}
             {routes.map((r, i) => (
               <option key={i} value={i}>
-                {i + 1} / {routes.length}　{responseRouteLabel(r.slice(1), item) || '线路 ' + (i + 1)}
+                {i + 1} / {routes.length}　{r.length - shared === 1
+                  ? `${describeShot(item, r.at(-1), r.length - 1)} → ${zoneName(r.at(-1).zone)}`
+                  : responseRouteLabel(r.slice(1), item) || '线路 ' + (i + 1)}
               </option>
             ))}
           </select>

@@ -281,6 +281,55 @@ export function addRoute(draft, { keepReceive = false } = {}) {
   return selectTail(draft, [...tails, tail], tails.length, tail.length + 1)
 }
 
+// Routes can share all earlier shots while keeping independent final shots.
+export function finalShotRoutes(draft, index = draft.active) {
+  if (index < defaultStepCount(draft.mode) - 1 || index !== boardCount(draft) - 1) return []
+  const prefix = draft.steps.slice(1, index)
+  if (prefix.length !== index - 1) return []
+  return routeTails(draft).flatMap((tail, route) =>
+    tail.length === index && prefix.every((shot, i) => sameShot(shot, tail[i]))
+      ? [{ route, shot: tail.at(-1) }] : [])
+}
+
+export function previewFinalShot(draft, option, preferredRoute = draft.routeIndex) {
+  const index = draft.active
+  const routes = finalShotRoutes(draft, index)
+  const existing = routes.find(({ route, shot }) => route === preferredRoute && shot.tech === option.tech)
+    ?? routes.find(({ shot }) => shot.tech === option.tech)
+  if (existing) {
+    const next = selectTail(draft, routeTails(draft), existing.route, index)
+    return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, label: option.label }) : next
+  }
+  if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES)
+    throw new TypeError(`每个套路最多保存 ${MAX_SERVE_ROUTES} 条线路。`)
+  return chooseStroke({ ...draft, steps: draft.steps.slice(0, index),
+    pendingStep: index >= defaultStepCount(draft.mode) }, index, option)
+}
+
+export function addFinalShot(draft, trial) {
+  const tails = routeTails(draft)
+  const tail = trial.steps.slice(1)
+  if (!draft.steps[draft.active]) {
+    tails[draft.routeIndex] = tail
+    return selectTail(draft, tails, draft.routeIndex, draft.active)
+  }
+  return selectTail(draft, [...tails, tail], tails.length, draft.active)
+}
+
+export function cancelFinalShot(draft, route) {
+  const tails = routeTails(draft)
+  if (!finalShotRoutes(draft).some(item => item.route === route)) return draft
+  if (tails.length === 1) return {
+    ...draft, steps: draft.steps.slice(0, draft.active), pendingStep: draft.active >= defaultStepCount(draft.mode),
+  }
+  const peers = finalShotRoutes(draft).filter(item => item.route !== route)
+  tails.splice(route, 1)
+  const keep = draft.routeIndex !== route ? draft.routeIndex :
+    peers.find(item => item.route > route)?.route ?? peers.at(-1)?.route ?? (route ? route - 1 : route + 1)
+  const next = keep > route ? keep - 1 : keep
+  return selectTail(draft, tails, next, Math.min(draft.active, tails[next].length))
+}
+
 export function removeRoute(draft) {
   const tails = routeTails(draft)
   if (!draft.steps[0] || tails.length < 2) return draft

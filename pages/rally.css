@@ -163,3 +163,29 @@
   .rally-toolbar .rally-context-actions{gap:8px}
   .rally-toolbar .rally-context-actions svg{display:none}
 }
+
+.rally-card-heading{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.rally-collapse-panel,.rally-expand-panel{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:44px;padding:4px 6px;border:1px solid var(--rally-line);border-radius:5px;background:var(--rally-paper);color:var(--rally-accent);font-size:12px;white-space:nowrap;flex:none}
+.rally-turn.current.panel-closed{padding-top:48px}
+.rally-turn.panel-closed .rally-card[hidden]{display:none}
+.rally-turn.panel-closed>.rally-arrow{visibility:hidden}
+.rally-expand-panel{position:absolute;top:0;z-index:5;padding-inline:10px}
+.rally-expand-panel[data-side=left]{left:0}
+.rally-expand-panel[data-side=right]{right:0}
+.rally-line-preview{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;margin-bottom:8px;padding:5px 10px;border:1px solid var(--rally-line);border-radius:6px;background:var(--rally-paper);color:var(--rally-accent);font-size:13px;font-weight:600}
+.rally-line-preview>label{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;min-width:0}
+.rally-line-preview select{min-width:0;max-width:100%;flex:1 1 159px;min-height:44px;padding:4px;border:1px solid var(--rally-line);border-radius:4px;background:var(--rally-paper);color:var(--rally-ink)}
+.rally-line-preview>button{min-height:44px;color:inherit;background:transparent;border:0;flex:none}
+.rally-option-row[data-final=true]{display:grid;grid-template-columns:minmax(0,1fr) 44px;border:1px solid var(--rally-line);border-radius:5px;background:var(--rally-paper)}
+.rally-option-row[data-final=true][data-picked=true]{border-color:var(--rally-accent);background:var(--rally-selected)}
+.rally-option-row[data-final=true]>.rally-option{border:0;background:transparent;border-radius:4px}
+.rally-route-check{display:grid;place-items:center;min-height:44px;padding:0;border:0;border-inline-start:1px solid var(--rally-line);border-radius:0;background:transparent;color:var(--rally-accent)}
+.rally-route-check .rally-selection{width:16px;height:16px;margin:0;border-radius:4px}
+button.rally-route-check .rally-selection,.rally-custom-selected .rally-selection{background:var(--rally-accent);border-color:var(--rally-accent);color:#fff}
+.rally-card-fields .rally-incoming{border:1px solid var(--rally-line);padding:9px 10px;overflow-wrap:anywhere}
+.rally-card-fields .rally-choice-tools{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0;min-width:0;overflow:hidden;padding:0;border:1px solid var(--rally-line);background:var(--rally-paper)}
+.rally-choice-tools button{min-width:0;min-height:44px;padding-inline:2px;word-break:keep-all}
+.rally-choice-tools button+button{border-inline-start:1px solid var(--rally-line)}
+@media(max-width:420px){.rally-collapse-panel{padding-inline:3px}.rally-collapse-panel svg{width:11px}}
+
+.rally-technique-selected{background:var(--rally-accent);border-color:var(--rally-accent)}

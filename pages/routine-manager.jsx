@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { Bookmark, ChevronRight, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
+import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../lib/table-tennis/sharing.mjs"
 import { createRoutineId, deleteRoutine, listRoutines, setRoutineCategories, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
 import RoutineCardPreview from "../app/routine-card.jsx"
-import NotebookDetail, { NotebookMenu } from "./notebook-detail.jsx"
+import NotebookDetail, { NotebookDirectoryRow, NotebookMenu, NotebookSummary } from "./notebook-detail.jsx"
 import RoutineImportForm from "../app/routine-import.jsx"
 import "./routines.css"
 
@@ -32,7 +32,7 @@ function downloadJson(json, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function Modal({ title, close, busy = false, wide = false, className = "", children }) {
+function Modal({ title, close, busy = false, wide = false, className = "", onBack, children }) {
   const element = useRef(null)
   const titleId = useId()
   useEffect(() => {
@@ -44,7 +44,9 @@ function Modal({ title, close, busy = false, wide = false, className = "", child
     onCancel={event => { event.preventDefault(); if (!busy) close() }}
     onClick={event => { if (event.target === element.current && !busy) close() }}>
     <div className="routine-modal-content">
-      <header className="routine-modal-header"><h2 id={titleId}>{title}</h2><button type="button" className="routine-icon-button" aria-label="关闭" disabled={busy} onClick={close}><X size={20}/></button></header>
+      <header className="routine-modal-header"><div className="notebook-header-start">
+        {onBack && <button className="routine-text-button notebook-return" type="button" onClick={onBack}><ArrowLeft size={16}/>目录</button>}
+        <h2 id={titleId}>{title}</h2></div><button type="button" className="routine-icon-button" aria-label="关闭" disabled={busy} onClick={close}><X size={20}/></button></header>
       {children}
     </div>
   </dialog>
@@ -175,6 +177,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
   const [error, setError] = useState("")
   const [overlay, setOverlay] = useState(null)
   const [cursor, setCursor] = useState(null)
+  const [swipedId, setSwipedId] = useState(null)
   const directory = useRef(null)
   const listPosition = useRef(null)
   const [search, setSearch] = useState("")
@@ -205,6 +208,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
     return () => { watching = false; unsubscribe() }
   }, [view, reload])
   function closeLibrary() {
+    setSwipedId(null)
     setSelection(null); setNewCategory("")
     setOverlay(null); setFeedback(""); setBackupError(""); onClose()
   }
@@ -257,10 +261,11 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
   }
   const selected = cursor && records.find(item=>item.id===cursor.id)
   function selectItem(item) {
+    setSwipedId(null)
     const dialog=directory.current?.closest("dialog")
     listPosition.current={ id:item.id, top:dialog?.scrollTop || 0 }
     setCursor({ id:item.id, route:0, step:0, tab:"route" })
-    requestAnimationFrame(()=>{if(dialog)dialog.scrollTop=0;dialog?.querySelector(".notebook-nav button")?.focus({preventScroll:true})})
+    requestAnimationFrame(()=>{if(dialog)dialog.scrollTop=0;dialog?.querySelector(".notebook-return")?.focus({preventScroll:true})})
   }
   function backToDirectory() {
     setCursor(null)
@@ -297,7 +302,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
     finally { setExporting(false) }
   }
   return <>
-    <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog">
+    <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
           <div className="notebook-directory-tools">
@@ -306,7 +311,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
               aria-pressed={Boolean(selection)} disabled={!records.length || organizing} onClick={toggleOrganizer}>
               <ListChecks size={16} aria-hidden="true"/>{selection ? "完成整理" : "整理"}
             </button>
-            <NotebookMenu label="管理">
+            <NotebookMenu label="导入/导出">
               <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
               <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出全部</button>
               <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
@@ -351,16 +356,14 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
             return <section className="notebook-directory-group" key={status}><h3>{statuses[status]} <small>{group.length}</small></h3>
               {group.map(item=>selection ? <label className="notebook-item notebook-select-item" key={item.id}>
                 <input type="checkbox" checked={selection.has(item.id)} disabled={organizing} onChange={() => toggleSelected(item.id)}/>
-                <span><strong>{item.title}</strong><small>{modeNames[item.mode]} · {item.category||"未分类"} · {routineRoutes(item.steps).length} 条线路</small></span>
-              </label> : <button type="button" className="notebook-item" data-routine-id={item.id}
-                aria-current={selected?.id===item.id ? "true" : undefined} key={item.id} onClick={()=>selectItem(item)}>
-                <span><strong>{item.title}</strong><small>{modeNames[item.mode]} · {item.category||"未分类"} · {routineRoutes(item.steps).length} 条线路</small></span>
-                <ChevronRight size={17} aria-hidden="true"/>
-              </button>)}</section>
+                <NotebookSummary item={item} metadata windowed/>
+              </label> : <NotebookDirectoryRow key={item.id} item={item} selected={selected?.id === item.id}
+                revealed={swipedId === item.id} onReveal={open => setSwipedId(open ? item.id : null)}
+                onOpen={() => selectItem(item)} onDelete={() => { setSwipedId(null); setOverlay({type:"delete",item}) }}/>)}</section>
           })}
           <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
         </section>
-        {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor} onBack={backToDirectory}
+        {selected && <NotebookDetail key={selected.id} item={selected} customTitle={selected.title !== titleSuggestion(selected)} cursor={cursor} setCursor={setCursor}
           onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex,step)=>setOverlay({type,item:selected,routeIndex,step})}
           onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>

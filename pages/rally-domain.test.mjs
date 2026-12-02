@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  actorAt, addRoute, appendStep, applySteps, boardCount, buildSteps, canVisit, checkRoutes, chooseStroke, createDraft, fromRoutine,
+  actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, fromRoutine,
   getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint,
-  moveLanding, pointToHalf, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
+  moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
-import { MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
+import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
 import { COURT, targetPoint } from '../lib/table-tennis/physics.mjs'
 import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../lib/table-tennis/sharing.mjs'
 
@@ -454,4 +454,59 @@ test('同一发球可以保存不同板数的线路，实战记录的第五板�
   const backup = exportRoutineLibrary([old, item])
   assert.equal(JSON.parse(backup).version, 7)
   assert.deepEqual(importRoutineLibrary(backup), [old, item])
+})
+
+test('第三、四板分支在球台选点后加入，旧分支可改落点和取消', () => {
+  for (const mode of ['serve', 'receive']) {
+    const last = stepCount(mode) - 1
+    let draft = opening(mode)
+    for (let index = 1; index < last; index++) draft = chooseStroke(draft, index, getSuggestions(draft, index)[0])
+    draft = moveLanding(draft, 0, 0.28, 0.16)
+    for (let index = 1; index < last; index++) draft = chooseStroke(draft, index, getSuggestions(draft, index)[0])
+    draft = goTo(draft, last)
+    const [first, second] = getSuggestions(draft, last)
+    const pending = previewFinalShot(draft, first)
+    assert.equal(finalShotRoutes(draft).length, 0)
+    draft = addFinalShot(draft, pending)
+    const shared = draft.steps.slice(0, last)
+    const next = previewFinalShot(draft, second)
+    assert.equal(finalShotRoutes(draft).length, 1)
+    draft = addFinalShot(draft, next)
+    assert.deepEqual(finalShotRoutes(draft).map(item => item.shot.tech), [first.tech, second.tech])
+    const original = toRoutinePayload(draft, form)
+    const withPoint = moveLanding(draft, last, 0.8, 0.7)
+    assert.equal(commonRoutineBoards(routineRoutes(buildRoutineSteps(withPoint))), last)
+    const roundTrip = importRoutine(exportRoutine(original))
+    assert.deepEqual(roundTrip.steps, original.steps)
+    draft = goTo(fromRoutine(roundTrip, 1), last)
+    const firstRoute = previewFinalShot(draft, first)
+    assert.equal(firstRoute.routeIndex, 0)
+    const adjusted = moveLanding(firstRoute, last, 0.8, 0.7)
+    assert.equal(finalShotRoutes(adjusted).length, 2)
+    assert.ok(adjusted.steps[last].point)
+    assert.equal(finalShotRoutes(adjusted)[1].shot.point, undefined)
+    draft = cancelFinalShot(adjusted, 0)
+    assert.equal(draft.steps[last].tech, second.tech)
+    draft = cancelFinalShot(draft, 0)
+    assert.deepEqual(draft.steps, shared)
+    assert.equal(getStatus(draft).complete, false)
+  }
+})
+
+test('续加板次的末板分支可共用完整前缀，取消后仍能给这一板选技术', () => {
+  let draft = opening()
+  for (let index = 1; index < stepCount(draft.mode); index++) {
+    draft = chooseStroke(draft, index, getSuggestions(draft, index)[0])
+  }
+  draft = appendStep(draft)
+  const index = draft.active
+  const prefix = draft.steps
+  const [first, second] = getSuggestions(draft)
+  draft = addFinalShot(draft, previewFinalShot(draft, first))
+  draft = addFinalShot(draft, previewFinalShot(draft, second))
+  assert.equal(finalShotRoutes(draft).length, 2)
+  draft = cancelFinalShot(cancelFinalShot(draft, 1), 0)
+  assert.deepEqual(draft.steps, prefix)
+  assert.equal(boardCount(draft), index + 1)
+  assert.equal(draft.pendingStep, true)
 })

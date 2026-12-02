@@ -112,7 +112,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, s
     ? '请选择发球手法'
     : !draft.setup.spin
     ? '请选择旋转'
-    : '请点选落点'
+    : index === 0 ? '请点选落点' : '请选择接法'
   function aim(point) {
     const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
