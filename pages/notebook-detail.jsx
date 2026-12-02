@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
-import { pointZone, responseRouteLabel, routineRoutes, shotActor, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { maxObservedShots } from '../lib/table-tennis/round-review.mjs'
+import { pointZone, responseRouteLabel, routineRoutes, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { latestRatedRally, maxObservedShots } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
 import { draftOrigin, draftShots } from './rally-diagram.jsx'
+import { rateColor, rateGradient } from './shot-rate.mjs'
 import { ReviewEditor, ReviewHistory } from './routine-review.jsx'
 
 export function NotebookMenu({ label, children }) {
@@ -40,29 +41,99 @@ export function NotebookMenu({ label, children }) {
   )
 }
 
-function StrokeList({ shots, active, onSelect }) {
+function ShotRateSlider({ index, rate, onChange, disabled }) {
+  const id = useId()
   return (
-    <ol className="notebook-strokes" aria-label="逐板线路">
-      {shots.map((shot, i) => (
-        <li key={i} className={shot.receiver === 'opponent' ? 'from-me' : 'from-them'}>
-          <span aria-hidden="true">{i + 1}</span>
+    <div className="notebook-rate-editor">
+      <div className="notebook-rate-heading">
+        <label htmlFor={id}>本次估计成功率</label>
+        {rate != null && (
           <button
             type="button"
-            onClick={() => onSelect(i)}
-            aria-pressed={active === i}
-            aria-label={`第${i + 1}板，${shot.name || '待记录'}`}
+            className="notebook-rate-clear"
+            disabled={disabled}
+            aria-label={`清除第${index + 1}板的成功率`}
+            onClick={() => onChange(undefined)}
           >
-            <strong>{shot.name || (shot.receiver === 'opponent' ? '我方击球' : '对手击球')}</strong>
-            <small>{shot.zone ? (shot.receiver === 'opponent' ? '对手' : '我方') + zoneName(shot.zone) : '落点待记'}</small>
+            清除
           </button>
-        </li>
-      ))}
+        )}
+      </div>
+      <div className="notebook-rate-scale" style={{ '--rate-gradient': rateGradient, '--rate-thumb': rateColor(rate) }}>
+        <span>0%</span>
+        <input
+          id={id}
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          value={rate ?? 50}
+          aria-label={`第${index + 1}板估计成功率`}
+          aria-valuetext={rate == null ? '未评' : rate + '%'}
+          data-unrated={rate == null}
+          disabled={disabled}
+          onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
+          onClick={(event) => {
+            if (rate == null) onChange(event.currentTarget.valueAsNumber)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onChange(event.currentTarget.valueAsNumber)
+            }
+          }}
+        />
+        <span>100%</span>
+      </div>
+    </div>
+  )
+}
+
+function StrokeList({ shots, active, onSelect, reference, showRates = false, onRate, disabled }) {
+  return (
+    <ol className="notebook-strokes" aria-label="逐板线路">
+      {shots.map((shot, i) => {
+        const planned = reference?.shots[i]
+        const zone = shot.zone || planned?.zone
+        const landing = zone ? (shot.receiver === 'opponent' ? '对手' : '我方') + zoneName(zone) : '落点待记'
+        const rate = shot.estimatedRate,
+          rating = rate == null ? '未评' : rate + '%'
+        const title = shot.name || (shot.receiver === 'opponent' ? '我方击球' : '对手击球')
+        return (
+          <li key={i} className={shot.receiver === 'opponent' ? 'from-me' : 'from-them'}>
+            <span aria-hidden="true">{i + 1}</span>
+            <div className="notebook-stroke-body">
+              <button
+                type="button"
+                className="notebook-stroke-button"
+                onClick={() => onSelect(i)}
+                aria-pressed={active === i}
+                aria-label={`第${i + 1}板，${title}${showRates ? '，' + rating : ''}`}
+              >
+                <span>
+                  <strong>{title}</strong>
+                  <small>
+                    {reference && zone ? (shot.point ? '实际 · ' : '计划 · ') : ''}
+                    {landing}
+                  </small>
+                </span>
+                {showRates && (
+                  <span className="notebook-rate-value" style={{ '--shot-ink': rateColor(rate) }}>
+                    {rating}
+                  </span>
+                )}
+              </button>
+              {active === i && onRate && <ShotRateSlider index={i} rate={rate} onChange={onRate} disabled={disabled} />}
+            </div>
+          </li>
+        )
+      })}
     </ol>
   )
 }
 
-function PracticeView({ item, routeIndex, planned, response, focusStep, onFocus, onSaved }) {
-  const [observed, setObserved] = useState(() => Array(planned.length).fill(null))
+function PracticeView({ item, routeIndex, draft, focusStep, onFocus, onSaved }) {
+  const [observed, setObserved] = useState(() => Array(draft.steps.length).fill(null))
   const [replayStep, setReplayStep] = useState(0)
   const [recent, setRecent] = useState(null)
   const [replay, setReplay] = useState(null)
@@ -70,32 +141,62 @@ function PracticeView({ item, routeIndex, planned, response, focusStep, onFocus,
   const [formKey, setFormKey] = useState(0)
   const court = useRef(null)
   const historical = replay && item.reviews?.find((r) => r.id === replay)
-  const hands = historical?.rally || item
-  const raw = historical ? historical.rally?.shots ?? [null] : observed
-  const active = Math.min(historical ? replayStep : focusStep, raw.length - 1)
+  const archivedRally = historical?.rally
+  const hands = archivedRally || item
+  const reference = useMemo(() => {
+    // Old recorded rallies have no snapshot; never substitute today's plan on replay.
+    const source = archivedRally ? archivedRally.plan && fromRoutine({ ...archivedRally, steps: archivedRally.plan }) : draft
+    return source ? { shots: draftShots(source), origin: draftOrigin(source) } : undefined
+  }, [archivedRally, draft])
+  const raw = archivedRally?.shots ?? observed
+  const shots = Array.from({ length: Math.max(raw.length, reference?.shots.length ?? 0) }, (_, i) => {
+    const actual = raw[i]
+    return {
+      receiver: receiverAt(hands, i),
+      name: actual?.label?.trim() || reference?.shots[i]?.name,
+      point: actual?.point,
+      zone: actual?.point ? pointZone(actual.point) : null,
+      estimatedRate: actual?.estimatedRate,
+    }
+  })
+  const active = Math.min(historical ? replayStep : focusStep, shots.length - 1)
   const setStep = historical ? setReplayStep : onFocus
-  const shots = raw.map((shot, i) => ({
-    receiver: receiverAt(hands, i),
-    name: shot?.label,
-    point: shot?.point,
-    zone: shot?.point ? pointZone(shot.point) : null,
-  }))
-  const shot = shots[active]
-  const goal = !historical && planned[active]?.zone ? planned[active] : undefined
+  const shot = shots[active],
+    target = reference?.shots[active]
+  const technique = draft.steps[active]
+  const countTarget = technique?.tech
+    ? {
+        kind: shot.receiver === 'opponent' ? 'response' : 'receive',
+        tech: technique.tech,
+        zone: technique.zone,
+      }
+    : null
+
   function changeShot(patch) {
     if (busy || historical) return
     setObserved((current) => current.map((value, i) => (i === active ? { ...value, ...patch } : value)))
   }
-  const hasRally = observed.some((s) => s?.label?.trim() || s?.point)
+  const hasRally = observed.some((s) => s?.label?.trim() || s?.point || s?.estimatedRate != null)
   const rally = hasRally
-    ? { mode: item.mode, myHand: item.myHand ?? 'right', hand: item.hand, route: routeIndex, shots: observed }
+    ? {
+        mode: item.mode,
+        myHand: item.myHand ?? 'right',
+        hand: item.hand,
+        route: routeIndex,
+        plan: draft.steps,
+        shots: observed,
+      }
     : undefined
   function save(reviews, id) {
     onSaved(reviews)
     setRecent(id)
     setFormKey((i) => i + 1)
-    setObserved(Array(planned.length).fill(null))
-    setStep(0)
+    if (observed.some((s) => s?.estimatedRate != null)) {
+      setReplay(id)
+      setReplayStep(active)
+    }
+    setObserved(Array(draft.steps.length).fill(null))
+    onFocus(0)
   }
   function viewRound(id) {
     setReplay(id)
@@ -103,71 +204,65 @@ function PracticeView({ item, routeIndex, planned, response, focusStep, onFocus,
     court.current?.scrollIntoView({ block: 'nearest' })
   }
   return (
-    <section className="notebook-practice" aria-label="实战">
-      <div ref={court}>
-        <RallyCourt
-          shots={shots}
-          active={active}
-          hands={hands}
-          goal={goal}
-          onSelect={setStep}
-          onAim={historical || busy ? undefined : (point) => changeShot({ point })}
-          label={
-            historical ? '已记录的球路' : `第${active + 1}板 · ${shot.zone ? zoneName(shot.zone) : '点接球半台记录实际落点'}`
-          }
-        />
-      </div>
+    <section className="notebook-practice" aria-label="实战" data-replay={Boolean(historical)}>
       {historical && (
-        <div className="notebook-replay">
-          <p className="routine-note">{historical.summary}</p>
-          <button
-            type="button"
-            className="routine-text-button"
-            onClick={() => {
-              setReplay(null)
-              setStep(0)
-            }}
-          >
+        <div className="notebook-replay-heading">
+          <strong role="status">
+            {recent === historical.id ? '本次实战已保存' : '实战回看'} · 当时线路 {archivedRally.route + 1}
+          </strong>
+          <button type="button" className="routine-text-button" onClick={() => setReplay(null)}>
             <ArrowLeft size={14} />
             返回当前实战
           </button>
         </div>
       )}
-      <div hidden={Boolean(historical)}>
-        <ReviewEditor
-          key={formKey}
-          item={item}
-          rally={rally}
-          defaultResponse={response}
-          busy={busy}
-          setBusy={setBusy}
-          onSaved={save}
+      <div className="notebook-rate-layout">
+        <div className="notebook-practice-court" ref={court}>
+          <RallyCourt
+            shots={shots}
+            active={active}
+            hands={hands}
+            reference={reference}
+            showRates
+            goal={!historical && shot.point && target?.zone && target.zone !== shot.zone ? target : undefined}
+            onSelect={setStep}
+            onAim={historical || busy ? undefined : (point) => changeShot({ point })}
+            label={!target && !historical && !shot.point ? `第${active + 1}板 · 点接球半台记录实际落点` : undefined}
+          />
+          <div className="notebook-trace-legend">
+            {reference && <span className="legend-plan">套路球路</span>}
+            <span className="legend-actual">实战球路</span>
+            <span className="legend-unrated" style={{ '--shot-ink': rateColor() }}>
+              未评
+            </span>
+          </div>
+        </div>
+        <StrokeList
+          shots={shots}
+          active={active}
+          onSelect={setStep}
+          reference={reference}
+          showRates
+          onRate={historical ? undefined : (estimatedRate) => changeShot({ estimatedRate })}
+          disabled={busy}
         />
-        {recent && (
-          <p className="routine-feedback" role="status">
-            已保存到下方的实战记录。
-          </p>
-        )}
       </div>
-      <StrokeList shots={shots} active={active} onSelect={setStep} />
-      {!historical && (
+      {historical ? (
+        <div className="notebook-replay">{historical.summary && <p className="routine-note">{historical.summary}</p>}</div>
+      ) : (
         <fieldset className="notebook-actual" disabled={busy}>
           <label className="routine-field">
             第 {active + 1} 板实际手法
             <input
               value={observed[active]?.label ?? ''}
               maxLength={48}
-              placeholder={planned[active] ? '计划 · ' + planned[active].name : '例如：侧身反拉'}
+              placeholder={target ? '计划 · ' + target.name : '例如：侧身反拉'}
               onChange={(e) => changeShot({ label: e.target.value })}
             />
           </label>
           <div className="routine-actions">
-            {planned[active] && (
-              <button
-                type="button"
-                className="routine-text-button"
-                onClick={() => changeShot({ label: planned[active].name })}
-              >
+            {target && (
+              <button type="button" className="routine-text-button" onClick={() => changeShot({ label: target.name })}>
                 沿用计划手法
               </button>
             )}
@@ -191,6 +286,23 @@ function PracticeView({ item, routeIndex, planned, response, focusStep, onFocus,
           </div>
         </fieldset>
       )}
+      <div hidden={Boolean(historical)}>
+        <ReviewEditor
+          key={formKey}
+          item={item}
+          rally={rally}
+          countTarget={countTarget}
+          step={active}
+          busy={busy}
+          setBusy={setBusy}
+          onSaved={save}
+        />
+        {recent && (
+          <p className="routine-feedback" role="status">
+            已保存到下方的实战记录。
+          </p>
+        )}
+      </div>
       <ReviewHistory item={item} recentlySaved={recent} onSaved={onSaved} onReplay={viewRound} />
     </section>
   )
@@ -201,7 +313,8 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
   const route = Math.min(cursor.route, routes.length - 1)
   const draft = useMemo(() => fromRoutine(item, route), [item, route])
-  const planned = draftShots(draft)
+  const lastRated = useMemo(() => latestRatedRally(item, route, draft.steps), [item, route, draft])
+  const planned = draftShots(draft).map((shot, i) => ({ ...shot, estimatedRate: lastRated?.shots[i]?.estimatedRate }))
   const step = Math.min(cursor.step, planned.length - 1),
     match = cursor.tab === 'round'
   function choose(tab, nextRoute = route, nextStep = step) {
@@ -271,23 +384,26 @@ export default function NotebookDetail({ item, cursor, setCursor, onBack, onEdit
           shots={planned}
           active={step}
           origin={draftOrigin(draft)}
+          showRates={Boolean(lastRated)}
           onSelect={(i) => choose('route', route, i)}
           label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
         />
-        <StrokeList shots={planned} active={step} onSelect={(i) => choose('route', route, i)} />
+        {lastRated && <p className="notebook-previous-rate">最近一次逐板估计</p>}
+        <StrokeList
+          shots={planned}
+          active={step}
+          onSelect={(i) => choose('route', route, i)}
+          showRates={Boolean(lastRated)}
+        />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
       </div>
-      {routes.map((steps, i) => {
+      {routes.map((_, i) => {
         if (!visited.includes(i) && !(match && route === i)) return null
-        const last = steps.findLast((s, j) => j > 0 && shotActor(item.mode, j) === 'me')
-        const response = last && { kind: 'response', tech: last.tech, zone: last.zone }
-        const plan = i === route ? planned : draftShots(fromRoutine(item, i))
         return (
           <div key={i} hidden={!match || route !== i}>
             <PracticeView
               item={item}
-              planned={plan}
-              response={response}
+              draft={i === route ? draft : fromRoutine(item, i)}
               routeIndex={i}
               focusStep={cursor.step}
               onFocus={(n) => choose('round', i, n)}

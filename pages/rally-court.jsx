@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import './rally-court.css'
+import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
 import { forehand, handName, playerHand, zoneName } from '../lib/table-tennis/catalog.mjs'
 import { COURT } from '../lib/table-tennis/physics.mjs'
@@ -25,6 +26,7 @@ const halfStart = (side) => (side === 'me' ? 0 : half)
 const clamp = (n) => Math.max(0, Math.min(1, n))
 
 function position(shot, hands) {
+  if (!shot) return null
   const p = pointToHalf(shot.point, shot.receiver, hands)
   return p && [halfStart(shot.receiver) + p.u * half, p.v * height]
 }
@@ -64,24 +66,6 @@ function Table({ id, activeZone, goal }) {
           <rect width="1.8" height="3" fill="#dae4dc" opacity=".17" />
           <path d="M0 3V0H1.8" fill="none" stroke="#e4f0e7" strokeWidth=".42" opacity=".8" />
         </pattern>
-        {[
-          ['idle', 'var(--tt-line)'],
-          ['focus', 'var(--tt-active)'],
-        ].map(([name, color]) => (
-          <marker
-            key={name}
-            id={id + name}
-            viewBox="0 0 8 8"
-            refX="4"
-            refY="4"
-            markerUnits="userSpaceOnUse"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto"
-          >
-            <path d="M0 0L8 4L0 8L2 4Z" fill={color} />
-          </marker>
-        ))}
       </defs>
       <rect width={width} height={height} fill="var(--tt-cloth)" />
       {activeZone && <rect {...activeZone} fill="#506e58" opacity=".52" />}
@@ -127,34 +111,41 @@ function LandingSpread({ points }) {
   )
 }
 
-function Trails({ shots, active, hands, origin, tracks, id }) {
+function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, observations }) {
   return (
-    <g>
+    <g data-layer={layer}>
       {shots.map((shot, i) => {
         const end = position(shot, hands)
         const start = i ? position(shots[i - 1], hands) : origin
         const track = tracks?.[i]
-        let path = track?.length > 1 ? track : null
-        if (!path && start && end) path = [start, end]
+        const path = track?.length > 1 ? track : start && end ? [start, end] : null
         if (!path) return null
         const selected = i === active
+        const rate = ratedShots?.[i]?.estimatedRate
+        const ink = ratedShots ? rateColor(rate) : selected ? 'var(--tt-active)' : 'var(--tt-line)'
         const k = Math.floor((path.length - 1) * 0.62)
         const a = path[k],
           b = path[k + 1]
-        const at = [a[0] + (b[0] - a[0]) * 0.62, a[1] + (b[1] - a[1]) * 0.62]
+        const dx = b[0] - a[0],
+          dy = b[1] - a[1]
+        const x = a[0] + dx * 0.62,
+          y = a[1] + dy * 0.62
+        // Keep the entire planned route visible, even across gaps in actual observations.
+        const behindActual = layer === 'plan' && observations[i]?.point && observations[i - 1]?.point
         return (
-          <g key={i} data-segment={i}>
+          <g key={i} data-segment={i} data-rate={rate} style={{ color: ink }} opacity={behindActual ? 0.52 : undefined}>
             <polyline
               className={'tt-path' + (selected ? ' tt-selected' : '')}
               points={path.map((p) => p.join(',')).join(' ')}
-              strokeDasharray={shot.approx || shots[i - 1]?.approx ? '3 3' : undefined}
+              strokeDasharray={layer === 'plan' || shot.approx || shots[i - 1]?.approx ? '4 3' : undefined}
             />
-            <path
-              d={`M${a}L${at}`}
-              fill="none"
-              stroke="transparent"
-              markerEnd={`url(#${id + (selected ? 'focus' : 'idle')})`}
-            />
+            {(dx !== 0 || dy !== 0) && (
+              <path
+                d="M-3 -3L3 0L-3 3L-1.5 0Z"
+                fill="currentColor"
+                transform={`translate(${x} ${y}) rotate(${(Math.atan2(dy, dx) * 180) / Math.PI})`}
+              />
+            )}
           </g>
         )
       })}
@@ -170,6 +161,8 @@ export function RallyCourt({
   view = 'full',
   origin = null,
   tracks,
+  reference,
+  showRates = false,
   rebound,
   goal,
   label,
@@ -255,7 +248,26 @@ export function RallyCourt({
               <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)} />
 
               <LandingSpread points={spread} />
-              <Trails shots={shots} active={active} hands={hands} origin={origin} tracks={tracks} id={id} />
+              {reference && (
+                <Trails
+                  shots={reference.shots}
+                  active={active}
+                  hands={hands}
+                  origin={reference.origin}
+                  ratedShots={showRates ? shots : undefined}
+                  layer="plan"
+                  observations={shots}
+                />
+              )}
+              <Trails
+                shots={shots}
+                active={active}
+                hands={hands}
+                origin={origin}
+                tracks={tracks}
+                ratedShots={showRates ? shots : undefined}
+                layer={reference ? 'actual' : 'route'}
+              />
               {rebound?.length > 1 && (
                 <polyline
                   points={rebound.map((p) => p.join(',')).join(' ')}
@@ -311,21 +323,41 @@ export function RallyCourt({
           )}
           {shots.map((s, i) => {
             if (!full && s.receiver !== side) return null
-            const p = position(s, hands)
+            const fallback = !s.point && reference?.shots[i]
+            const p = position(fallback || s, hands)
             if (!p) return null
-            const style = { left: ((p[0] - from) / span) * 100 + '%', top: (p[1] / height) * 100 + '%' }
-            const selected = i === active,
-              name = `第${i + 1}板 ${s.name || ''} ${zoneName(s.zone) || ''}`
+            const rate = s.estimatedRate,
+              selected = i === active
+            const style = {
+              left: ((p[0] - from) / span) * 100 + '%',
+              top: (p[1] / height) * 100 + '%',
+              ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
+            }
+            const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
+            const name = `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${
+              zoneName((fallback || s).zone) || ''
+            }${rateLabel}`
+            const mark = (
+              <>
+                <span>{i + 1}</span>
+                {selected && showRates && rate != null && (
+                  <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>
+                    {rate}%
+                  </small>
+                )}
+              </>
+            )
             const common = {
               className: 'tt-pin' + (selected ? ' tt-current' : ''),
               style,
               'data-shot': i,
-              'data-approx': Boolean(s.approx),
+              'data-approx': Boolean(fallback || s.approx),
               'data-x': p[0],
               'data-y': p[1],
             }
-            // 正在录入的半台全域可点。已有球点和目标落在一起时，点击也能记在原处。
-            return onSelect && !(onAim && s.receiver === receiver) ? (
+            // In a review, tapping any numbered pin selects the shot without recording a landing.
+            const canSelect = showRates || !onAim || s.receiver !== receiver
+            return onSelect && canSelect ? (
               <button
                 {...common}
                 key={i}
@@ -334,11 +366,11 @@ export function RallyCourt({
                 aria-label={name}
                 onClick={() => onSelect(i)}
               >
-                <span>{i + 1}</span>
+                {mark}
               </button>
             ) : (
               <div {...common} key={i} role="img" aria-label={name}>
-                <span>{i + 1}</span>
+                {mark}
               </div>
             )
           })}
