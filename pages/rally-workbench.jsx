@@ -120,14 +120,24 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview }) {
   </>
 }
 
-function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRoutes, onRemove }) {
+function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRoutes, onRemove, aiming, onCancelAim }) {
   const incoming = results[draft.active - 1]
   const shot = draft.steps[draft.active]
+  const actor = actorAt(draft, draft.active)
   const [more, setMore] = useState(false)
   const selected = options.find(option => option.tech === shot?.tech)
   const visible = more ? options : options.filter((option, index) =>
-    index < 3 || finalRoutes?.some(({ shot: saved }) => saved.tech === option.tech))
-  const customRoutes = finalRoutes?.filter(({ shot: saved }) => !options.some(option => option.tech === saved.tech)) ?? []
+    index < 3 || (aiming && selected === option) || finalRoutes?.some(({ shot: saved }) => saved.tech === option.tech))
+  const rows = visible.flatMap(option => {
+    const saved = finalRoutes?.filter(item => item.shot.tech === option.tech) ?? []
+    return saved.length > 1
+      ? saved.map(item => ({ option, saved: item, key: `${option.tech}-${item.route}` }))
+      : [{ option, saved: saved[0], key: option.tech }]
+  })
+  for (const saved of finalRoutes ?? []) {
+    if (!options.some(option => option.tech === saved.shot.tech)) rows.push({ option: saved.shot, saved, key: `custom-${saved.route}` })
+  }
+  if (aiming && !selected) rows.push({ option: shot, key: shot.tech })
 
   return <>
     <div className="rally-incoming">
@@ -136,45 +146,39 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
         {secondBounceDescription(incoming) && <strong>{secondBounceDescription(incoming)}</strong>}
       </> : <strong>上一板待调整</strong>}
     </div>
-    <div className="rally-decisions" role="group" aria-label={`${roleName(actorAt(draft, draft.active))}第${draft.active + 1}板接法`}>
-      {visible.map(option => {
-        const saved = finalRoutes?.find(item => item.route === draft.routeIndex && item.shot.tech === option.tech)
-          ?? finalRoutes?.find(item => item.shot.tech === option.tech)
+    <div className="rally-decisions" role="group" aria-label={`${roleName(actor)}第${draft.active + 1}板接法`}>
+      {rows.map(({ option, saved, key }) => {
+        const picking = aiming && shot?.tech === option.tech && !saved
+        const viewing = !aiming && saved?.route === draft.routeIndex
+        const active = picking || viewing
         const chosen = finalRoutes ? saved?.shot : shot?.tech === option.tech ? shot : null
-        const title = chosen?.label || STROKES[option.tech].name
-        return <div key={option.tech} className="rally-option-row" data-picked={Boolean(chosen)} data-final={Boolean(finalRoutes)}>
-          <button type="button" className="rally-option" aria-pressed={Boolean(chosen)} onClick={() => onChoose(chosen || option, saved?.route)}>
+        const display = picking ? shot : chosen || option
+        const title = display.label || STROKES[option.tech].name
+        const target = zoneName(display.zone)
+        return <div key={key} className="rally-option-row" data-current={active} data-final={Boolean(finalRoutes)}>
+          <button type="button" className="rally-option" aria-pressed={Boolean(chosen)} aria-current={active || undefined}
+            onClick={() => onChoose(chosen || option, saved?.route)}>
             <span>
-              <strong>{title} <span className="rally-option-target">→ {zoneName(chosen?.zone ?? option.zone)}</span></strong>
+              <strong>{title} <span className="rally-option-target">→ {target}</span></strong>
               <span className="rally-option-meta">
-                <span>{option.effort}</span>
-                {option.priority && <span className="rally-priority">{actorAt(draft, draft.active) === 'me' ? '优先考虑' : '优先预判'}</span>}
+                {active && <span className="rally-current-badge">{picking ? '选落点中' : '预览中'}</span>}
+                {option.effort && <span>{option.effort}</span>}
+                {option.priority && <span className="rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
                 {option.conditional && <span className="rally-conditional">有条件</span>}
               </span>
             </span>
             {!finalRoutes && <span className="rally-selection" aria-hidden="true"/>}
           </button>
-          {finalRoutes && (saved
-            ? <button className="rally-route-check" type="button" aria-label={`取消线路：${title}`} onClick={() => onRemove(saved.route)}>
-                <span className="rally-selection" aria-hidden="true"><Check size={12}/></span>
-              </button>
-            : <span className="rally-route-check" aria-hidden="true"><span className="rally-selection"/></span>)}
-        </div>
-      })}
-      {customRoutes.map(({ route, shot: saved }) => {
-        const title = shotName(saved, actorAt(draft, draft.active), draft)
-        return <div key={route} className="rally-option-row" data-picked="true" data-final="true">
-          <button type="button" className="rally-option" aria-pressed="true" onClick={() => onChoose(saved, route)}>
-            <span><strong>{title} <span className="rally-option-target">→ {zoneName(saved.zone)}</span></strong></span>
-          </button>
-          <button type="button" className="rally-route-check" aria-label={`取消线路：${title}`} onClick={() => onRemove(route)}>
+          {saved && <button className="rally-route-check" type="button" aria-label={`取消线路：${title} → ${target}`} onClick={() => onRemove(saved.route)}>
             <span className="rally-selection" aria-hidden="true"><Check size={12}/></span>
-          </button>
+          </button>}
+          {picking && <button className="rally-route-check rally-cancel-aim" type="button" aria-label="取消选落点" onClick={onCancelAim}>取消</button>}
+          {finalRoutes && !saved && !picking && <span className="rally-route-check" aria-hidden="true"><span className="rally-selection"/></span>}
         </div>
       })}
     </div>
     {!options.length && <p className="rally-inline-message">暂无适用建议，可调整上一板或自选技术。</p>}
-    {shot && !selected && !finalRoutes && <div className="rally-custom-selected"><span className="rally-selection" aria-hidden="true"/>{shotName(shot, actorAt(draft, draft.active), draft)}</div>}
+    {shot && !selected && !finalRoutes && <div className="rally-custom-selected"><span className="rally-selection" aria-hidden="true"/>{shotName(shot, actor, draft)}</div>}
     <div className="rally-choice-tools">{options.length > 3 && <button type="button" onClick={() => setMore(!more)} aria-expanded={more}>{more ? '收起建议' : '更多建议'}</button>}<button type="button" onClick={onCustom}>自选技术</button></div>
     {shot && <details className="rally-disclosure"><summary>为什么这样选</summary><p>{selected?.reason || techniqueDescription(shot.tech)}</p>{selected?.condition && <p>{selected.condition}</p>}</details>}
   </>
@@ -518,7 +522,9 @@ export default function RallyWorkbench() {
           <span>收起</span>{actorAt(draft, index) === 'me' ? <ChevronLeft size={15}/> : <ChevronRight size={15}/>}
         </button>
       </header>
-      <div className="rally-card-fields">{index === 0 ? <ServeEditor draft={draft} onChange={patch => update(value => updateServe(value, patch))} part={servePart} setPart={setServePart} setPreview={setStancePreview} /> : <DecisionEditor key={`${mode}-${index}`} draft={editingDraft} results={editingResults} options={options} onChoose={choose} onCustom={() => setDialog('custom')} finalRoutes={finalRoutes} onRemove={route => update(value => cancelFinalShot(value, route))} />}
+      <div className="rally-card-fields">{index === 0 ? <ServeEditor draft={draft} onChange={patch => update(value => updateServe(value, patch))} part={servePart} setPart={setServePart} setPreview={setStancePreview} /> : <DecisionEditor key={`${mode}-${index}`} draft={editingDraft} results={editingResults} options={options} onChoose={choose} onCustom={() => setDialog('custom')} finalRoutes={finalRoutes}
+        aiming={Boolean(aiming)} onCancelAim={() => { setPendingFinal(null); setMessage('') }}
+        onRemove={route => update(value => cancelFinalShot(value, route))} />}
         {status.error && <div className="rally-inline-error" role="alert"><p>{status.error}</p>{status.invalidIndex >= 0 && status.invalidIndex !== index && <button type="button" onClick={() => visitStep(status.invalidIndex)}>返回第 {status.invalidIndex + 1} 板</button>}</div>}
       </div>
       {index + 1 < count && <button className="rally-next" type="button" disabled={!status.ready} onClick={() => visitStep(index + 1)}>{actorAt(draft, index + 1) === 'me' && <ArrowLeft size={14}/>}轮到{roleName(actorAt(draft, index + 1))}{actorAt(draft, index + 1) !== 'me' && <ArrowRight size={14}/>}</button>}
@@ -566,28 +572,13 @@ export default function RallyWorkbench() {
             const key = `${mode}-${index}`
             if (index !== draft.active) return <div key={key}>{actionCard(index)}</div>
             const mine = actorAt(draft, index) === 'me'
-            const finalShot = editingDraft.steps[index]
-            return <div key={key} className="rally-active-step">
-              {finalRoutes && finalShot && <div className="rally-line-preview">
-                {aiming ? <><span role="status">在球台选落点 · {shotName(finalShot, actorAt(draft, index), draft)}</span>
-                  <button type="button" onClick={() => { setPendingFinal(null); setMessage('') }}>取消</button></> :
-                  finalRoutes.length > 1 ? <label>
-                    <span>正在预览</span>
-                    <select aria-label="切换预览线路" value={draft.routeIndex}
-                      onChange={event => update(value => goTo(switchRoute(value, Number(event.target.value)), index))}>
-                      {finalRoutes.map(({ route, shot }) => <option key={route} value={route}>{playLabel(shot, actorAt(draft, index), draft)}</option>)}
-                    </select>
-                  </label> :
-                  <span>正在预览 · {playLabel(finalShot, actorAt(draft, index), draft)}</span>}
-              </div>}
-              <div className={`rally-turn current${index === 0 ? ' rally-serve-turn' : ''}${stancePreview && index === 0 ? ' show-stance' : ''}${panelClosed ? ' panel-closed' : ''}`}>
-                {mine ? actionCard(index) : destination(index)}
-                <div className="rally-arrow" aria-hidden="true">{mine ? <ArrowRight size={24}/> : <ArrowLeft size={24}/>}</div>
-                {mine ? destination(index) : actionCard(index)}
-                {panelClosed && <button type="button" className="rally-expand-panel" data-side={mine ? 'left' : 'right'} onClick={togglePanel}>
-                  {mine && <ChevronRight size={15}/>}展开选项{!mine && <ChevronLeft size={15}/>}
-                </button>}
-              </div>
+            return <div key={key} className={`rally-turn current${index === 0 ? ' rally-serve-turn' : ''}${stancePreview && index === 0 ? ' show-stance' : ''}${panelClosed ? ' panel-closed' : ''}`}>
+              {mine ? actionCard(index) : destination(index)}
+              <div className="rally-arrow" aria-hidden="true">{mine ? <ArrowRight size={24}/> : <ArrowLeft size={24}/>}</div>
+              {mine ? destination(index) : actionCard(index)}
+              {panelClosed && <button type="button" className="rally-expand-panel" data-side={mine ? 'left' : 'right'} onClick={togglePanel}>
+                {mine && <ChevronRight size={15}/>}展开选项{!mine && <ChevronLeft size={15}/>}
+              </button>}
             </div>
           })}
         </div>
