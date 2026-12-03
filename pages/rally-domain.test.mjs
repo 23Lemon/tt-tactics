@@ -330,7 +330,7 @@ test('手动点选的回球跨区且偏差过大时，不能推进或保存旧�
   const outcome = getAnalysis(miss)[1]
   assert.equal(outcome.zone, 'fh-short')
   assert.ok(outcome.targetError > .4)
-  assert.match(getStatus(miss).error, /中间短.*正手短.*42 厘米/)
+  assert.match(getStatus(miss).error, new RegExp(`中间短.*正手短.*${Math.round(outcome.targetError * 100)} 厘米`))
   assert.equal(canVisit(miss, 2), false)
 
   const saved = fromRoutine({ ...miss, steps: [...miss.steps, { tech: 'fhFlip', zone: 'mid-long' }] })

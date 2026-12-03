@@ -69,7 +69,7 @@
 - [体育学刊：反冲前冲弧圈球研究](https://tyxk.scnu.edu.cn/a/20240731/946.html)
 - [中国乒协：乒乓球运动水平等级测试标准与指南（试行）](https://gdtta.cn/upload/news/124/%E9%99%84%E4%BB%B62%EF%BC%9A%E4%B9%92%E4%B9%93%E7%90%83%E8%BF%90%E5%8A%A8%E6%B0%B4%E5%B9%B3%E7%AD%89%E7%BA%A7%E6%B5%8B%E8%AF%95%E6%A0%87%E5%87%86%E4%B8%8E%E6%8C%87%E5%8D%97%EF%BC%88%E8%AF%95%E8%A1%8C%EF%BC%89.pdf)
 - [体育学刊：乒乓球技术分类](https://tyxk.scnu.edu.cn/a/20240803/3578.html)
-- [体育学刊：乒乓球正胶技术](https://tyxk.scnu.edu.cn/a/20240802/3114.html)
+- [体育学刊：女子横拍反手生胶的接发球技术](https://tyxk.scnu.edu.cn/a/20240802/3114.html)
 - [四类乒乓球胶皮的碰撞研究](https://doi.org/10.1177/17543371241310338)
 - [防弧产品资料，JUIC](https://www.juic.co.jp/view/item/000000000073?category_page_id=ct186) · [Dr. Neubauer](https://www.drneubauer.com/shop.php?lid=us&pid=145)
 - [DTU：Flight and bounce of spinning sports balls](https://orbit.dtu.dk/en/publications/flight-and-bounce-of-spinning-sports-balls/)
