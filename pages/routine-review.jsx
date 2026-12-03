@@ -296,10 +296,10 @@ export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inp
   }
 
   const field = <label className="notebook-last-reply-field">
-    <span><strong>末板后对手回球率</strong><small>对手接回第 {index} 板的比例</small></span>
+    <span><strong>对手接回末板</strong><small>第 {index} 板上台后的回球率</small></span>
     <span className="notebook-last-reply-number">
       <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未填"
-        aria-label="末板后对手回球率" value={edit?.value ?? rate ?? ""} onChange={change} disabled={disabled || busy}/>
+        aria-label="对手接回末板的回球率" value={edit?.value ?? rate ?? ""} onChange={change} disabled={disabled || busy}/>
       <span aria-hidden="true">%</span>
     </span>
   </label>

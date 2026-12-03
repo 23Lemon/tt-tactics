@@ -164,7 +164,7 @@ function ShotRateSlider({ index, mine, rate, onChange, disabled }) {
   )
 }
 
-function StrokeList({ shots, active, onSelect, reference, showRates = false, onRate, disabled, lastReply }) {
+function StrokeList({ shots, active, onSelect, reference, showRates = false, onRate, disabled, lastReply, actualDetails }) {
   return (
     <ol className="notebook-strokes" aria-label="逐板线路">
       {shots.map((shot, i) => {
@@ -199,11 +199,52 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
                 )}
               </button>
               {active === i && i !== lastReply && onRate && <ShotRateSlider index={i} mine={shot.receiver === 'opponent'} rate={rate} onChange={onRate} disabled={disabled} />}
+              {active === i && actualDetails}
             </div>
           </li>
         )
       })}
     </ol>
+  )
+}
+
+const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
+
+function PracticeShotDetails({ draft, active, technique, target, observation, shot, missedPlacement, onChange, disabled }) {
+  const recorded = observation?.tech || observation?.bounce || observation?.label?.trim() || shot.point
+  return (
+    <details className="notebook-shot-details">
+      <summary>补记本板实际情况 <small>{recorded ? '已记' : '选填'}</small></summary>
+      <fieldset className="notebook-shot-fields" disabled={disabled}>
+        {active > 0 && <ReviewStrokeSelect
+          label="实际动作"
+          placeholder={technique?.tech ? `沿用计划 · ${STROKES[technique.tech].name}` : '选择动作'}
+          hands={draft} actor={shotActor(draft.mode, active)} value={observation?.tech ?? ''}
+          onChange={tech => onChange({ tech: tech || undefined })}
+        />}
+        <label className="routine-field">
+          <span>第二跳</span>
+          <select value={observation?.bounce ?? ''} onChange={event => onChange({ bounce: event.target.value || undefined })}>
+            <option value="">未记录</option>
+            {Object.entries(bounceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        {missedPlacement && <p className="routine-feedback">{missedPlacement}</p>}
+        <label className="routine-field notebook-shot-label">
+          <span>{active === 0 ? '实际发球' : '个人叫法'} <small>选填</small></span>
+          <input value={observation?.label ?? ''} maxLength={48}
+            placeholder={active === 0 && target ? '计划 · ' + target.name : undefined}
+            onChange={event => onChange({ label: event.target.value })}
+          />
+        </label>
+        {(target || shot.point) && <div className="notebook-shot-actions">
+          {target && <button type="button" className="routine-text-button" onClick={() => onChange(technique?.tech
+            ? { tech: technique.tech, label: undefined } : { label: target.name })}>沿用计划手法</button>}
+          {shot.point && <button type="button" className="routine-text-button"
+            onClick={() => onChange({ point: undefined })}>清除这板落点</button>}
+        </div>}
+      </fieldset>
+    </details>
   )
 }
 
@@ -264,7 +305,6 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   const shot = shots[active],
     target = reference?.shots[active]
   const technique = historical ? archivedRally.plan?.[active] : draft?.steps[active]
-  const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
   const missedPlacement = shot.bounce && (['fhTouch', 'bhTouch'].includes(technique?.tech) && shot.bounce !== 'short'
     ? '计划摆短，实际出台。' : ['fhPush', 'bhPush'].includes(technique?.tech) && shot.bounce === 'short'
       ? '计划劈长，实际留台。' : '')
@@ -373,64 +413,26 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           onRate={historical ? undefined : (estimatedRate) => changeShot({ estimatedRate })}
           disabled={busy}
           lastReply={replyIndex}
+          actualDetails={!historical && <PracticeShotDetails draft={draft} active={active} technique={technique}
+            target={target} observation={observed[active]} shot={shot} missedPlacement={missedPlacement}
+            onChange={changeShot} disabled={busy} />}
         />
       </div>
+      {!historical && shots.length < maxObservedShots && <div className="notebook-strokes-footer">
+        <button type="button" className="routine-text-button" disabled={busy} onClick={appendObservation}>
+          ＋ 加记下一板
+        </button>
+      </div>}
       {replyIndex !== null && <LastReplyRate key={`${historicalId ?? 'draft'}:${replyIndex}`} itemId={item.id} round={historical}
         index={replyIndex} rate={raw[replyIndex]?.estimatedRate} inputRef={lastReplyField} disabled={busy}
         onRate={estimatedRate => changeShot({ estimatedRate }, replyIndex)} onSaved={onSaved} />}
-      {shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
-      {historical ? (
+      {historical && shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
+      {historical && (
         <div className="notebook-replay">
           <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title}
             onRate={focusRate} canRate={index => index === replyIndex} />
           {historical.summary && <p className="routine-note">{historical.summary}</p>}
         </div>
-      ) : (
-        <fieldset className="notebook-actual" disabled={busy}>
-          {active > 0 && <ReviewStrokeSelect label={`第 ${active + 1} 板实际动作`}
-            placeholder={technique?.tech ? `沿用计划 · ${STROKES[technique.tech].name}` : '选择动作'}
-            hands={draft} actor={shotActor(sessionItem.mode, active)} value={observed[active]?.tech ?? ''}
-            onChange={tech => changeShot({ tech: tech || undefined })}
-          />}
-          <label className="routine-field">
-            {active === 0 ? '第 1 板实际发球' : '个人叫法（选填）'}
-            <input
-              value={observed[active]?.label ?? ''}
-              maxLength={48}
-              placeholder={active === 0 && target ? '计划 · ' + target.name : undefined}
-              onChange={(e) => changeShot({ label: e.target.value })}
-            />
-          </label>
-          <label className="routine-field">
-            第二跳
-            <select value={observed[active]?.bounce ?? ''} onChange={event => changeShot({ bounce: event.target.value || undefined })}>
-              <option value="">未记录</option>
-              {Object.entries(bounceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <div className="routine-actions">
-            {target && (
-              <button type="button" className="routine-text-button" onClick={() => changeShot(technique?.tech
-                ? { tech: technique.tech, label: undefined } : { label: target.name })}>
-                沿用计划手法
-              </button>
-            )}
-            {shot.point && (
-              <button type="button" className="routine-text-button" onClick={() => changeShot({ point: undefined })}>
-                清除这板落点
-              </button>
-            )}
-            {shots.length < maxObservedShots && (
-              <button
-                type="button"
-                className="routine-text-button"
-                onClick={appendObservation}
-              >
-                ＋ 加记下一板
-              </button>
-            )}
-          </div>
-        </fieldset>
       )}
       <div hidden={Boolean(historical)}>
         <ReviewEditor
