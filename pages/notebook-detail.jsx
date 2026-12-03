@@ -312,8 +312,6 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
       {!historical && planChanged && (
         <p role="status" className="routine-feedback">套路已在另一处更新。这次实战仍按开始填写时的线路保存。</p>
       )}
-      <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title}
-        onRate={focusRate} canRate={index => !historical && !busy && index < maxObservedShots} />
       <div className="notebook-rate-layout" ref={rateLayout}>
         <div className="notebook-practice-court" ref={court}>
           <RallyCourt
@@ -347,7 +345,10 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
       </div>
       {shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
       {historical ? (
-        <div className="notebook-replay">{historical.summary && <p className="routine-note">{historical.summary}</p>}</div>
+        <div className="notebook-replay">
+          <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title} />
+          {historical.summary && <p className="routine-note">{historical.summary}</p>}
+        </div>
       ) : (
         <fieldset className="notebook-actual" disabled={busy}>
           {active > 0 && <ReviewStrokeSelect label={`第 ${active + 1} 板实际动作`}
@@ -407,7 +408,10 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           setBusy={setBusy}
           onEdit={freezePlan}
           onSaved={save}
-        />
+        >
+          {!historical && <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title}
+            onRate={focusRate} canRate={index => !busy && index < maxObservedShots} />}
+        </ReviewEditor>
         {recent && (
           <p className="routine-feedback" role="status">
             已保存到下方的实战记录。
