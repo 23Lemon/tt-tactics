@@ -6,7 +6,8 @@ import {
   moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
 import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
-import { COURT, targetPoint } from '../lib/table-tennis/physics.mjs'
+import { optionsFor } from '../lib/table-tennis/tactics.mjs'
+import { COURT, simulateReturn, targetPoint } from '../lib/table-tennis/physics.mjs'
 import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../lib/table-tennis/sharing.mjs'
 
 const form = { title: '侧下旋衔接', note: '接发后准备下一板', status: 'practice', category: '接发' }
@@ -509,4 +510,58 @@ test('续加板次的末板分支可共用完整前缀，取消后仍能给这�
   assert.deepEqual(draft.steps, prefix)
   assert.equal(boardCount(draft), index + 1)
   assert.equal(draft.pendingStep, true)
+})
+
+
+test('接发四板和发球五板可以从倒数第二板分支，并保留原线路和目标板数', () => {
+  for (const mode of ['serve', 'receive']) {
+    let original = finish(opening(mode))
+    if (mode === 'serve') {
+      while (original.steps.length < 5) {
+        original = appendStep(original)
+        original = chooseStroke(original, original.active, getSuggestions(original)[0])
+      }
+    }
+    const count = original.steps.length
+    const branchIndex = count - 2
+    let branch = addRoute(original)
+    assert.equal(branch.active, branchIndex)
+    assert.equal(boardCount(branch), count)
+    assert.deepEqual(branch.steps, original.steps.slice(0, branchIndex))
+    branch = chooseStroke(branch, branchIndex, getSuggestions(branch)[0])
+    assert.equal(getStatus(branch).complete, false)
+    const switched = switchRoute(branch, 0)
+    assert.deepEqual(switched.steps, original.steps)
+    assert.equal(checkRoutes(switched)[1].complete, false)
+    branch = switchRoute(switched, 1)
+    assert.equal(branch.active, count - 1)
+    const preview = previewFinalShot(branch, getSuggestions(branch)[0])
+    assert.equal(getStatus(preview).complete, true)
+    const saved = toRoutinePayload(addFinalShot(branch, preview), form)
+    assert.deepEqual(routineRoutes(importRoutine(exportRoutine(saved)).steps), [original.steps, preview.steps])
+  }
+})
+
+test('接发候选较少时可扩展已验证的建议，推挡减少落台侧折', () => {
+  const setup = { family: 'pendulum', spin: 'sideTop' }
+  const draft = updateServe(createDraft('receive'), { ...setup, point: { lateral: -.1, depth: .39 } })
+  const [incoming] = getAnalysis(draft)
+  const initial = getSuggestions(draft, 1)
+  const expanded = optionsFor(incoming, draft, [], { expanded: true })
+  assert.equal(initial.length, 2)
+  assert.ok(expanded.length > initial.length)
+  assert.ok(initial.every(base => expanded.some(extra => extra.tech === base.tech && extra.zone === base.zone)))
+  for (const option of expanded) {
+    const result = simulateReturn(incoming, option, 'me', draft)
+    assert.ok(result.valid && result.zone === option.zone)
+  }
+
+  const middle = updateServe(createDraft('receive'), { ...setup, point: { lateral: 0, depth: .44 } })
+  const reply = chooseStroke(middle, 1, 'bhFlatPush', 'fh-short')
+  const [, ball] = getAnalysis(reply)
+  assert.ok(ball.valid)
+  const before = ball.points.at(-1).v
+  const after = ball.follow.states[0].v
+  const turn = Math.abs(Math.atan2(before[0] * after[1] - before[1] * after[0], before[0] * after[0] + before[1] * after[1]))
+  assert.ok(turn < .2, `落台后水平转向约 ${turn * 180 / Math.PI}°`)
 })

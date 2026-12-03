@@ -27,3 +27,8 @@
 .routine-review-entries li{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;background:var(--routine-soft)}
 .routine-review-entries strong{font-size:.875rem;color:var(--routine-green)}
 @media(pointer:coarse){.routine-review-history summary{min-height:44px}}
+
+.routine-modal {
+  inset-block: var(--routine-viewport-top, 0px) var(--routine-viewport-bottom, 0px);
+  max-height: calc(var(--routine-viewport-height, 100dvh) - 20px);
+}

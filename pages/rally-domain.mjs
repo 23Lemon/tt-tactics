@@ -20,8 +20,12 @@ const clonePoint = point => point ? { lateral: point.lateral, depth: point.depth
 
 export { defaultStepCount as stepCount }
 
+export function routeMinimum(draft, route = draft.routeIndex) {
+  return draft.branchPlan?.route === route ? draft.branchPlan.count : defaultStepCount(draft.mode)
+}
+
 export function boardCount(draft) {
-  return Math.max(defaultStepCount(draft.mode), draft.steps.length + (draft.pendingStep ? 1 : 0))
+  return Math.max(routeMinimum(draft), draft.steps.length + (draft.pendingStep ? 1 : 0))
 }
 
 export function createDraft(mode = 'serve', myHand = 'right', hand = 'right', rubbers) {
@@ -159,7 +163,8 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   if (sameShot(previous, shot)) return draft.active === index ? draft : { ...draft, active: index }
   const unchangedFlight = sameTechnique && previous.zone === shot.zone && samePoint(previous.point, shot.point)
   const steps = [...draft.steps.slice(0, index), shot, ...(unchangedFlight ? draft.steps.slice(index + 1) : [])]
-  return { ...draft, active: index, steps, pendingStep: unchangedFlight && draft.pendingStep }
+  return { ...draft, active: index, steps, pendingStep: unchangedFlight && draft.pendingStep,
+    branchPlan: draft.branchPlan?.route === draft.routeIndex && steps.length >= draft.branchPlan.count ? null : draft.branchPlan }
 }
 
 /** Screen half-table: u increases right, v increases down; net is right for me. */
@@ -232,7 +237,7 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   }
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
     results[draft.active]?.valid && (!assessment || assessment.allowed))
-  const complete = draft.steps.length >= defaultStepCount(draft.mode) && !draft.pendingStep && invalidIndex === -1
+  const complete = draft.steps.length >= routeMinimum(draft) && !draft.pendingStep && invalidIndex === -1
   return { ready, complete, results, assessment, error, invalidIndex }
 }
 
@@ -242,7 +247,7 @@ export function appendStep(draft) {
 }
 
 export function removeLastStep(draft) {
-  if (boardCount(draft) <= defaultStepCount(draft.mode)) return draft
+  if (boardCount(draft) <= routeMinimum(draft)) return draft
   const steps = draft.pendingStep ? draft.steps : draft.steps.slice(0, -1)
   return { ...draft, steps, active: Math.min(draft.active, steps.length - 1), pendingStep: false }
 }
@@ -271,14 +276,25 @@ function selectTail(draft, tails, index, active) {
 export function switchRoute(draft, index) {
   const tails = routeTails(draft)
   if (!draft.steps[0] || !tails[index] || index === draft.routeIndex) return draft
-  return selectTail(draft, tails, index, tails[index].length < 2 ? tails[index].length + 1 : -1)
+  return selectTail(draft, tails, index, tails[index].length + 1 < routeMinimum(draft, index) ? tails[index].length + 1 : -1)
 }
 
 export function addRoute(draft, { keepReceive = false } = {}) {
   const tails = routeTails(draft)
-  if (draft.mode !== 'serve' || tails.length >= MAX_SERVE_ROUTES || tails.some(tail => tail.length < 2) || !getStatus(draft).complete) return draft
-  const tail = keepReceive ? [draft.steps[1]] : []
-  return selectTail(draft, [...tails, tail], tails.length, tail.length + 1)
+  if (tails.length >= MAX_SERVE_ROUTES || checkRoutes(draft).some(route => !route.complete)) return draft
+  const count = draft.steps.length
+  const branchIndex = keepReceive ? 2 : count - 2
+  const tail = draft.steps.slice(1, branchIndex)
+  const branchPlan = { route: tails.length, count }
+  return selectTail({ ...draft, branchPlan }, [...tails, tail], branchPlan.route, branchIndex)
+}
+
+function removeTail(draft, tails, removed, next, active) {
+  const branchPlan = draft.branchPlan
+  tails.splice(removed, 1)
+  const plan = !branchPlan || branchPlan.route === removed ? null :
+    { ...branchPlan, route: branchPlan.route - Number(branchPlan.route > removed) }
+  return selectTail({ ...draft, branchPlan: plan }, tails, next, active)
 }
 
 // Routes can share all earlier shots while keeping independent final shots.
@@ -311,7 +327,8 @@ export function addFinalShot(draft, trial) {
   const tail = trial.steps.slice(1)
   if (!draft.steps[draft.active]) {
     tails[draft.routeIndex] = tail
-    return selectTail(draft, tails, draft.routeIndex, draft.active)
+    return selectTail({ ...draft, branchPlan: draft.branchPlan?.route === draft.routeIndex ? null : draft.branchPlan },
+      tails, draft.routeIndex, draft.active)
   }
   return selectTail(draft, [...tails, tail], tails.length, draft.active)
 }
@@ -323,24 +340,23 @@ export function cancelFinalShot(draft, route) {
     ...draft, steps: draft.steps.slice(0, draft.active), pendingStep: draft.active >= defaultStepCount(draft.mode),
   }
   const peers = finalShotRoutes(draft).filter(item => item.route !== route)
-  tails.splice(route, 1)
   const keep = draft.routeIndex !== route ? draft.routeIndex :
     peers.find(item => item.route > route)?.route ?? peers.at(-1)?.route ?? (route ? route - 1 : route + 1)
   const next = keep > route ? keep - 1 : keep
-  return selectTail(draft, tails, next, Math.min(draft.active, tails[next].length))
+  return removeTail(draft, tails, route, next, Math.min(draft.active, tails[keep].length))
 }
 
 export function removeRoute(draft) {
   const tails = routeTails(draft)
   if (!draft.steps[0] || tails.length < 2) return draft
-  tails.splice(draft.routeIndex, 1)
-  const index = Math.min(draft.routeIndex, tails.length - 1)
-  return selectTail(draft, tails, index, Math.min(2, tails[index].length + 1))
+  const keep = draft.routeIndex === tails.length - 1 ? draft.routeIndex - 1 : draft.routeIndex + 1
+  const active = tails[keep].length + 1 < routeMinimum(draft, keep) ? tails[keep].length + 1 : -1
+  return removeTail(draft, tails, draft.routeIndex, Math.min(draft.routeIndex, tails.length - 2), active)
 }
 
 export function checkRoutes(draft, current = getStatus(draft)) {
   return routeTails(draft).map((tail, index) => index === draft.routeIndex ? current :
-    getStatus({ ...draft, active: -1, pendingStep: false, steps: draft.steps[0] ? [draft.steps[0], ...tail] : [] }))
+    getStatus({ ...draft, active: -1, routeIndex: index, pendingStep: false, steps: draft.steps[0] ? [draft.steps[0], ...tail] : [] }))
 }
 
 export function buildRoutineSteps(draft) {
@@ -381,7 +397,7 @@ export function applySteps(draft, rawSteps) {
   const steps = validateSteps(draft.mode, rawSteps)
   if (!steps) throw new TypeError('无法应用这条线路。')
   return { ...draft, rubbers: steps[0].rubbers ?? draft.rubbers, setup: steps[0], steps, active: 0, saved: null, pendingStep: false,
-    routeIndex: 0, otherRoutes: [], pendingRoutes: null }
+    routeIndex: 0, otherRoutes: [], pendingRoutes: null, branchPlan: null }
 }
 
 export function getIdeas(draft, records = [], preferences = []) {

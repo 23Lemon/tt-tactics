@@ -82,10 +82,10 @@
   letter-spacing: 0.02em;
 }
 .tt-board .tt-lanes.me {
-  left: 5px;
+  left: 11px;
 }
 .tt-board .tt-lanes.opponent {
-  right: 5px;
+  right: 11px;
 }
 .tt-board .tt-foot {
   display: flex;
@@ -294,3 +294,13 @@
 }
 .tt-board[data-orientation='vertical'] .tt-top { justify-content: center; }
 .tt-board[data-orientation='vertical'] .tt-bottom { margin-block: 3px 6px; }
+
+
+.rally-destination .rally-default-landing {
+  justify-self: end;
+  width: 50%;
+  margin-top: 5px;
+  padding-inline: 3px;
+  pointer-events: auto;
+}
+.rally-destination[data-receiver='me'] .rally-default-landing { justify-self: start; }

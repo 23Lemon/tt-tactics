@@ -38,7 +38,39 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
   useEffect(() => {
     const dialog = element.current
     dialog.showModal()
-    return () => { if (dialog.open) dialog.close() }
+    const viewport = window.visualViewport
+    let frame
+    function fitViewport() {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (viewport.scale !== 1 || viewport.height >= window.innerHeight) {
+          dialog.style.removeProperty("--routine-viewport-top")
+          dialog.style.removeProperty("--routine-viewport-bottom")
+          dialog.style.removeProperty("--routine-viewport-height")
+          return
+        }
+        dialog.style.setProperty("--routine-viewport-top", viewport.offsetTop + "px")
+        dialog.style.setProperty("--routine-viewport-bottom", Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px")
+        dialog.style.setProperty("--routine-viewport-height", viewport.height + "px")
+        const focused = document.activeElement
+        if (!dialog.contains(focused) || !focused.matches("input, textarea")) return
+        const field = focused.getBoundingClientRect()
+        const bounds = dialog.getBoundingClientRect()
+        if (field.top < bounds.top + 8 || field.bottom > bounds.bottom - 8) {
+          focused.scrollIntoView({ block: "center" })
+        }
+      })
+    }
+    viewport?.addEventListener("resize", fitViewport)
+    viewport?.addEventListener("scroll", fitViewport)
+    if (viewport) dialog.addEventListener("focusin", fitViewport)
+    return () => {
+      cancelAnimationFrame(frame)
+      viewport?.removeEventListener("resize", fitViewport)
+      viewport?.removeEventListener("scroll", fitViewport)
+      dialog.removeEventListener("focusin", fitViewport)
+      if (dialog.open) dialog.close()
+    }
   }, [])
   return <dialog ref={element} className={`routine-modal ${className}${wide ? " routine-wide" : ""}`} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); if (!busy) close() }}
