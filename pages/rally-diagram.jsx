@@ -39,7 +39,7 @@ export function notebookRoute(item, route) {
     ...shot,
     estimatedRate: rated?.shots[index]?.estimatedRate,
   }))
-  return { draft, shots, origin: draftOrigin(draft), showRates: Boolean(rated) }
+  return { draft, shots, origin: draftOrigin(draft), showRates: Boolean(rated), rated }
 }
 
 const pathOf = (states) => states?.map((state) => projectWorld(state.p))
