@@ -1,12 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react'
 import { STROKES, commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { maxObservedShots, reviewCountTarget } from '../lib/table-tennis/round-review.mjs'
+import { lastOpponentReplyIndex, maxObservedShots, reviewCountTarget } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import { rateColor, rateGradient } from './shot-rate.mjs'
-import { ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
+import { LastReplyRate, ReviewDate, ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
 import RoutinePointEstimate from './routine-point-estimate.jsx'
 
 export function NotebookMenu({ label, children }) {
@@ -164,7 +164,7 @@ function ShotRateSlider({ index, mine, rate, onChange, disabled }) {
   )
 }
 
-function StrokeList({ shots, active, onSelect, reference, showRates = false, onRate, disabled }) {
+function StrokeList({ shots, active, onSelect, reference, showRates = false, onRate, disabled, lastReply, actualDetails }) {
   return (
     <ol className="notebook-strokes" aria-label="逐板线路">
       {shots.map((shot, i) => {
@@ -198,7 +198,8 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
                   </span>
                 )}
               </button>
-              {active === i && onRate && <ShotRateSlider index={i} mine={shot.receiver === 'opponent'} rate={rate} onChange={onRate} disabled={disabled} />}
+              {active === i && i !== lastReply && onRate && <ShotRateSlider index={i} mine={shot.receiver === 'opponent'} rate={rate} onChange={onRate} disabled={disabled} />}
+              {active === i && actualDetails}
             </div>
           </li>
         )
@@ -207,7 +208,59 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
   )
 }
 
-function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocus, onSaved }) {
+const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
+
+function PracticeShotDetails({ draft, active, technique, target, observation, shot, missedPlacement, onChange, disabled }) {
+  const recorded = observation?.tech || observation?.bounce || observation?.label?.trim() || shot.point
+  return (
+    <details className="notebook-shot-details">
+      <summary>补记本板实际情况 <small>{recorded ? '已记' : '选填'}</small></summary>
+      <fieldset className="notebook-shot-fields" disabled={disabled}>
+        {active > 0 && <ReviewStrokeSelect
+          label="实际动作"
+          placeholder={technique?.tech ? `沿用计划 · ${STROKES[technique.tech].name}` : '选择动作'}
+          hands={draft} actor={shotActor(draft.mode, active)} value={observation?.tech ?? ''}
+          onChange={tech => onChange({ tech: tech || undefined })}
+        />}
+        <label className="routine-field">
+          <span>第二跳</span>
+          <select value={observation?.bounce ?? ''} onChange={event => onChange({ bounce: event.target.value || undefined })}>
+            <option value="">未记录</option>
+            {Object.entries(bounceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        {missedPlacement && <p className="routine-feedback">{missedPlacement}</p>}
+        <label className="routine-field notebook-shot-label">
+          <span>{active === 0 ? '实际发球' : '个人叫法'} <small>选填</small></span>
+          <input value={observation?.label ?? ''} maxLength={48}
+            placeholder={active === 0 && target ? '计划 · ' + target.name : undefined}
+            onChange={event => onChange({ label: event.target.value })}
+          />
+        </label>
+        {(target || shot.point) && <div className="notebook-shot-actions">
+          {target && <button type="button" className="routine-text-button" onClick={() => onChange(technique?.tech
+            ? { tech: technique.tech, label: undefined } : { label: target.name })}>沿用计划手法</button>}
+          {shot.point && <button type="button" className="routine-text-button"
+            onClick={() => onChange({ point: undefined })}>清除这板落点</button>}
+        </div>}
+      </fieldset>
+    </details>
+  )
+}
+
+function revealNotebook(target) {
+  if (!target) return
+  const dialog = target.closest('dialog')
+  const header = dialog?.querySelector('.routine-modal-header')
+  target.focus({ preventScroll: true })
+  if (header) {
+    dialog.scrollTop += target.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 8
+  } else {
+    target.scrollIntoView({ block: 'start' })
+  }
+}
+
+function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocus, onSaved, replay, onReplay, visible }) {
   const [session, setSession] = useState(null)
   const draft = session?.draft ?? currentDraft
   const sessionItem = session?.item ?? item
@@ -217,14 +270,17 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   const planChanged = session && (!currentDraft || patternKey(sessionItem.mode, sessionItem, draft.steps) !==
     patternKey(item.mode, item, currentDraft.steps))
   const [observed, setObserved] = useState(() => Array(currentDraft?.steps.length ?? 0).fill(null))
-  const [replayStep, setReplayStep] = useState(0)
+  const [replayStep, setReplayStep] = useState(null)
   const [recent, setRecent] = useState(null)
-  const [replay, setReplay] = useState(null)
   const [busy, setBusy] = useState(false)
   const [formKey, setFormKey] = useState(0)
-  const court = useRef(null)
+  const start = useRef(null)
+  const historyList = useRef(null)
+  const lastReplyField = useRef(null)
+  const wasReplaying = useRef(false)
   const rateLayout = useRef(null)
-  const historical = replay && item.reviews?.find((r) => r.id === replay)
+  const historical = replay && item.reviews?.find((r) => r.id === replay && r.rally)
+  const historicalId = historical?.id
   const archivedRally = historical?.rally
   const hands = archivedRally || sessionItem
   const reference = useMemo(() => {
@@ -232,28 +288,34 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     const source = archivedRally ? archivedRally.plan && fromRoutine({ ...archivedRally, steps: archivedRally.plan }) : draft
     return source ? { shots: draftShots(source), origin: draftOrigin(source) } : undefined
   }, [archivedRally, draft])
+  useLayoutEffect(() => {
+    if (!visible) return
+    if (historicalId || wasReplaying.current) revealNotebook(start.current)
+    wasReplaying.current = Boolean(historicalId)
+  }, [historicalId, visible])
   if (!draft && !archivedRally) return <p role="status">这条线路已移除，请选择其他线路。</p>
   const raw = archivedRally?.shots ?? observed
   const shots = practiceShots(hands, reference?.shots ?? [], raw)
   const lastObserved = raw.findLastIndex(hasObservation)
   const assessedShots = shots.slice(0, Math.max(lastObserved + 1, reference?.shots.length ?? 0))
-  const active = Math.min(historical ? replayStep : focusStep, shots.length - 1)
-  const setStep = historical ? setReplayStep : onFocus
+  const replyIndex = lastOpponentReplyIndex(hands.mode, assessedShots.length)
+  const selectedStep = historical ? (replayStep?.id === historicalId ? replayStep.index : 0) : focusStep
+  const active = Math.min(selectedStep, shots.length - 1)
+  const setStep = historical ? index => setReplayStep({ id: historicalId, index }) : onFocus
   const shot = shots[active],
     target = reference?.shots[active]
   const technique = historical ? archivedRally.plan?.[active] : draft?.steps[active]
-  const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
   const missedPlacement = shot.bounce && (['fhTouch', 'bhTouch'].includes(technique?.tech) && shot.bounce !== 'short'
     ? '计划摆短，实际出台。' : ['fhPush', 'bhPush'].includes(technique?.tech) && shot.bounce === 'short'
       ? '计划劈长，实际留台。' : '')
   const countTargets = draft?.steps.map((planned, index) =>
     reviewCountTarget(sessionItem.mode, index, planned, observed[index])) ?? []
 
-  function changeShot(patch) {
+  function changeShot(patch, index = active) {
     if (busy || historical) return
     freezePlan()
-    setObserved(current => Array.from({ length: Math.max(current.length, active + 1) }, (_, i) =>
-      i === active ? { ...current[i], ...patch } : current[i] ?? null))
+    setObserved(current => Array.from({ length: Math.max(current.length, index + 1) }, (_, i) =>
+      i === index ? { ...current[i], ...patch } : current[i] ?? null))
   }
   function appendObservation() {
     freezePlan()
@@ -261,6 +323,10 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     onFocus(shots.length)
   }
   function focusRate(index) {
+    if (index === replyIndex) {
+      revealNotebook(lastReplyField.current)
+      return
+    }
     if (index >= shots.length) appendObservation()
     else onFocus(index)
     requestAnimationFrame(() => {
@@ -284,36 +350,41 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     setRecent(id)
     setFormKey((i) => i + 1)
     if (observed.some((s) => s?.estimatedRate != null)) {
-      setReplay(id)
-      setReplayStep(active)
+      onReplay(id)
+      setReplayStep({ id, index: active })
     }
     setSession(null)
     setObserved(Array(currentDraft?.steps.length ?? 0).fill(null))
     onFocus(0)
   }
   function viewRound(id) {
-    setReplay(id)
-    setReplayStep(0)
-    court.current?.scrollIntoView({ block: 'nearest' })
+    setReplayStep(null)
+    if (id === historicalId) revealNotebook(start.current)
+    else onReplay(id)
   }
   return (
     <section className="notebook-practice" aria-label="实战" data-replay={Boolean(historical)}>
-      {historical && (
-        <div className="notebook-replay-heading">
+      <div className="notebook-practice-top" tabIndex={-1} ref={start}>
+        {historical && <div className="notebook-replay-heading">
           <strong role="status">
-            {recent === historical.id ? '本次实战已保存' : '实战回看'} · 当时线路 {archivedRally.route + 1}
+            {recent === historical.id ? '本次实战已保存' : '实战回看'} · <ReviewDate recordedAt={historical.recordedAt}/>
           </strong>
-          <button type="button" className="routine-text-button" onClick={() => setReplay(null)}>
+          <small>当时线路 {archivedRally.route + 1}</small>
+        </div>}
+        {(historical || Boolean(item.reviews?.length)) && <div className="notebook-practice-jumps">
+          {historical && <button type="button" className="routine-text-button" onClick={() => onReplay(null)}>
             <ArrowLeft size={14} />
             返回当前实战
-          </button>
-        </div>
-      )}
+          </button>}
+          {Boolean(item.reviews?.length) && <button type="button" className="routine-text-button"
+            onClick={() => revealNotebook(historyList.current)}>实战记录 · {item.reviews.length} 条 ↓</button>}
+        </div>}
+      </div>
       {!historical && planChanged && (
         <p role="status" className="routine-feedback">套路已在另一处更新。这次实战仍按开始填写时的线路保存。</p>
       )}
       <div className="notebook-rate-layout" ref={rateLayout}>
-        <div className="notebook-practice-court" ref={court}>
+        <div className="notebook-practice-court">
           <RallyCourt
             shots={shots}
             active={active}
@@ -341,60 +412,27 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           showRates
           onRate={historical ? undefined : (estimatedRate) => changeShot({ estimatedRate })}
           disabled={busy}
+          lastReply={replyIndex}
+          actualDetails={!historical && <PracticeShotDetails draft={draft} active={active} technique={technique}
+            target={target} observation={observed[active]} shot={shot} missedPlacement={missedPlacement}
+            onChange={changeShot} disabled={busy} />}
         />
       </div>
-      {shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
-      {historical ? (
+      {!historical && shots.length < maxObservedShots && <div className="notebook-strokes-footer">
+        <button type="button" className="routine-text-button" disabled={busy} onClick={appendObservation}>
+          ＋ 加记下一板
+        </button>
+      </div>}
+      {replyIndex !== null && <LastReplyRate key={`${historicalId ?? 'draft'}:${replyIndex}`} itemId={item.id} round={historical}
+        index={replyIndex} rate={raw[replyIndex]?.estimatedRate} inputRef={lastReplyField} disabled={busy}
+        onRate={estimatedRate => changeShot({ estimatedRate }, replyIndex)} onSaved={onSaved} />}
+      {historical && shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
+      {historical && (
         <div className="notebook-replay">
-          <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title} />
+          <RoutinePointEstimate mode={hands.mode} shots={assessedShots} title={sessionItem.title}
+            onRate={focusRate} canRate={index => index === replyIndex} />
           {historical.summary && <p className="routine-note">{historical.summary}</p>}
         </div>
-      ) : (
-        <fieldset className="notebook-actual" disabled={busy}>
-          {active > 0 && <ReviewStrokeSelect label={`第 ${active + 1} 板实际动作`}
-            placeholder={technique?.tech ? `沿用计划 · ${STROKES[technique.tech].name}` : '选择动作'}
-            hands={draft} actor={shotActor(sessionItem.mode, active)} value={observed[active]?.tech ?? ''}
-            onChange={tech => changeShot({ tech: tech || undefined })}
-          />}
-          <label className="routine-field">
-            {active === 0 ? '第 1 板实际发球' : '个人叫法（选填）'}
-            <input
-              value={observed[active]?.label ?? ''}
-              maxLength={48}
-              placeholder={active === 0 && target ? '计划 · ' + target.name : undefined}
-              onChange={(e) => changeShot({ label: e.target.value })}
-            />
-          </label>
-          <label className="routine-field">
-            第二跳
-            <select value={observed[active]?.bounce ?? ''} onChange={event => changeShot({ bounce: event.target.value || undefined })}>
-              <option value="">未记录</option>
-              {Object.entries(bounceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <div className="routine-actions">
-            {target && (
-              <button type="button" className="routine-text-button" onClick={() => changeShot(technique?.tech
-                ? { tech: technique.tech, label: undefined } : { label: target.name })}>
-                沿用计划手法
-              </button>
-            )}
-            {shot.point && (
-              <button type="button" className="routine-text-button" onClick={() => changeShot({ point: undefined })}>
-                清除这板落点
-              </button>
-            )}
-            {shots.length < maxObservedShots && (
-              <button
-                type="button"
-                className="routine-text-button"
-                onClick={appendObservation}
-              >
-                ＋ 加记下一板
-              </button>
-            )}
-          </div>
-        </fieldset>
       )}
       <div hidden={Boolean(historical)}>
         <ReviewEditor
@@ -418,13 +456,15 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           </p>
         )}
       </div>
-      <ReviewHistory item={item} recentlySaved={recent} onSaved={onSaved} onReplay={viewRound} />
+      <ReviewHistory item={item} recentlySaved={recent} activeRound={historicalId} onSaved={onSaved}
+        onReplay={viewRound} listRef={historyList} />
     </section>
   )
 }
 
 export default function NotebookDetail({ item, customTitle, cursor, setCursor, onEdit, onAction, onSaved }) {
   const [visited, setVisited] = useState([])
+  const [replays, setReplays] = useState({})
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
   const shared = commonRoutineBoards(routes)
   const route = Math.min(cursor.route, routes.length - 1)
@@ -433,6 +473,10 @@ export default function NotebookDetail({ item, customTitle, cursor, setCursor, o
     match = cursor.tab === 'round'
   const practiceRoute = match && visited.includes(cursor.route) ? cursor.route : route
   const practiceViews = Math.max(routes.length, ...visited.map((index) => index + 1))
+  const latestRound = rated && item.reviews?.find(round => round.rally === rated)
+  function selectReplay(i, id) {
+    setReplays(previous => ({ ...previous, [i]: id }))
+  }
   function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
     if (tab === 'round') setVisited((previous) => (previous.includes(nextRoute) ? previous : [...previous, nextRoute]))
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
@@ -500,7 +544,13 @@ export default function NotebookDetail({ item, customTitle, cursor, setCursor, o
           onSelect={(i) => choose('route', route, i)}
           label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
         />
-        {showRates && <p className="notebook-previous-rate">最近一次逐板估计</p>}
+        {showRates && <div className="notebook-previous-rate">
+          <span>最近一次逐板估计</span>
+          {latestRound && <button type="button" className="routine-text-button" onClick={() => {
+            selectReplay(route, latestRound.id)
+            choose('round', route, 0)
+          }}>查看这次实战</button>}
+        </div>}
         {rated && <RoutinePointEstimate key={route} mode={item.mode} shots={practiceShots(rated, planned, rated.shots)} title={item.title} />}
         <StrokeList
           shots={planned}
@@ -521,6 +571,9 @@ export default function NotebookDetail({ item, customTitle, cursor, setCursor, o
               focusStep={cursor.step}
               onFocus={(n) => choose('round', i, n)}
               onSaved={onSaved}
+              visible={match && practiceRoute === i}
+              replay={replays[i]}
+              onReplay={id => selectReplay(i, id)}
             />
           </div>
         )

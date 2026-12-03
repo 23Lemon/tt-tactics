@@ -94,6 +94,15 @@ export async function updateRoundSummary(id, roundId, previous, summary) {
   } catch (error) { throw failure(error) }
 }
 
+export async function updateRoundLastReply(id, roundId, index, previous, rate) {
+  try {
+    checkStorage()
+    const { reviews } = await routineStore("REVIEW_LAST_REPLY", { id, roundId, index, previous, rate })
+    notify()
+    return reviews
+  } catch (error) { throw failure(error) }
+}
+
 export async function setRoutineCategories(items, category) {
   try {
     checkStorage()
