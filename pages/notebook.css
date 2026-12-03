@@ -525,6 +525,91 @@
   color: var(--book-muted);
   font-size: 13px;
 }
+.notebook-point-estimate {
+  margin-block: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--book-rule);
+  border-radius: 6px;
+  background: var(--book-directory);
+  color: var(--book-ink);
+  font-size: 13px;
+}
+.notebook-point-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.notebook-point-heading h4 {
+  margin: 0;
+  font-weight: 600;
+}
+.notebook-point-heading strong {
+  color: var(--book-action);
+  font-size: clamp(18px, 4.8vw, 24px);
+  font-variant-numeric: tabular-nums;
+}
+.notebook-point-estimate p {
+  margin: 3px 0;
+  color: var(--book-muted);
+}
+.notebook-point-estimate details {
+  margin-top: 6px;
+  border-top: 1px solid var(--book-rule);
+}
+.notebook-point-estimate summary {
+  min-height: 44px;
+  padding-block: 10px;
+  color: var(--book-action);
+  cursor: pointer;
+}
+.notebook-point-estimate .routine-text-button {
+  min-height: 44px;
+}
+.notebook-point-benchmark {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block: 10px;
+}
+.notebook-point-benchmark input {
+  width: 5em;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 4px 7px;
+  border: 1px solid var(--book-rule);
+  border-radius: 4px;
+  background: var(--book-paper);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.notebook-point-breakdown,
+.notebook-point-thresholds {
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--book-rule);
+}
+.notebook-point-breakdown > div,
+.notebook-point-thresholds > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 8px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--book-rule);
+  overflow-wrap: anywhere;
+}
+.notebook-point-breakdown dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.notebook-point-thresholds small {
+  grid-column: 1 / -1;
+  color: var(--book-muted);
+}
 @media (max-width: 799px) and (min-height: 480px) {
   .notebook-practice-court {
     position: sticky;
