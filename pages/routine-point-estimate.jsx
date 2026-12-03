@@ -19,6 +19,8 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   const scored = win !== undefined
   const hasRatings = shots.slice(start).some(shot => shot.estimatedRate != null)
   const firstMissing = missing[0]
+  const lastReply = stages.at(-1).index
+  const missingLabel = index => index === lastReply ? '末板后对手回球率' : `第 ${index + 1} 板`
   const boardName = (index, fallback) => `第 ${index + 1} 板 · ${shots[index]?.name || fallback}`
   const scope = start ? '以 100 球收到同一种发球起算' : '以我方发出 100 球起算'
   const range = count(lower) === count(upper) ? balls(lower) : `${count(lower)}–${balls(upper)}`
@@ -81,9 +83,9 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
       <p>{scored ? '预计整分胜率 ' + percent(win) : scope}</p>
       {missing.length > 0 && (
         <div className="notebook-point-missing">
-          <p>待补 {missing.map(index => `第${index + 1}板`).join('、')} 的估计。</p>
+          <p>待补：{missing.map(missingLabel).join('、')}</p>
           {canRate?.(firstMissing) && <button type="button" className="routine-text-button" onClick={() => onRate(firstMissing)}>
-            {firstMissing === shots.length ? '填写末板后对手回球率' : `填写第${firstMissing + 1}板`}
+            {firstMissing === lastReply ? '填写末板后对手回球率' : `填写第${firstMissing + 1}板`}
           </button>}
         </div>
       )}

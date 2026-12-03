@@ -1,11 +1,15 @@
 import { useId, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
-import { createRoutineId, saveRoundReview, updateRoundSummary } from "./storage.mjs"
+import { createRoutineId, saveRoundReview, updateRoundLastReply, updateRoundSummary } from "./storage.mjs"
 
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" })
 const percentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
+
+export function ReviewDate({ recordedAt }) {
+  return <time dateTime={new Date(recordedAt).toISOString()}>{dateFormat.format(recordedAt)}</time>
+}
 
 function numberValue(value) {
   return /^\d+$/.test(value) ? Number(value) : NaN
@@ -256,7 +260,95 @@ function SavedSummary({ itemId, round, onSaved }) {
   </form>
 }
 
-export function ReviewHistory({ item, recentlySaved, onSaved, onReplay }) {
+export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inputRef, disabled }) {
+  const [edit, setEdit] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState("")
+  const [error, setError] = useState("")
+
+  function change(event) {
+    const { value } = event.currentTarget
+    const next = value === "" ? undefined : numberValue(value)
+    if (next !== undefined && !(next >= 0 && next <= 100)) return
+    if (round) {
+      setEdit(current => ({ previous: current ? current.previous : rate, value, next }))
+      setError("")
+      setFeedback("")
+    } else {
+      onRate(next)
+    }
+  }
+
+  async function save(event) {
+    event.preventDefault()
+    if (busy || !edit || edit.next === edit.previous) return
+    setBusy(true)
+    setError("")
+    try {
+      onSaved(await updateRoundLastReply(itemId, round.id, index, edit.previous, edit.next))
+      setEdit(null)
+      setFeedback("已更新这条实战记录。")
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const field = <label className="notebook-last-reply-field">
+    <span><strong>末板后对手回球率</strong><small>对手接回第 {index} 板的比例</small></span>
+    <span className="notebook-last-reply-number">
+      <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未填"
+        aria-label="末板后对手回球率" value={edit?.value ?? rate ?? ""} onChange={change} disabled={disabled || busy}/>
+      <span aria-hidden="true">%</span>
+    </span>
+  </label>
+  if (!round) return <div className="notebook-last-reply">{field}</div>
+  return <form className="notebook-last-reply" onSubmit={save}>
+    {field}
+    {edit && edit.next !== edit.previous && <div className="routine-actions">
+      <button type="button" className="routine-text-button" disabled={busy} onClick={() => {
+        setEdit(null)
+        setError("")
+      }}>取消</button>
+      <button type="submit" className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存回球率"}</button>
+    </div>}
+    {error && <p className="routine-error" role="alert">{error}</p>}
+    {feedback && <p className="routine-feedback" role="status">{feedback}</p>}
+  </form>
+}
+
+function SavedRound({ itemId, round, recent, onSaved, onReplay, selected }) {
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
+  const session = <><ReviewDate recordedAt={round.recordedAt}/>{round.games ? ` · ${round.games} 局` : ""}</>
+  const excerpt = round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>
+  const details = <>
+    {round.entries.length > 0 && <ReviewEntries entries={round.entries}/>}
+    <SavedSummary itemId={itemId} round={round} onSaved={onSaved}/>
+  </>
+
+  if (!round.rally) return <details open={recent || undefined}>
+    <summary>{session}{excerpt}</summary>
+    {details}
+  </details>
+
+  return <article className="notebook-history-round">
+    <div className="notebook-history-row">
+      <button type="button" className="notebook-history-open" aria-current={selected ? "true" : undefined}
+        onClick={() => onReplay(round.id)}>
+        <span>{session}</span>
+        <span className="notebook-history-action">回看球路 ↑</span>
+        {!expanded && excerpt}
+      </button>
+      <button type="button" className="routine-text-button" aria-expanded={expanded} aria-controls={detailsId}
+        onClick={() => setExpanded(open => !open)}>明细</button>
+    </div>
+    <div id={detailsId} hidden={!expanded}>{details}</div>
+  </article>
+}
+
+export function ReviewHistory({ item, recentlySaved, activeRound, onSaved, onReplay, listRef }) {
   const reviews = item.reviews ?? []
   if (!reviews.length) return null
   const totals = summarizeReviews(reviews)
@@ -264,15 +356,11 @@ export function ReviewHistory({ item, recentlySaved, onSaved, onReplay }) {
   const measured = reviews.filter(r=>r.games !== undefined)
   const games = measured.reduce((sum,r)=>sum+r.games,0)
   const chances = measured.reduce((sum,r)=>sum+(r.opportunityGames ?? 0),0)
-  return <section className="routine-review-history" aria-label="实战记录">
+  return <section className="routine-review-history" aria-label="实战记录" tabIndex={-1} ref={listRef}>
     <h3>实战记录 · {rounds.length} 条</h3>
     {games > 0 && <p className="routine-muted">覆盖 {games} 局{measured.every(r=>r.opportunityGames!==undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
     {totals.length > 0 && <details className="routine-review-totals"><summary>累计统计</summary><ReviewEntries entries={totals}/></details>}
-    <div className="routine-review-rounds">{rounds.map(round=><details key={round.id} open={recentlySaved === round.id || undefined}>
-      <summary><time dateTime={new Date(round.recordedAt).toISOString()}>{dateFormat.format(round.recordedAt)}</time>{round.games ? ` · ${round.games} 局` : ""}{round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>}</summary>
-      {round.entries.length>0 && <ReviewEntries entries={round.entries}/>}
-      <SavedSummary itemId={item.id} round={round} onSaved={onSaved}/>
-      {round.rally && <button type="button" className="routine-text-button" onClick={()=>onReplay(round.id)}>回看这次球路</button>}
-    </details>)}</div>
+    <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} itemId={item.id} round={round}
+      recent={recentlySaved === round.id} selected={activeRound === round.id} onSaved={onSaved} onReplay={onReplay}/>)}</div>
   </section>
 }
