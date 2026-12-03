@@ -4,7 +4,8 @@ import {
 } from '../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../lib/table-tennis/physics.mjs'
-import { assessStroke, findIdeas, optionsFor } from '../lib/table-tennis/tactics.mjs'
+import { openingObservations } from '../lib/table-tennis/round-review.mjs'
+import { assessStroke, findIdeas, optionsFor, strokePlacementIssue } from '../lib/table-tennis/tactics.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],
@@ -15,7 +16,7 @@ const analyses = new WeakMap()
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 const clamp = value => Math.max(0, Math.min(1, value))
 const handsAreValid = hand => hand === 'right' || hand === 'left'
-const setupFields = new Set(['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'point'])
+const setupFields = new Set(['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'face', 'point'])
 const clonePoint = point => point ? { lateral: point.lateral, depth: point.depth } : undefined
 
 export { defaultStepCount as stepCount }
@@ -65,7 +66,7 @@ function samePoint(a, b) {
 
 function sameShot(a, b) {
   if (!a || !b) return a === b
-  return ['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'tech', 'label']
+  return ['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'face', 'tech', 'label']
     .every(field => a[field] === b[field]) && samePoint(a.point, b.point)
 }
 
@@ -73,6 +74,8 @@ export function updateServe(draft, changes) {
   const patch = Object.fromEntries(Object.entries(changes).filter(([key]) => setupFields.has(key)))
   const setup = { ...draft.setup, ...patch }
   if (own(patch, 'family') && !SERVES[setup.family]?.spins.includes(setup.spin)) setup.spin = ''
+  if (setup.family !== 'backhand' || setup.face !== 'fh') delete setup.face
+  if (own(patch, 'family') && !own(patch, 'pace') && setup.family === 'topspin' && draft.setup.family !== 'topspin') setup.pace = 'fast'
   if (own(patch, 'zone') && !own(patch, 'point')) delete setup.point
   if (setup.point === undefined) delete setup.point
   if (setup.point) {
@@ -129,13 +132,28 @@ export function getAnalysis(draft, adjustment = 'read') {
   return cache.get(adjustment)
 }
 
-export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft)) {
+export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = []) {
   if (index <= 0 || index >= boardCount(draft)) return []
-  return optionsFor(results[index - 1], draft, preferences)
+  const incoming = results[index - 1]
+  const previousOrigin = results[index - 2]?.origin
+  const observations = index === 1 ? openingObservations(records, draft.mode, draft, draft.steps[0]) : null
+  const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
+  const options = optionsFor(incoming, draft, preferences, { previousOrigin, allPlacements: !!observations, observedTechniques })
+  if (!observations) return options
+  const best = new Map()
+  for (const option of options) {
+    const count = observations.counts.get(option.tech + ':' + option.zone) ?? 0
+    if (!best.has(option.tech) || count > best.get(option.tech).observedCount) {
+      best.set(option.tech, { ...option, observedCount: count, observationTotal: observations.total, priority: false })
+    }
+  }
+  const ranked = [...best.values()].sort((a, b) => b.observedCount - a.observedCount)
+  if (ranked.length) ranked[0].priority = !ranked[0].conditional
+  return ranked
 }
 
 export function assessChoice(draft, index, tech, results = getAnalysis(draft)) {
-  return assessStroke(results[index - 1], tech, draft)
+  return assessStroke(results[index - 1], tech, draft, results[index - 2]?.origin)
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
@@ -150,7 +168,8 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
   const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    getSuggestions(draft, index).find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
+    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin })
+      .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
   const shot = { tech: value.tech, zone: target }
   const label = own(value, 'label') ? value.label : sameTechnique ? previous.label : undefined
@@ -210,10 +229,25 @@ export function getLandingView(draft, index) {
   return { receiver, hand, zone, point, u: half?.u ?? null, v: half?.v ?? null, lanes, depths, precise: Boolean(record?.point) }
 }
 
+function placementIssue(draft, index, results) {
+  const issue = strokePlacementIssue(draft.steps[index], results[index])
+  if (!issue || !draft.saved?.steps) return issue
+  // Previously saved targets remain readable and can be kept as recorded.
+  const handsUnchanged = draft.myHand === (draft.saved.myHand ?? 'right') && draft.hand === draft.saved.hand &&
+    ['me', 'opponent'].every(actor => ['fh', 'bh'].every(face =>
+      rubberFor(draft, actor, face) === rubberFor(draft.saved, actor, face)))
+  if (!handsUnchanged) return issue
+  const prefix = draft.steps.slice(0, index + 1)
+  const wasSaved = routineRoutes(validateSteps(draft.saved.mode, draft.saved.steps) ?? [])
+    .some(route => prefix.every((shot, board) => route[board] &&
+      sameShot({ ...shot, label: undefined }, { ...route[board], label: undefined })))
+  return wasSaved ? '' : issue
+}
+
 export function canVisit(draft, index, results = getAnalysis(draft)) {
   if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return false
   for (let i = 0; i < index; i++) {
-    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && !assessChoice(draft, i, draft.steps[i].tech, results).allowed)) return false
+    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && (!assessChoice(draft, i, draft.steps[i].tech, results).allowed || placementIssue(draft, i, results)))) return false
   }
   return true
 }
@@ -229,14 +263,15 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
     const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results) : null
-    if (!results[i]?.valid || checked && !checked.allowed) {
+    const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
+    if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
-      error = checked && !checked.allowed ? checked.reason : results[i]?.issue || '当前线路预计下网或出界，请调整落点或接法。'
+      error = checked && !checked.allowed ? checked.reason : placementError || results[i]?.issue || '当前线路预计下网或出界，请调整落点或接法。'
       break
     }
   }
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
-    results[draft.active]?.valid && (!assessment || assessment.allowed))
+    results[draft.active]?.valid && (!assessment || assessment.allowed) && invalidIndex !== draft.active)
   const complete = draft.steps.length >= routeMinimum(draft) && !draft.pendingStep && invalidIndex === -1
   return { ready, complete, results, assessment, error, invalidIndex }
 }
@@ -400,8 +435,8 @@ export function applySteps(draft, rawSteps) {
     routeIndex: 0, otherRoutes: [], pendingRoutes: null, branchPlan: null }
 }
 
-export function getIdeas(draft, records = [], preferences = []) {
-  return findIdeas(draft.mode, draft, buildSteps(draft)[0], records, preferences)
+export function getIdeas(draft, records = [], preferences = [], preferredTech) {
+  return findIdeas(draft.mode, draft, buildSteps(draft)[0], records, preferences, preferredTech)
 }
 
 // Re-export the stable catalog and descriptions so the UI uses upstream identifiers.

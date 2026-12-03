@@ -66,7 +66,7 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, onEdit, onSaved }) {
+export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, setBusy, onEdit, onSaved }) {
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
@@ -134,13 +134,14 @@ export function ReviewEditor({ item, rally, countTarget, step, busy, setBusy, on
       setError("请核对局数。有机会的局数须在 0 和总局数之间，并与尝试次数一致。")
       return
     }
+    const observedRally = rally ?? (rallyPlan && entries.some(entry => entry.board !== undefined) ? rallyPlan : undefined)
     round.current ??= { id: createRoutineId(), recordedAt: Date.now() }
     setBusy(true)
     setError("")
     try {
       const reviews = await saveRoundReview(item.id, {
         ...round.current, entries, ...(summary.trim() ? { summary: summary.trim() } : {}),
-        ...(rally ? { rally } : {}), ...(gameCount !== undefined ? { games: gameCount } : {}),
+        ...(observedRally ? { rally: observedRally } : {}), ...(gameCount !== undefined ? { games: gameCount } : {}),
         ...(chances !== undefined ? { opportunityGames: chances } : {}),
       })
       onSaved(reviews, round.current.id)

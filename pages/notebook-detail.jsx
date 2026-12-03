@@ -222,18 +222,23 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
       point: actual?.point,
       zone: actual?.point ? pointZone(actual.point) : null,
       estimatedRate: actual?.estimatedRate,
+      bounce: actual?.bounce,
     }
   })
   const active = Math.min(historical ? replayStep : focusStep, shots.length - 1)
   const setStep = historical ? setReplayStep : onFocus
   const shot = shots[active],
     target = reference?.shots[active]
-  const technique = draft?.steps[active]
+  const technique = historical ? archivedRally.plan?.[active] : draft?.steps[active]
+  const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
+  const missedPlacement = shot.bounce && (['fhTouch', 'bhTouch'].includes(technique?.tech) && shot.bounce !== 'short'
+    ? '计划摆短，实际出台。' : ['fhPush', 'bhPush'].includes(technique?.tech) && shot.bounce === 'short'
+      ? '计划劈长，实际留台。' : '')
   const countTarget = technique?.tech
     ? {
         kind: shot.receiver === 'opponent' ? 'response' : 'receive',
         tech: technique.tech,
-        zone: technique.zone,
+        zone: shot.receiver === 'me' ? shot.zone ?? technique.zone : technique.zone,
         board: active + 1,
       }
     : null
@@ -243,17 +248,16 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     freezePlan()
     setObserved((current) => current.map((value, i) => (i === active ? { ...value, ...patch } : value)))
   }
-  const hasRally = observed.some((s) => s?.label?.trim() || s?.point || s?.estimatedRate != null)
-  const rally = hasRally
-    ? {
-        mode: sessionItem.mode,
-        myHand: sessionItem.myHand ?? 'right',
-        hand: sessionItem.hand,
-        route: routeIndex,
-        plan: draft?.steps,
-        shots: observed,
-      }
-    : undefined
+  const hasRally = observed.some((s) => s?.label?.trim() || s?.point || s?.bounce || s?.estimatedRate != null)
+  const rallyPlan = draft && {
+    mode: sessionItem.mode,
+    myHand: sessionItem.myHand ?? 'right',
+    hand: sessionItem.hand,
+    route: routeIndex,
+    plan: draft.steps,
+    shots: [],
+  }
+  const rally = hasRally && rallyPlan ? { ...rallyPlan, shots: observed } : undefined
   function save(reviews, id) {
     onSaved(reviews)
     setRecent(id)
@@ -318,6 +322,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           disabled={busy}
         />
       </div>
+      {shot.bounce && <p className="routine-feedback">{bounceLabels[shot.bounce]}{missedPlacement && ' · ' + missedPlacement}</p>}
       {historical ? (
         <div className="notebook-replay">{historical.summary && <p className="routine-note">{historical.summary}</p>}</div>
       ) : (
@@ -330,6 +335,13 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
               placeholder={target ? '计划 · ' + target.name : '例如：侧身反拉'}
               onChange={(e) => changeShot({ label: e.target.value })}
             />
+          </label>
+          <label className="routine-field">
+            第二跳
+            <select value={observed[active]?.bounce ?? ''} onChange={event => changeShot({ bounce: event.target.value || undefined })}>
+              <option value="">未记录</option>
+              {Object.entries(bounceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
           </label>
           <div className="routine-actions">
             {target && (
@@ -363,6 +375,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           key={formKey}
           item={sessionItem}
           rally={rally}
+          rallyPlan={rallyPlan}
           countTarget={countTarget}
           step={active}
           busy={busy}
