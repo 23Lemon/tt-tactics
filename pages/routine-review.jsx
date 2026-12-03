@@ -70,7 +70,7 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved }) {
+export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved, children }) {
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
@@ -205,6 +205,7 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
       </div>)}
     </fieldset></details>
     {error && <p role="alert" className="routine-error">{error}</p>}
+    {children}
     <div className="routine-actions">
       <button type="submit" className="routine-button routine-primary" disabled={busy || !hasContent}>
         {busy ? "正在保存…" : "保存本次实战"}

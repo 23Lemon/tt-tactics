@@ -526,6 +526,15 @@
   font-size: 13px;
 }
 .notebook-point-estimate {
+  --point-win: #146339;
+  --point-win-bg: #dcf3e3;
+  --point-loss: #a72032;
+  --point-loss-bg: #fbe7ea;
+  --point-continue: #515551;
+  --point-continue-bg: #ebedec;
+  --point-line: #9da49f;
+  --point-branch-gap: 8px;
+  --point-stage-gap: 14px;
   margin-block: 8px 12px;
   padding: 10px 12px;
   border: 1px solid var(--book-rule);
@@ -545,9 +554,10 @@
   margin: 0;
   font-weight: 600;
 }
-.notebook-point-heading strong {
+.notebook-point-heading output {
   color: var(--book-action);
   font-size: clamp(18px, 4.8vw, 24px);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .notebook-point-estimate p {
@@ -567,33 +577,98 @@
 .notebook-point-estimate .routine-text-button {
   min-height: 44px;
 }
-.notebook-point-benchmark {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin-block: 10px;
+.notebook-point-tree {
+  display: grid;
+  gap: var(--point-stage-gap);
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
 }
-.notebook-point-benchmark input {
-  width: 5em;
-  max-width: 100%;
-  min-height: 44px;
-  padding: 4px 7px;
+.notebook-point-stage {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 8px;
+  flex-wrap: wrap;
+  padding: 5px 7px;
   border: 1px solid var(--book-rule);
   border-radius: 4px;
   background: var(--book-paper);
-  color: inherit;
+  overflow-wrap: anywhere;
+}
+.notebook-point-stage span {
+  color: var(--book-muted);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.notebook-point-breakdown,
+.notebook-point-branches {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--point-branch-gap);
+  padding-top: 10px;
+}
+.notebook-point-branches::before {
+  content: '';
+  position: absolute;
+  inset-inline: calc(25% - var(--point-branch-gap) / 4);
+  top: 5px;
+  height: 1px;
+  background: var(--point-line);
+}
+.notebook-point-branches::after,
+.notebook-point-branch::before,
+.notebook-point-branch[data-outcome='continue']::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 50%;
+  width: 1px;
+  background: var(--point-line);
+}
+.notebook-point-branches::after { top: 0; height: 6px; }
+.notebook-point-branch::before { top: -5px; height: 5px; }
+.notebook-point-branch[data-outcome='continue']::after { top: 100%; height: var(--point-stage-gap); }
+.notebook-point-branch {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1px;
+  min-height: 46px;
+  padding: 4px;
+  border-radius: 4px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.notebook-point-branch strong { font-size: 15px; }
+.notebook-point-branch[data-outcome='win'] { color: var(--point-win); background: var(--point-win-bg); }
+.notebook-point-branch[data-outcome='loss'] { color: var(--point-loss); background: var(--point-loss-bg); }
+.notebook-point-branch[data-outcome='continue'] { color: var(--point-continue); background: var(--point-continue-bg); }
+.notebook-point-total {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+  padding-top: 7px;
+  margin-top: 10px;
+  border-top: 1px solid var(--book-rule);
+  color: var(--point-win);
+  font-variant-numeric: tabular-nums;
+}
+.notebook-point-total strong,
+.notebook-point-total small { text-align: end; }
+.notebook-point-total small {
+  grid-column: 2;
+  color: var(--book-muted);
+  overflow-wrap: anywhere;
+}
 .notebook-point-thresholds {
   margin: 10px 0;
-  padding: 0;
-  list-style: none;
   border-top: 1px solid var(--book-rule);
 }
-.notebook-point-breakdown > div,
-.notebook-point-thresholds > li {
+.notebook-point-thresholds > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
@@ -602,14 +677,17 @@
   border-bottom: 1px solid var(--book-rule);
   overflow-wrap: anywhere;
 }
-.notebook-point-breakdown dd {
+.notebook-point-thresholds dd {
   margin: 0;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
-.notebook-point-thresholds small {
-  grid-column: 1 / -1;
-  color: var(--book-muted);
+.notebook-point-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
+.notebook-point-actions button:last-child { margin-inline-start: auto; }
 @media (max-width: 799px) and (min-height: 480px) {
   .notebook-practice-court {
     position: sticky;
