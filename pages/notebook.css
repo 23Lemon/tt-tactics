@@ -317,6 +317,10 @@
   padding: 0;
   border: 0;
 }
+.notebook-actual {
+  display: grid;
+  gap: 6px;
+}
 .notebook-practice .routine-form {
   gap: 5px;
 }

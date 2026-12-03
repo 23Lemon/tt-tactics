@@ -48,17 +48,21 @@ function ReviewFields({ shot, values, onChange }) {
   </div>
 }
 
-function OtherShot({ item, kind, value, onChange }) {
-  const { actor, side } = reviewKinds[kind]
-  const hands = { ...item, rubbers: item.steps[0].rubbers }
-  return <div className="routine-review-numbers">
-    <label className="routine-field"><span>技术</span><select value={value.tech} onChange={event => onChange({ ...value, tech: event.target.value })}>
-      <option value="">选择技术</option>
+export function ReviewStrokeSelect({ label, placeholder, hands, actor, value, onChange }) {
+  return <label className="routine-field"><span>{label}</span><select value={value} onChange={event => onChange(event.target.value)}>
+      <option value="">{placeholder}</option>
       {STROKE_GROUPS.map(group => {
         const shots = group.strokes.filter(tech => strokeFitsRubber(tech, actor, hands))
         return shots.length > 0 && <optgroup key={group.name} label={group.name}>{shots.map(tech => <option key={tech} value={tech}>{STROKES[tech].name}</option>)}</optgroup>
       })}
     </select></label>
+}
+
+function OtherShot({ item, kind, value, onChange }) {
+  const { actor, side } = reviewKinds[kind]
+  return <div className="routine-review-numbers">
+    <ReviewStrokeSelect label="技术" placeholder="选择技术" hands={item} actor={actor}
+      value={value.tech} onChange={tech => onChange({ ...value, tech })}/>
     <label className="routine-field"><span>落点</span><select value={value.zone} onChange={event => onChange({ ...value, zone: event.target.value })}>
       <option value="">选择落点</option>
       {ZONES.map(zone => <option key={zone.id} value={zone.id}>{side}{zone.name}</option>)}
@@ -66,7 +70,7 @@ function OtherShot({ item, kind, value, onChange }) {
   </div>
 }
 
-export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, setBusy, onEdit, onSaved }) {
+export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved }) {
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
@@ -74,12 +78,14 @@ export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, 
   const [selected, setSelected] = useState(null)
   const [other, setOther] = useState({ tech: "", zone: "" })
   const [draft, setDraft] = useState({})
+  const [boardCounts, setBoardCounts] = useState({})
   const [error, setError] = useState("")
   const round = useRef(null)
   const panelId = useId()
   const options = reviewOptions(item)
-  const quickKey = countTarget && reviewEntryKey(countTarget)
-  const quick = draft[quickKey]?.values.format === "number" ? draft[quickKey].values : blank
+  const countTarget = countTargets[step]
+  const quick = boardCounts[step]
+  const boardRows = Object.entries(boardCounts).filter(([, values]) => isFilled(values.kind, values))
   const draftRows = Object.values(draft).filter(row => isFilled(row.shot.kind, row.values))
   const shots = new Map([...options, ...draftRows.filter(row => row.shot.board === undefined).map(row => row.shot)]
     .filter(shot => shot.kind === kind).map(shot => [reviewShotKey(shot), shot]))
@@ -87,11 +93,12 @@ export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, 
   const key = shot && reviewShotKey(shot)
   const values = draft[key]?.values ?? blank
 
-  const hasContent = Boolean(summary.trim() || draftRows.length || games || opportunity || rally)
+  const hasContent = Boolean(summary.trim() || draftRows.length || boardRows.length || games || opportunity || rally)
   function changeQuick(field, value) {
-    setDraft(previous => ({ ...previous, [quickKey]: { shot: countTarget, values: {
-      ...(previous[quickKey]?.values ?? blank), format: "number", [field]: value,
-    } } }))
+    onEdit()
+    setBoardCounts(previous => ({ ...previous, [step]: {
+      ...(previous[step] ?? blank), kind: countTarget?.kind ?? quick.kind, format: "number", [field]: value,
+    } }))
     setError("")
   }
 
@@ -120,7 +127,13 @@ export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, 
       invalid.reportValidity()
       return
     }
-    const entries = draftRows.filter(({shot,values}) => !(shot.kind === "response" && values.format === "number" &&
+    const unresolved = boardRows.find(([index]) => !countTargets[index])
+    if (unresolved) {
+      setError(`请为第 ${Number(unresolved[0]) + 1} 板选择实际动作，或清除该板的次数。`)
+      return
+    }
+    const counted = boardRows.map(([index, values]) => ({ shot: countTargets[index], values }))
+    const entries = [...draftRows, ...counted].filter(({shot,values}) => !(shot.kind === "response" && values.format === "number" &&
       values.attempts === "0" && values.successes === "0" && (games || rally || summary.trim()))).map(entryFrom)
     if (entries.some(entry => !entry)) {
       setError("请填写完整次数。次数须为整数，尝试次数至少为 1，成功次数不能超过尝试次数。")
@@ -164,10 +177,11 @@ export function ReviewEditor({ item, rally, rallyPlan, countTarget, step, busy, 
           <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e=>setGames(e.target.value)}/></label>
           <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e=>setOpportunity(e.target.value)}/></label>
         </div>
-        {countTarget && <>
-          <span className="routine-muted">第 {step+1} 板 · {reviewShotLabel(countTarget)}</span>
-          <ReviewNumbers kind={countTarget.kind} allowZero values={quick} onChange={changeQuick}/>
-        </>}
+          {countTarget && <span className="routine-muted">第 {step+1} 板计入 · {reviewShotLabel(countTarget)}</span>}
+          {!countTarget && step > 0 && rallyPlan?.plan[step] &&
+            <span className="routine-muted">选择这板的实际动作后可补记次数。</span>}
+          {(countTarget || quick) && <ReviewNumbers kind={countTarget?.kind ?? quick.kind} allowZero
+            values={quick ?? blank} onChange={changeQuick}/>}
       </fieldset>
     </details>
     <details className="notebook-counts"><summary>记录其他接法或定性评价</summary>

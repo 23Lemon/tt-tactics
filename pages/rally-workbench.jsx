@@ -8,7 +8,7 @@ import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '.
 import { Modal, RouteSummary } from '../app/routine-controls.jsx'
 import { FlightDetails, RallyThumbnail, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../app/use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
 import { listRoutines, subscribeRoutines } from './storage.mjs'
 import './rally.css'
@@ -417,7 +417,7 @@ export default function RallyWorkbench() {
       startRoutine(value)
     } else if (!entry.replacing) {
       switchMode(value)
-    } else if (!existing.saved) {
+    } else if (hasUnsavedWork(existing) || pendingFinal?.base === existing) {
       setReplaceMode(value)
     } else {
       startRoutine(value)

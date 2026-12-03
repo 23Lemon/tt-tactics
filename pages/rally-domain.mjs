@@ -111,8 +111,11 @@ export function setRubber(draft, actor, face, id) {
   if (draft.otherRoutes.length) return { ...draft, rubbers }
   const firstChanged = draft.steps.findIndex((step, index) =>
     actorAt(draft, index) === actor && (index === 0 ? serveFace(step) : strokeFace(step.tech)) === face)
-  return firstChanged < 0 ? { ...draft, rubbers } :
-    { ...draft, rubbers, active: Math.min(focusedStep(draft), firstChanged), pendingStep: false, steps: draft.steps.slice(0, Math.max(1, firstChanged)) }
+  if (firstChanged < 0) return { ...draft, rubbers }
+  const count = boardCount(draft)
+  return { ...draft, rubbers, active: Math.min(focusedStep(draft), firstChanged), pendingStep: false,
+    steps: draft.steps.slice(0, Math.max(1, firstChanged)),
+    branchPlan: count > defaultStepCount(draft.mode) ? { route: draft.routeIndex, count } : draft.branchPlan }
 }
 
 export function focusedStep(draft) {
@@ -399,6 +402,15 @@ export function buildRoutineSteps(draft) {
   if (!steps.length || !draft.otherRoutes.length) return steps
   const [primary, ...alternatives] = routeTails(draft)
   return [{ ...steps[0], alternatives }, ...primary]
+}
+
+export function hasUnsavedWork(draft) {
+  const saved = draft.saved
+  if (!saved) return Boolean(draft.setup.family || draft.steps.length)
+  if (draft.pendingStep || draft.pendingRoutes || draft.branchPlan ||
+    draft.myHand !== (saved.myHand ?? 'right') || draft.hand !== saved.hand) return true
+  const current = validateSteps(draft.mode, buildRoutineSteps(draft))
+  return !current || JSON.stringify(current) !== JSON.stringify(validateSteps(saved.mode, saved.steps))
 }
 
 export function toRoutinePayload(draft, form) {

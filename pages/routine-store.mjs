@@ -68,7 +68,7 @@ export async function routineStore(method = "GET", body) {
         try {
           const before = existing?.reviews ?? []
           const reviews = changeRoundSummary(before, body.roundId, body.previous, body.summary)
-          if (reviews !== before) store.put({ ...existing, reviews })
+          if (reviews !== before) store.put({ ...existing, reviews, reviewRevision: (existing.reviewRevision ?? 0) + 1 })
           result = { reviews }
         } catch (error) { failure = error; transaction.abort() }
         return
@@ -83,7 +83,7 @@ export async function routineStore(method = "GET", body) {
         const reviews = existing.reviews ?? []
         const exists = reviews.some(review => review.id === round.id)
         const next = exists ? reviews : [...reviews, round]
-        if (!exists) store.put({ ...existing, reviews: next })
+        if (!exists) store.put({ ...existing, reviews: next, reviewRevision: (existing.reviewRevision ?? 0) + 1 })
         result = { reviews: next }
         return
       }
@@ -97,6 +97,11 @@ export async function routineStore(method = "GET", body) {
         return
       }
       if (method === "DELETE") {
+        if ((existing.reviewRevision ?? 0) !== (body.reviewRevision ?? 0)) {
+          failure = new Error("确认删除前有新的实战改动。请关闭此窗口，重新打开套路后再确认。")
+          transaction.abort()
+          return
+        }
         store.delete(body.id)
         result = { id: body.id }
         return
@@ -113,6 +118,7 @@ export async function routineStore(method = "GET", body) {
         id, mode, myHand, hand, status, steps, title: body.title.trim(), note: body.note.trim(),
         category: body.category?.trim() ?? existing?.category ?? "",
         ...(existing?.reviews ? { reviews: existing.reviews } : {}),
+        ...(existing?.reviewRevision !== undefined ? { reviewRevision: existing.reviewRevision } : {}),
         revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now(),
       }
       store.put(item)

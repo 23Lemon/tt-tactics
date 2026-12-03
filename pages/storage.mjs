@@ -106,7 +106,7 @@ export async function setRoutineCategories(items, category) {
 export async function deleteRoutine(item) {
   try {
     checkStorage()
-    await routineStore("DELETE", { id: item.id, revision: item.revision })
+    await routineStore("DELETE", { id: item.id, revision: item.revision, reviewRevision: item.reviewRevision })
     notify()
   } catch (error) { throw failure(error) }
 }

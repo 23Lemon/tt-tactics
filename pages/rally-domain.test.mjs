@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, fromRoutine,
-  getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint,
+  getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
   moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
 import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
@@ -75,6 +75,31 @@ test('更换胶皮后重新推荐受影响的板次，并随套路保存和回�
   assert.equal(changed.steps.length, 1)
   assert.equal(changed.active, 1)
   assert.deepEqual(changed.rubbers, {})
+})
+
+test('只查看已存套路不会触发覆盖确认，编辑或追加空白板会触发', () => {
+  const saved = toRoutinePayload(finish(opening()), form)
+  const draft = fromRoutine(saved)
+  assert.equal(hasUnsavedWork(goTo(draft, 1)), false)
+  assert.equal(hasUnsavedWork(updateServe(draft, { pace: 'fast' })), true)
+  assert.equal(hasUnsavedWork(appendStep(draft)), true)
+  assert.equal(hasUnsavedWork(createDraft()), false)
+})
+
+test('续板使用的胶面改变后保留待重选的板次', () => {
+  const three = finish(opening())
+  const pending = appendStep(three)
+  const fourth = getSuggestions(pending, 3).find(option => option.tech === 'bhCounter')
+  assert.ok(fourth)
+  const four = chooseStroke(pending, 3, fourth)
+  const changed = setRubber(four, 'opponent', 'bh', 'longOx')
+  assert.equal(boardCount(changed), 4)
+  assert.equal(changed.active, 3)
+  assert.equal(canVisit(changed, 3), true)
+  assert.equal(getStatus(changed).complete, false)
+  const [reply] = getSuggestions(changed, 3)
+  assert.ok(reply)
+  assert.equal(toRoutinePayload(chooseStroke(changed, 3, reply), form).steps.length, 4)
 })
 
 test('原推荐完整串联三板和四板，并按模式固定左右身份', () => {

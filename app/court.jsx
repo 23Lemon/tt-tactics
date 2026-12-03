@@ -256,7 +256,7 @@ export default function Court({
     setZone(focus, pointZone(point), point)
   }
 
-  const deviation = comparePlacement(selected, shot.zone)
+  const deviation = comparePlacement(selected, shot.zone, hands)
   const outcome = selected?.status === "unresolved" ? "请微调线路" : selected?.status === "unavailable" ? "当前接法不适用" : selected?.status === "out" ? "预计出界" :
     selected?.status === "net" ? "预计下网" :
     selected?.valid ? zoneName(selected.zone) : "这一板前已失误"

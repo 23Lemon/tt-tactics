@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react'
-import { commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { maxObservedShots } from '../lib/table-tennis/round-review.mjs'
+import { STROKES, commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { maxObservedShots, reviewCountTarget } from '../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import { rateColor, rateGradient } from './shot-rate.mjs'
-import { ReviewEditor, ReviewHistory } from './routine-review.jsx'
+import { ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
 
 export function NotebookMenu({ label, children }) {
   const menu = useRef(null)
@@ -218,7 +218,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     const actual = raw[i]
     return {
       receiver: receiverAt(hands, i),
-      name: actual?.label?.trim() || reference?.shots[i]?.name,
+      name: actual?.label?.trim() || STROKES[actual?.tech]?.name || reference?.shots[i]?.name,
       point: actual?.point,
       zone: actual?.point ? pointZone(actual.point) : null,
       estimatedRate: actual?.estimatedRate,
@@ -234,21 +234,15 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   const missedPlacement = shot.bounce && (['fhTouch', 'bhTouch'].includes(technique?.tech) && shot.bounce !== 'short'
     ? '计划摆短，实际出台。' : ['fhPush', 'bhPush'].includes(technique?.tech) && shot.bounce === 'short'
       ? '计划劈长，实际留台。' : '')
-  const countTarget = technique?.tech
-    ? {
-        kind: shot.receiver === 'opponent' ? 'response' : 'receive',
-        tech: technique.tech,
-        zone: shot.receiver === 'me' ? shot.zone ?? technique.zone : technique.zone,
-        board: active + 1,
-      }
-    : null
+  const countTargets = draft?.steps.map((planned, index) =>
+    reviewCountTarget(sessionItem.mode, index, planned, observed[index])) ?? []
 
   function changeShot(patch) {
     if (busy || historical) return
     freezePlan()
     setObserved((current) => current.map((value, i) => (i === active ? { ...value, ...patch } : value)))
   }
-  const hasRally = observed.some((s) => s?.label?.trim() || s?.point || s?.bounce || s?.estimatedRate != null)
+  const hasRally = observed.some((s) => s?.label?.trim() || s?.tech || s?.point || s?.bounce || s?.estimatedRate != null)
   const rallyPlan = draft && {
     mode: sessionItem.mode,
     myHand: sessionItem.myHand ?? 'right',
@@ -327,12 +321,17 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
         <div className="notebook-replay">{historical.summary && <p className="routine-note">{historical.summary}</p>}</div>
       ) : (
         <fieldset className="notebook-actual" disabled={busy}>
+          {active > 0 && <ReviewStrokeSelect label={`第 ${active + 1} 板实际动作`}
+            placeholder={technique?.tech ? `沿用计划 · ${STROKES[technique.tech].name}` : '选择动作'}
+            hands={draft} actor={shotActor(sessionItem.mode, active)} value={observed[active]?.tech ?? ''}
+            onChange={tech => changeShot({ tech: tech || undefined })}
+          />}
           <label className="routine-field">
-            第 {active + 1} 板实际手法
+            {active === 0 ? '第 1 板实际发球' : '个人叫法（选填）'}
             <input
               value={observed[active]?.label ?? ''}
               maxLength={48}
-              placeholder={target ? '计划 · ' + target.name : '例如：侧身反拉'}
+              placeholder={active === 0 && target ? '计划 · ' + target.name : undefined}
               onChange={(e) => changeShot({ label: e.target.value })}
             />
           </label>
@@ -345,7 +344,8 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           </label>
           <div className="routine-actions">
             {target && (
-              <button type="button" className="routine-text-button" onClick={() => changeShot({ label: target.name })}>
+              <button type="button" className="routine-text-button" onClick={() => changeShot(technique?.tech
+                ? { tech: technique.tech, label: undefined } : { label: target.name })}>
                 沿用计划手法
               </button>
             )}
@@ -376,7 +376,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
           item={sessionItem}
           rally={rally}
           rallyPlan={rallyPlan}
-          countTarget={countTarget}
+          countTargets={countTargets}
           step={active}
           busy={busy}
           setBusy={setBusy}

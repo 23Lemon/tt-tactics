@@ -164,7 +164,7 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
   const serveBounce = results[0]?.serviceBounce
   const chosen = draft.steps[focus]
   const target = chosen?.point && projectWorld(targetPoint(chosen.zone, shots[focus].receiver, draft, chosen.point))
-  const deviation = selected && comparePlacement(selected, chosen?.zone)
+  const deviation = selected && comparePlacement(selected, chosen?.zone, draft)
   const bounceLabel = selected?.valid ? secondBounceDescription(selected) : ''
   const clearance = selected?.net?.clearance == null ? '' : clearanceDescription(selected)
   const label = selected?.valid
