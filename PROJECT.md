@@ -75,6 +75,8 @@
 
 ## 本地开发和发布
 
+每项任务先同步 `main`，从最新 `main` 新建工作分支。完成检查后通过 PR 合入 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。
+
 Node.js **22.13 或以上**。在 GitHub checkout 运行以下命令，Pages 默认预览地址为 `http://127.0.0.1:18796`，可通过 `npm run dev:pages -- --port 5174` 改端口。
 
 ```sh
@@ -93,9 +95,9 @@ npm run build:pages
 node lib/table-tennis/scenario-audit.mjs
 ```
 
-- **Pages 发布。** 先改源文件，`npm run build:pages` 更新 `docs/index.html`、`docs/pages-assets/` 等产物。源码与当前构建产物一起提交 `main`。构建采用相对路径，保留项目站点的 `/tt-tactics/` 前缀。发布后打开实际站点确认对应流程。
+- **Pages 发布。** 先改源文件，`npm run build:pages` 更新 `docs/index.html`、`docs/pages-assets/` 等产物。源码与当前构建产物一起提交到工作分支，经 PR 合入 `main`。构建采用相对路径，保留项目站点的 `/tt-tactics/` 前缀。发布后打开实际站点确认对应流程。
 - **Site 发布。** 打开现有 Site 源码，把共用文件和匹配的逐板 UI 改动同步到其真实入口。用 Sites 的构建及发布流程保存并部署现有项目，核对部署状态。Site checkout 的 `npm run dev` 可预览，`npm run build` 构建 Worker；如需本地 D1，按 [README](README.md) 的 Local D1 migrations 小节在本地应用迁移。需要验证账号同步时用现有 Site 的登录流程。
-- **双端范围。** 共享推荐、物理或共用工作台功能改动需要同步两个线上版本。单端改动按涉及范围发布。根目录纯文档更新直接提交 GitHub 即可。发布状态、未核实的环节和已跑的检查分别如实记录。
+- **双端范围。** 共享推荐、物理或共用工作台功能改动需要同步两个线上版本。单端改动按涉及范围发布。根目录纯文档更新同样通过 PR 合入。发布状态、未核实的环节和已跑的检查分别如实记录。
 
 ## 已确立的下一步
 
