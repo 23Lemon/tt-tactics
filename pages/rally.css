@@ -176,10 +176,9 @@
 .rally-option-row[data-final=true][data-current=true]{border-color:var(--rally-accent);background:var(--rally-selected)}
 .rally-option-row[data-final=true]>.rally-option{border:0;background:transparent;border-radius:4px}
 .rally-route-check{display:grid;place-items:center;min-height:44px;padding:0;border:0;border-inline-start:1px solid var(--rally-line);border-radius:0;background:transparent;color:var(--rally-accent)}
-.rally-current-badge{display:inline-block;padding:1px 5px;border-radius:4px;background:var(--rally-accent);color:#fff;font-size:11px;font-weight:650;white-space:nowrap}
 .rally-cancel-aim{font-size:12px}
 .rally-route-check .rally-selection{width:16px;height:16px;margin:0;border-radius:4px}
-button.rally-route-check .rally-selection,.rally-custom-selected .rally-selection{background:var(--rally-accent);border-color:var(--rally-accent);color:#fff}
+.rally-route-check[data-checked] .rally-selection,.rally-custom-selected .rally-selection{background:var(--rally-accent);border-color:var(--rally-accent);color:#fff}
 .rally-card.open .rally-card-fields>.rally-incoming{border:1px solid var(--rally-line);padding:10px 12px;gap:4px;line-height:1.45;overflow-wrap:anywhere}
 .rally-card-fields .rally-choice-tools{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0;min-width:0;overflow:hidden;padding:0;border:1px solid var(--rally-line);background:var(--rally-paper)}
 .rally-choice-tools button{min-width:0;min-height:44px;padding-inline:2px;word-break:keep-all}

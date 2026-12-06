@@ -23,8 +23,10 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   const missingLabel = index => index === lastReply ? '末板后对手回球率' : `第 ${index + 1} 板`
   const boardName = (index, fallback) => `第 ${index + 1} 板 · ${shots[index]?.name || fallback}`
   const scope = start ? '以 100 球收到同一种发球起算' : '以我方发出 100 球起算'
-  const range = count(lower) === count(upper) ? balls(lower) : `${count(lower)}–${balls(upper)}`
-  const summaryValue = scored ? `预计赢 ${Math.round(win * 100)} 球` : hasRatings ? '预计赢 ' + range : '待填写'
+  const low = Math.round(lower * 100)
+  const high = Math.round(upper * 100)
+  const range = low === high ? low : `${low}–${high}`
+  const summaryValue = scored ? `约赢 ${Math.round(win * 100)} 球` : hasRatings ? `约赢 ${range} 球` : '待填写'
   const rows = stages.map(({ index, mine, rate, arriving, failed, continued }, i) => {
     const next = i === stages.length - 1 ? '进入相持' : mine ? '上台继续' : '接回继续'
     return {
