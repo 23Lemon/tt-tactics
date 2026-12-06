@@ -1,0 +1,575 @@
+diff --git a/app/page.tsx b/app/page.tsx
+index 1ca6c18..c5ab895 100644
+--- a/app/page.tsx
++++ b/app/page.tsx
+@@ -5,5 +5,9 @@ export const dynamic = "force-dynamic";
+ 
+ export default async function Home() {
+   const user = await getChatGPTUser();
+-  return <RallyWorkbench signInHref={chatGPTSignInPath("/")} signedIn={Boolean(user)} />;
++  const draftScope = user
++    ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(user.userId))),
++        byte => byte.toString(16).padStart(2, "0")).join("")
++    : "guest";
++  return <RallyWorkbench key={draftScope} draftScope={draftScope} signInHref={chatGPTSignInPath("/")} signedIn={Boolean(user)} />;
+ }
+diff --git a/app/rally/draft-storage.mjs b/app/rally/draft-storage.mjs
+new file mode 100644
+index 0000000..dce1fc7
+--- /dev/null
++++ b/app/rally/draft-storage.mjs
+@@ -0,0 +1,48 @@
++import { createDraft, hasUnsavedWork } from './rally-domain.mjs'
++
++export const draftModes = ['serve', 'receive']
++
++function draftKey(scope, mode) {
++  return `tt-tactics:draft:v1:${scope}:${mode}`
++}
++
++function readDraft(scope, mode) {
++  try {
++    const stored = JSON.parse(localStorage.getItem(draftKey(scope, mode)))
++    const draft = stored?.draft
++    if (draft?.mode === mode && draft.setup && Array.isArray(draft.steps) &&
++      Array.isArray(draft.otherRoutes) && Number.isInteger(draft.active) &&
++      Number.isInteger(draft.routeIndex) && hasUnsavedWork(draft)) return stored
++  } catch { /* An unavailable or unreadable draft must not prevent starting a new one. */ }
++  return { draft: createDraft(mode), updatedAt: 0 }
++}
++
++export function restoreDrafts(scope) {
++  const serve = readDraft(scope, 'serve')
++  const receive = readDraft(scope, 'receive')
++  return {
++    drafts: { serve: serve.draft, receive: receive.draft },
++    resume: serve.updatedAt || receive.updatedAt
++      ? (receive.updatedAt > serve.updatedAt ? 'receive' : 'serve')
++      : null,
++  }
++}
++
++function draftSnapshot(draft) {
++  if (!draft.saved) return draft
++  // Keep the fields needed to resume editing and check the saved revision.
++  const { id, revision, title, mode, myHand, hand, steps, note, category, status } = draft.saved
++  return { ...draft, saved: { id, revision, title, mode, myHand, hand, steps, note, category, status } }
++}
++
++export function storeDraft(scope, mode, previous, draft) {
++  try {
++    const key = draftKey(scope, mode)
++    if (hasUnsavedWork(draft)) {
++      localStorage.setItem(key, JSON.stringify({ draft: draftSnapshot(draft), updatedAt: Date.now() }))
++    } else if (hasUnsavedWork(previous)) {
++      const current = JSON.parse(localStorage.getItem(key))
++      if (JSON.stringify(current?.draft) === JSON.stringify(draftSnapshot(previous))) localStorage.removeItem(key)
++    }
++  } catch { /* Editing can continue in this tab when browser storage is unavailable. */ }
++}
+diff --git a/app/rally/rally-court.css b/app/rally/rally-court.css
+index 535478e..c1a4c58 100644
+--- a/app/rally/rally-court.css
++++ b/app/rally/rally-court.css
+@@ -167,6 +167,44 @@
+     margin: -22px 0 0 -22px;
+   }
+ }
++.tt-board .tt-pin-group span {
++  width: max-content;
++  min-width: 24px;
++  padding-inline: 4px;
++}
++.tt-board .tt-pin-choices {
++  position: absolute;
++  left: clamp(min(100px, 50%), var(--pin-x), max(calc(100% - 100px), 50%));
++  top: calc(var(--pin-y) + 22px);
++  z-index: 4;
++  transform: translateX(-50%);
++  width: min(200px, 100%);
++  max-height: 132px;
++  overflow: auto;
++  border: 1px solid var(--rally-line);
++  border-radius: 6px;
++  background: var(--rally-paper);
++  box-shadow: 0 3px 12px #11241d30;
++}
++.tt-board .tt-pin-choices[data-above='true'] {
++  top: auto;
++  bottom: calc(100% - var(--pin-y) + 22px);
++}
++.tt-board .tt-pin-choices button {
++  display: block;
++  width: 100%;
++  min-height: 44px;
++  padding: 6px 10px;
++  border: 0;
++  border-radius: 0;
++  background: transparent;
++  color: var(--rally-ink);
++  text-align: left;
++  font-size: 13px;
++}
++.tt-board .tt-pin-choices button:hover,
++.tt-board .tt-pin-choices button[aria-pressed='true'] { background: var(--rally-selected); }
++.tt-board .tt-pin-choices button:focus-visible { outline-offset: -3px; }
+ .tt-frame.flight-margin {
+   padding: var(--flight-padding);
+ }
+@@ -294,13 +332,3 @@
+ }
+ .tt-board[data-orientation='vertical'] .tt-top { justify-content: center; }
+ .tt-board[data-orientation='vertical'] .tt-bottom { margin-block: 3px 6px; }
+-
+-
+-.rally-destination .rally-default-landing {
+-  justify-self: end;
+-  width: 50%;
+-  margin-top: 5px;
+-  padding-inline: 3px;
+-  pointer-events: auto;
+-}
+-.rally-destination[data-receiver='me'] .rally-default-landing { justify-self: start; }
+diff --git a/app/rally/rally-court.jsx b/app/rally/rally-court.jsx
+index ae45f9d..3b7bc1b 100644
+--- a/app/rally/rally-court.jsx
++++ b/app/rally/rally-court.jsx
+@@ -1,4 +1,4 @@
+-import { useId } from 'react'
++import { useId, useRef, useState } from 'react'
+ import './rally-court.css'
+ import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
+ import { rateColor } from './shot-rate.mjs'
+@@ -153,6 +153,33 @@ function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, obser
+   )
+ }
+ 
++function OverlappingPins({ pins, onSelect }) {
++  const [open, setOpen] = useState(false)
++  const id = useId()
++  const trigger = useRef(null)
++  const current = pins.find(pin => pin.selected)
++  const anchor = current ?? pins[0]
++  const boards = pins.map(pin => pin.index + 1)
++  const close = () => { trigger.current.focus(); setOpen(false) }
++  return <div onBlur={event => {
++    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
++  }} onKeyDown={event => {
++    if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
++  }}>
++    <button {...anchor.common} ref={trigger} type="button" className={anchor.common.className + ' tt-pin-group'}
++      aria-label={`落点重合：第 ${boards.join('、')} 板`} aria-expanded={open} aria-controls={open ? id : undefined}
++      onClick={() => setOpen(!open)}>
++      <span>{boards.join('·')}</span>{current?.score}
++    </button>
++    {open && <div id={id} role="group" aria-label="选择重合板次" className="tt-pin-choices"
++      style={{ '--pin-x': anchor.common.style.left, '--pin-y': anchor.common.style.top }}
++      data-above={parseFloat(anchor.common.style.top) > 50}>
++      {pins.map(pin => <button key={pin.index} type="button" aria-pressed={pin.selected}
++        onClick={() => { onSelect(pin.index); close() }}>{pin.name}</button>)}
++    </div>}
++  </div>
++}
++
+ // 页面传入板次、数据和回调。坐标投影、球网、球路和输入行为由这里统一处理。
+ export function RallyCourt({
+   shots,
+@@ -214,6 +241,44 @@ export function RallyCourt({
+   const viewBox = portrait ? `0 0 ${height} ${span}` : `${from} 0 ${span} ${height}`
+   const courtAspect = portrait ? [height, span] : [span, height]
+   const sideLabel = name => <span key={name}>{sideName[name]} <small>{handName(playerHand(name, hands))}</small></span>
++  const pins = []
++  const selectablePins = new Map()
++  shots.forEach((s, i) => {
++    if (!full && s.receiver !== side) return
++    const fallback = !s.point && reference?.shots[i]
++    const p = position(fallback || s, hands)
++    if (!p) return
++    const rate = s.estimatedRate
++    const selected = i === active
++    const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
++    const pin = {
++      index: i,
++      selected,
++      name: `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${zoneName((fallback || s).zone) || ''}${rateLabel}`,
++      score: selected && showRates && rate != null
++        ? <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>{rate}%</small>
++        : null,
++      common: {
++        className: 'tt-pin' + (selected ? ' tt-current' : ''),
++        style: {
++          left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
++          top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
++          ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
++        },
++        'data-shot': i,
++        'data-approx': Boolean(fallback || s.approx),
++        'data-x': p[0],
++        'data-y': p[1],
++      },
++    }
++    // On the editing half, tapping a landing records a point rather than selecting a shot.
++    if (onSelect && (showRates || !onAim || s.receiver !== receiver)) {
++      const key = p.join(',')
++      const group = selectablePins.get(key) ?? []
++      group.push(pin)
++      selectablePins.set(key, group)
++    } else pins.push(pin)
++  })
+   return (
+     <div
+       className="tt-board"
+@@ -334,58 +399,14 @@ export function RallyCourt({
+               }，方向键微调`}
+             />
+           )}
+-          {shots.map((s, i) => {
+-            if (!full && s.receiver !== side) return null
+-            const fallback = !s.point && reference?.shots[i]
+-            const p = position(fallback || s, hands)
+-            if (!p) return null
+-            const rate = s.estimatedRate,
+-              selected = i === active
+-            const style = {
+-              left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
+-              top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
+-              ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
+-            }
+-            const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
+-            const name = `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${
+-              zoneName((fallback || s).zone) || ''
+-            }${rateLabel}`
+-            const mark = (
+-              <>
+-                <span>{i + 1}</span>
+-                {selected && showRates && rate != null && (
+-                  <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>
+-                    {rate}%
+-                  </small>
+-                )}
+-              </>
+-            )
+-            const common = {
+-              className: 'tt-pin' + (selected ? ' tt-current' : ''),
+-              style,
+-              'data-shot': i,
+-              'data-approx': Boolean(fallback || s.approx),
+-              'data-x': p[0],
+-              'data-y': p[1],
+-            }
+-            // In a review, tapping any numbered pin selects the shot without recording a landing.
+-            const canSelect = showRates || !onAim || s.receiver !== receiver
+-            return onSelect && canSelect ? (
+-              <button
+-                {...common}
+-                key={i}
+-                type="button"
+-                aria-pressed={selected}
+-                aria-label={name}
+-                onClick={() => onSelect(i)}
+-              >
+-                {mark}
+-              </button>
+-            ) : (
+-              <div {...common} key={i} role="img" aria-label={name}>
+-                {mark}
+-              </div>
+-            )
++          {pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
++            <span>{pin.index + 1}</span>{pin.score}
++          </div>)}
++          {[...selectablePins].map(([key, group]) => {
++            if (group.length > 1) return <OverlappingPins key={key} pins={group} onSelect={onSelect}/>
++            const [pin] = group
++            return <button {...pin.common} key={key} type="button" aria-pressed={pin.selected}
++              aria-label={pin.name} onClick={() => onSelect(pin.index)}><span>{pin.index + 1}</span>{pin.score}</button>
+           })}
+         </div>
+       </div>
+diff --git a/app/rally/rally-diagram.jsx b/app/rally/rally-diagram.jsx
+index 7763377..1a9ccfe 100644
+--- a/app/rally/rally-diagram.jsx
++++ b/app/rally/rally-diagram.jsx
+@@ -99,7 +99,7 @@ export function StartingCourt({ draft, onPick }) {
+   </section>
+ }
+ 
+-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch, onConfirmDefault }) {
++export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch }) {
+   const shots = draftShots(draft).slice(0, index + 1)
+   const shot = shots[index]
+   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
+@@ -134,9 +134,6 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, s
+         onAim={canAim ? aim : undefined}
+         sideControls={quickSwitch ? <CourtStarterButton mode={switchMode} onClick={onSwitch}/> : undefined}
+       />
+-      {onConfirmDefault && <button type="button" className="rally-button rally-default-landing" onClick={onConfirmDefault}>
+-        保存当前落点
+-      </button>}
+     </div>
+   )
+ }
+diff --git a/app/rally/rally-workbench.jsx b/app/rally/rally-workbench.jsx
+index 9db6102..a89a23a 100644
+--- a/app/rally/rally-workbench.jsx
++++ b/app/rally/rally-workbench.jsx
+@@ -13,6 +13,7 @@ import { usePreferences } from '../use-preferences.js'
+ import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+ import RoutineManager from './routine-manager.jsx'
+ import { listRoutines, subscribeRoutines } from './storage.mjs'
++import { draftModes, restoreDrafts, storeDraft } from './draft-storage.mjs'
+ import { rememberDraftForSignIn, takeDraftAfterSignIn } from './sign-in-draft.mjs'
+ import './rally.css'
+ 
+@@ -180,7 +181,6 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
+             <span>
+               <strong>{title} <span className="rally-option-target">→ {target}</span></strong>
+               <span className="rally-option-meta">
+-                {active && <span className="rally-current-badge">{picking ? '选落点中' : '预览中'}</span>}
+                 {option.effort && <span>{option.effort}</span>}
+                 {option.priority && <span className="rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
+                 {option.conditional && <span className="rally-conditional">有条件</span>}
+@@ -189,11 +189,14 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
+             </span>
+             {!finalRoutes && <span className="rally-selection" aria-hidden="true"/>}
+           </button>
+-          {saved && <button className="rally-route-check" type="button" aria-label={`取消线路：${title} → ${target}`} onClick={() => onRemove(saved.route)}>
++          {saved && <button className="rally-route-check" type="button" data-checked="" aria-label={`移除线路：${title} → ${target}`} onClick={() => onRemove(saved.route)}>
+             <span className="rally-selection" aria-hidden="true"><Check size={12}/></span>
+           </button>}
+           {picking && <button className="rally-route-check rally-cancel-aim" type="button" aria-label="取消选落点" onClick={onCancelAim}>取消</button>}
+-          {finalRoutes && !saved && !picking && <span className="rally-route-check" aria-hidden="true"><span className="rally-selection"/></span>}
++          {finalRoutes && !saved && !picking && <button className="rally-route-check" type="button"
++            aria-label={`加入线路：${title} → ${target}`} onClick={() => onChoose(option)}>
++            <span className="rally-selection" aria-hidden="true"/>
++          </button>}
+         </div>
+       })}
+     </div>
+@@ -264,7 +267,7 @@ function PlayerSettings({ draft, preferences, signInHref, onHands, onRubber, clo
+   </Modal>
+ }
+ 
+-export default function RallyWorkbench({ signedIn, signInHref }) {
++export default function RallyWorkbench({ signedIn, signInHref, draftScope }) {
+   const [mode, setMode] = useState('serve')
+   const [entry, setEntry] = useState(() => ({ draft: createDraft('serve') }))
+   const [replaceMode, setReplaceMode] = useState(null)
+@@ -274,6 +277,8 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+   const [collapsedPanel, setCollapsedPanel] = useState(null)
+   const [servePart, setServePart] = useState('family')
+   const [dialog, setDialog] = useState(null), [manager, setManager] = useState(null), [message, setMessage] = useState(''), [records, setRecords] = useState([]), [adjustment, setAdjustment] = useState('read')
++  const previousDrafts = useRef(drafts)
++  const [draftStorageReady, setDraftStorageReady] = useState(false)
+   const fromNotebook = useRef({ serve: false, receive: false })
+   const rally = useRef(null)
+   const focusActiveStep = useRef(false)
+@@ -295,16 +300,16 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+   const aiming = pendingFinal?.base === draft ? pendingFinal.trial : null
+   const editingDraft = aiming ?? draft
+   const editingResults = aiming ? getAnalysis(aiming) : results
++  const editingStatus = aiming ? getStatus(aiming, editingResults) : status
+   const panelKey = `${mode}-${draft.active}`
+   const panelClosed = collapsedPanel === panelKey
+   const routeActionIndex = count - 1
+   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
+-  const confirmed = useMemo(() => aiming && getStatus(aiming, editingResults).complete ? addFinalShot(draft, aiming) : null,
+-    [aiming, draft, editingResults])
+   const preferences = usePreferences(dialog === 'players')
+   const pickedGroups = preferences.snapshot?.groups || EMPTY_GROUPS
+   const options = useMemo(() => getSuggestions(draft, draft.active, pickedGroups, results, records), [draft, results, pickedGroups, records])
+   const [ideas, setIdeas] = useState(null)
++  const [previewIdea, setPreviewIdea] = useState(null)
+   const librarySequence = useRef(0)
+   const refreshRecords = useCallback(() => {
+     const request = ++librarySequence.current
+@@ -315,6 +320,26 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+     refreshRecords()
+     return subscribeRoutines(refreshRecords)
+   }, [refreshRecords, signedIn])
++  useLayoutEffect(() => {
++    const { drafts: restored, resume } = restoreDrafts(draftScope)
++    if (resume) {
++      previousDrafts.current = restored
++      fromNotebook.current = { serve: Boolean(restored.serve.saved), receive: Boolean(restored.receive.saved) }
++      setDrafts(restored)
++      setMode(resume)
++      setEntry(null)
++      setServePart(null)
++    }
++    setDraftStorageReady(true)
++  }, [draftScope])
++  useLayoutEffect(() => {
++    if (!draftStorageReady) return
++    for (const key of draftModes) {
++      const previous = previousDrafts.current[key]
++      if (previous !== drafts[key]) storeDraft(draftScope, key, previous, drafts[key])
++    }
++    previousDrafts.current = drafts
++  }, [draftScope, draftStorageReady, drafts])
+   useEffect(() => {
+     if (!signedIn) return
+     let restored
+@@ -336,7 +361,6 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+     const nextStatus = getStatus(nextDraft)
+     if (aiming && !nextStatus.complete) {
+       setPendingFinal({ base: draft, trial: nextDraft })
+-      setMessage(nextStatus.error)
+       return
+     }
+     update(() => aiming ? addFinalShot(draft, nextDraft) : nextDraft)
+@@ -347,8 +371,18 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+       if (finalBoard) {
+         const existing = finalRoutes.some(({ shot }) => shot.tech === option.tech)
+         const next = previewFinalShot(draft, option, preferredRoute)
+-        if (existing) update(() => next)
+-        else setPendingFinal({ base: draft, trial: next })
++        if (existing) {
++          update(() => next)
++        } else {
++          const checked = getStatus(next)
++          if (checked.complete) update(() => addFinalShot(draft, next))
++          else {
++            setPendingFinal({ base: draft, trial: next })
++            setMessage('')
++            setDialog(null)
++            return
++          }
++        }
+       } else {
+         update(() => chooseStroke(draft, draft.active, option))
+       }
+@@ -400,6 +434,8 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+     try {
+       const loaded = fromRoutine(item, routeIndex)
+       const value = Number.isInteger(boardIndex) ? goTo(loaded, boardIndex) : loaded
++      if ((hasUnsavedWork(drafts[item.mode]) || pendingFinal?.base === drafts[item.mode]) &&
++        !window.confirm('这个模式已有未保存的草稿。要用所选套路替换吗？')) return false
+       fromNotebook.current[item.mode] = true
+       setDrafts(old => ({ ...old, [item.mode]: value }))
+       activateMode(item.mode)
+@@ -472,10 +508,8 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+     setServePart(null)
+   }
+   function saveRoutes() {
+-    const saving = confirmed ?? draft
+-    const unfinished = (confirmed ? checkRoutes(saving) : routeChecks).findIndex(route => !route.complete)
++    const unfinished = routeChecks.findIndex(route => !route.complete)
+     if (unfinished === -1) {
+-      if (confirmed) update(() => saving)
+       setManager('save')
+     } else {
+       selectRoute(unfinished)
+@@ -575,7 +609,7 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+       <div className="rally-card-fields">{index === 0 ? <ServeEditor draft={draft} outcome={results[0]} onChange={patch => update(value => updateServe(value, patch))} part={servePart} setPart={setServePart} setPreview={setStancePreview} /> : <DecisionEditor key={`${mode}-${index}`} draft={editingDraft} results={editingResults} options={options} onChoose={choose} onCustom={() => setDialog('custom')} finalRoutes={finalRoutes}
+         preferences={pickedGroups} aiming={Boolean(aiming)} onCancelAim={() => { setPendingFinal(null); setMessage('') }}
+         onRemove={route => update(value => cancelFinalShot(value, route))} />}
+-        {status.error && <div className="rally-inline-error" role="alert"><p>{status.error}</p>{status.invalidIndex >= 0 && status.invalidIndex !== index && <button type="button" onClick={() => visitStep(status.invalidIndex)}>返回第 {status.invalidIndex + 1} 板</button>}</div>}
++        {editingStatus.error && <div className="rally-inline-error" role="alert"><p>{editingStatus.error}</p>{editingStatus.invalidIndex >= 0 && editingStatus.invalidIndex !== index && <button type="button" onClick={() => visitStep(editingStatus.invalidIndex)}>返回第 {editingStatus.invalidIndex + 1} 板</button>}</div>}
+       </div>
+       {index + 1 < count && <button className="rally-next" type="button" disabled={!status.ready} onClick={() => visitStep(index + 1)}>{actorAt(draft, index + 1) === 'me' && <ArrowLeft size={14}/>}轮到{roleName(actorAt(draft, index + 1))}{actorAt(draft, index + 1) !== 'me' && <ArrowRight size={14}/>}</button>}
+       {index === routeActionIndex && canAddRoute && <div className="rally-route-actions rally-card-route-action"><AddServeRoute draft={draft} count={count} onAdd={addAlternative}/></div>}
+@@ -583,9 +617,10 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+   }
+   function destination(index) {
+     return <WorkbenchLanding draft={editingDraft} index={index} results={editingResults} onPoint={point}
+-      onConfirmDefault={confirmed ? () => update(() => confirmed) : undefined}
+       showStance={Boolean(stancePreview && index === 0)} switchMode={quickSwitch ? otherMode : undefined} onSwitch={switchMode}/>
+   }
++  const idea = dialog === 'idea-preview' ? previewIdea : null
++  const ideaResults = idea ? getAnalysis(idea) : null
+   return <div className="rally-app">
+     <header className="rally-topbar"><div className="rally-brand"><img src="./favicon.svg" width="26" height="26" alt=""/><strong>发接发套路分析</strong></div><button className="rally-library-button" type="button" onClick={() => setManager('library')}><Library size={17}/>套路笔记本</button></header>
+     <main className="rally-main">
+@@ -643,7 +678,7 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+           {count > minimum && <button type="button" className="rally-remove-step" onClick={() => update(removeLastStep)}>{draft.pendingStep ? '取消续板' : '移除末板'}</button>}
+         </div>}
+         <footer className="rally-page-footer"><span>{draft.saved ? (draft.active < 0 ? draft.saved.title : '正在编辑已存套路') : `${BOARD_NAMES[count - 1]}板衔接`}</span><button type="button" onClick={() => setDialog('about')}><Info size={13}/>关于推荐</button></footer>
+-        <div className="rally-save"><button className="rally-next" type="button" disabled={aiming ? !confirmed : !status.complete} onClick={saveRoutes}><Bookmark size={16} aria-hidden="true"/>保存套路</button></div>
++        <div className="rally-save"><button className="rally-next" type="button" disabled={Boolean(aiming) || !status.complete} onClick={saveRoutes}><Bookmark size={16} aria-hidden="true"/>保存套路</button></div>
+       </>}
+     </main>
+     {message && <div className="rally-toast" role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')} aria-label="关闭提示"><X size={16}/></button></div>}
+@@ -658,7 +693,22 @@ export default function RallyWorkbench({ signedIn, signInHref }) {
+     {dialog === 'custom' && <CustomTechnique draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
+     {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signInHref={signInHref} onHands={changeHands} onRubber={changeRubber} close={() => setDialog(null)}/>}
+     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
+-      onPick={steps => { update(value => applySteps(value, steps)); setServePart(null); setDialog(null) }}/>}
++      onPick={steps => {
++        try { setPreviewIdea(applySteps(draft, steps)); setAdjustment('read'); setDialog('idea-preview') }
++        catch (error) { setDialog(null); setMessage(error.message) }
++      }}/>}
++    {idea && <Modal title="线路预览" close={() => setDialog(null)} wide>
++      <RouteSummary mode={mode} hands={idea} steps={idea.steps}/>
++      <div className="rally-full-court"><FlightDetails draft={idea} focus={idea.steps.length - 1}
++        results={adjustment === 'fixed' ? getAnalysis(idea, 'fixed') : ideaResults} original={ideaResults.at(-1)}
++        adjustment={adjustment} setAdjustment={setAdjustment}/></div>
++      <div className="rally-restart-actions">
++        <button className="rally-button" type="button" onClick={() => setDialog('ideas')}>返回推荐</button>
++        <button className="rally-button primary" type="button" onClick={() => {
++          update(() => idea); setServePart(null); setDialog(null)
++        }}>{hasUnsavedWork(draft) || aiming ? '替换当前草稿' : '使用这条线路'}</button>
++      </div>
++    </Modal>}
+     {dialog === 'court' && <Modal title="球路详情" close={() => setDialog(null)} wide>{multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}<div className="rally-full-court"><FlightDetails key={`${mode}/${draft.routeIndex}/${focus}/${adjustment}`} draft={draft} focus={focus} results={projected} original={results[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/></div></Modal>}
+     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}><div className="rally-about"><p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p><p>推荐与球路由原站的技术规则和物理近似计算。具体排序是教学参考，需结合到位情况、器材和熟练度判断。</p><p>登录 ChatGPT 后，套路随账号同步，也可用 JSON 与 GitHub Pages 版互相导入。</p><a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a></div></Modal>}
+   </div>
+diff --git a/app/rally/rally.css b/app/rally/rally.css
+index 9b77689..98eb915 100644
+--- a/app/rally/rally.css
++++ b/app/rally/rally.css
+@@ -177,11 +177,11 @@
+ .rally-line-preview select{min-width:0;max-width:100%;flex:1 1 159px;min-height:44px;padding:4px;border:1px solid var(--rally-line);border-radius:4px;background:var(--rally-paper);color:var(--rally-ink)}
+ .rally-line-preview>button{min-height:44px;color:inherit;background:transparent;border:0;flex:none}
+ .rally-option-row[data-final=true]{display:grid;grid-template-columns:minmax(0,1fr) 44px;border:1px solid var(--rally-line);border-radius:5px;background:var(--rally-paper)}
+-.rally-option-row[data-final=true][data-picked=true]{border-color:var(--rally-accent);background:var(--rally-selected)}
++.rally-option-row[data-final=true][data-current=true]{border-color:var(--rally-accent);background:var(--rally-selected)}
+ .rally-option-row[data-final=true]>.rally-option{border:0;background:transparent;border-radius:4px}
+ .rally-route-check{display:grid;place-items:center;min-height:44px;padding:0;border:0;border-inline-start:1px solid var(--rally-line);border-radius:0;background:transparent;color:var(--rally-accent)}
+ .rally-route-check .rally-selection{width:16px;height:16px;margin:0;border-radius:4px}
+-button.rally-route-check .rally-selection,.rally-custom-selected .rally-selection{background:var(--rally-accent);border-color:var(--rally-accent);color:#fff}
++.rally-route-check[data-checked] .rally-selection,.rally-custom-selected .rally-selection{background:var(--rally-accent);border-color:var(--rally-accent);color:#fff}
+ .rally-card-fields .rally-incoming{border:1px solid var(--rally-line);padding:9px 10px;overflow-wrap:anywhere}
+ .rally-card-fields .rally-choice-tools{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0;min-width:0;overflow:hidden;padding:0;border:1px solid var(--rally-line);background:var(--rally-paper)}
+ .rally-choice-tools button{min-width:0;min-height:44px;padding-inline:2px;word-break:keep-all}
+@@ -189,3 +189,10 @@ button.rally-route-check .rally-selection,.rally-custom-selected .rally-selectio
+ @media(max-width:420px){.rally-collapse-panel{padding-inline:3px}.rally-collapse-panel svg{width:11px}}
+ 
+ .rally-technique-selected{background:var(--rally-accent);border-color:var(--rally-accent)}
++@media(max-width:440px){
++  .rally-option-row[data-final=true]{display:block;position:relative}
++  .rally-option-row[data-final=true]>.rally-option{padding:7px 7px 4px}
++  .rally-option-row[data-final=true] .rally-option-target{display:block;font-size:12px}
++  .rally-option-row[data-final=true] .rally-option-meta{min-height:37px;align-content:center;padding-right:37px}
++  .rally-option-row[data-final=true]>.rally-route-check{position:absolute;right:0;bottom:0;width:44px;border:0}
++}
+diff --git a/app/rally/routine-manager.jsx b/app/rally/routine-manager.jsx
+index 11348a3..7c009ee 100644
+--- a/app/rally/routine-manager.jsx
++++ b/app/rally/routine-manager.jsx
+@@ -380,7 +380,7 @@ function AccountRoutineManager({ open, onClose, onOpen, onNew, draftToSave, save
+             </button>
+             <NotebookMenu label="导入/导出">
+               <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
+-              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出全部</button>
++              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出备份</button>
+               <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
+             </NotebookMenu>
+           </div>
+diff --git a/app/rally/routine-point-estimate.jsx b/app/rally/routine-point-estimate.jsx
+index a82e4f2..8f779ab 100644
+--- a/app/rally/routine-point-estimate.jsx
++++ b/app/rally/routine-point-estimate.jsx
+@@ -23,8 +23,10 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
+   const missingLabel = index => index === lastReply ? '末板后对手回球率' : `第 ${index + 1} 板`
+   const boardName = (index, fallback) => `第 ${index + 1} 板 · ${shots[index]?.name || fallback}`
+   const scope = start ? '以 100 球收到同一种发球起算' : '以我方发出 100 球起算'
+-  const range = count(lower) === count(upper) ? balls(lower) : `${count(lower)}–${balls(upper)}`
+-  const summaryValue = scored ? `预计赢 ${Math.round(win * 100)} 球` : hasRatings ? '预计赢 ' + range : '待填写'
++  const low = Math.round(lower * 100)
++  const high = Math.round(upper * 100)
++  const range = low === high ? low : `${low}–${high}`
++  const summaryValue = scored ? `约赢 ${Math.round(win * 100)} 球` : hasRatings ? `约赢 ${range} 球` : '待填写'
+   const rows = stages.map(({ index, mine, rate, arriving, failed, continued }, i) => {
+     const next = i === stages.length - 1 ? '进入相持' : mine ? '上台继续' : '接回继续'
+     return {
