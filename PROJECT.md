@@ -8,31 +8,31 @@
 
 - **我发球（`serve`）**。我发球 → 对手接发 → 我的第三板。对手接发建议用于提前预判。
 - **我接发（`receive`）**。对手发球 → 我接发 → 对手第三板 → 我的第四板。
-- Pages 新建时从完整球台选发球方。点左半台「我方先发」进入一三板，点右半台「对手先发」进入二四板。第一板选好旋转前可点另一半台快速切换，之后从页首切换，两份草稿可分别继续编辑。Pages 在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。推荐线路可先预览，再决定是否替换当前草稿。选边后可打开「推荐开局」。Site 默认进入「我发球 · 一三板」，可在页首切换。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板。可取消空白续板或移除末板，「保存套路」位于页面底部。
+- 新建时从完整球台选发球方。点左半台「我方先发」进入一三板，点右半台「对手先发」进入二四板。第一板选好旋转前可点另一半台快速切换，之后从页首切换，两份草稿可分别继续编辑。两站各自在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。推荐线路可先预览，再决定是否替换当前草稿。选边后可打开「推荐开局」。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板。可取消空白续板或移除末板，「保存套路」位于页面底部。
 - 「对手常用解法」用于「我发球」模式的第二板自动建议。选项按对手正反手的实际胶面显示，默认全选。手动筛选后，所选手法先按实际来球与胶面校验，再求解落点。保存有同场景的第二板计数时，已记录次数影响预判排序。
 - 新草稿默认空白，双方默认右手，可独立切换左右手。我方始终在左，对手始终在右，正反手区和侧旋随持拍手换向。
 - 「双方设置」可分别配置双方正反手胶皮，默认双反。推荐和球路计算使用本板实际击球面，直拍正面推挡使用正面胶皮。反手发球可在发球设置里指定触球面。
 - 发球按手法、旋转、落点渐进选择。顺旋、逆旋、勾手、反手按目录提供合法组合。右手顺旋为左侧旋系，逆旋、勾手、反手的侧旋分支为右侧旋系，左手镜像。「转不转」可选下旋和不转，「奔球」可选上旋和不转。反手也可选纯下旋。
-- 每半台有正手、中间、反手与长、短组成的六个落点区，可在区内连续点选和用方向键微调。长短落点区描述首落点，二跳另判。贴网落点碰网或求解未命中时会提示往端线方向移。Pages 编辑时保留完整球台，当前选项覆盖击球方半台，在另一半台直接点选落点。Site 逐板输入默认显示接球半台，按住「按住看全台」临时展开全台并渐隐同一行选项。套路和实战回看共用固定全台。二跳刚过底线且球较低时，会提示「底线临界」并提醒缩短引拍。
+- 每半台有正手、中间、反手与长、短组成的六个落点区，可在区内连续点选和用方向键微调。长短落点区描述首落点，二跳另判。贴网落点碰网或求解未命中时会提示往端线方向移。编辑时保留完整球台，当前选项覆盖击球方半台，在另一半台直接点选落点。套路和实战回看共用固定全台。二跳刚过底线且球较低时，会提示「底线临界」并提醒缩短引拍。
 - 「发球设置」在折叠时注明横向站位、触球点距离和球速，展开可调整这三项和旋转强度。侧身位到靠反手侧约四分之一台为止，往中间调整最远约到四分之三台。触球点水平距离从球心量到端线，界面默认端线后 10 cm，可调 5–25 cm。拖动站位或距离时，同一行的次要选项虚化，完整球台显示触球点及已有轨迹，滑条保持可用，松手恢复逐板视图。
 - 每次只展开当前板。优先展示至多三个建议，更多建议和自选技术按需展开。建议保留借力、发力或控制等信息，「优先预判／优先考虑」是附加标签。自选技术可查询适用性、原因和填写个人叫法。
 - 「球路详情」可看完整线路、二跳位置及出边方向，并对比默认「正确处理」与「未补侧旋／当不转接」的轨迹。「找新套路」从实际可行的发球与后续回合生成线路，并避开已有组合。
-- 最后一板可给同一组前置板次添加多种动作。点动作后在球台上选一个落点。已添加的动作可点开调整，右侧勾用于取消。第三、四板与续加末板使用相同流程，保存时沿用原有分支数据。发球套路仍可另建不同接发的线路。 Pages 点动作卡或空框时直接采用可行的推荐落点。点球台可改当前线路的落点，点勾移除该动作。勾表示已加入，高亮表示当前正在查看。
-- 两版笔记本目录按在用／想练收纳，手机点选一条进入详情，可返回之前的筛选和位置。创建与编辑共用工作台。逐板详情显示双方和落点，可在同一套路中切换线路。更多操作提供分享、卡片、分类和删除。套路库支持分类、模式筛选、想练／在用、笔记、打开编辑和单条 JSON 分享。打开笔记本中的套路时各板默认折叠，点任一可编辑的板次展开。直接在球台新建并保存后，Pages 返回全台选边，Site 返回当前模式第一板。从笔记本进入创建或编辑时，保存后返回笔记本。改动前一板的技术、站位或落点后，用更新后的来球重新选后续板。
+- 最后一板可给同一组前置板次添加多种动作。点动作后在球台上选一个落点。已添加的动作可点开调整，右侧勾用于取消。第三、四板与续加末板使用相同流程，保存时沿用原有分支数据。发球套路仍可另建不同接发的线路。点动作卡或空框时直接采用可行的推荐落点。点球台可改当前线路的落点，点勾移除该动作。勾表示已加入，高亮表示当前正在查看。
+- 两版笔记本目录按在用／想练收纳，手机点选一条进入详情，可返回之前的筛选和位置。创建与编辑共用工作台。逐板详情显示双方和落点，可在同一套路中切换线路。更多操作提供分享、卡片、分类和删除。套路库支持分类、模式筛选、想练／在用、笔记、打开编辑和单条 JSON 分享。打开笔记本中的套路时各板默认折叠，点任一可编辑的板次展开。直接在球台新建并保存后，返回全台选边。从笔记本进入创建或编辑时，保存后返回笔记本。改动前一板的技术、站位或落点后，用更新后的来球重新选后续板。
 - 两种模式都可从倒数第二板另建线路，保留此前各板以及原线路的板数。入口随板次变化，例如「另建对手接发线路」和「另建对手第三板线路」。末板可在共用前置线路下保存多种手法，各有独立落点。可直接保存可行的默认落点。同一条笔记最多保存八条线路。「核验线路」打开指定线路并重算球路。
 - 套路详情的「局后复盘」可记录本局的一项或多项对方接法和我方应对。按技术和落点分开累计次数，我方应对用总成功次数除以总尝试次数。定性选项保留在各局记录中。笔记本的「实战」可单独保存本次小结，或一并补记实际落点、手法、总局数与机会局数。实战页先用虚线显示选中的完整套路。点板次或球台编号（落点重合时先选板次），在该板下方用滑块估计 0–100% 的成功率。红、黄、绿分别对应低、中、高，灰色表示未评。滑块逐板独立，清除可回到未评。实际落点只在相邻两板都记下时以实线连接，可以继续记录计划之后的板次。精确次数按板记录，累计统计按手法和落区汇总实际成功与尝试次数。开始填写后锁定这次实战的原计划，另一处编辑套路时仍按原计划保存。套路页可查看当前线路最近一次逐板估计。在实战记录中可补写或修改小结，单写小结不计入成功率。
 - 套路详情的「生成套路卡片」按发球手法、旋转与首落点命名，每板并排展示打法与俯视球路。多线路套路可选择一条导出为 PNG。
-- Pages 的实战页在保存按钮上方显示每 100 球约赢几球（整数），套路页显示同一线路最近一次的估计。发球从第一板计，接发从第二板计。以每板合法上台或回球的条件概率沿当前线路计算，一方失误即结束，继续相持时按 50% 计。缺少估计时显示上下界，需要时可加记末板后的对手回球率。「看得分怎么来」默认折叠，展开后绿色表示得分、红色表示丢分、灰色表示继续。可查看每 100 球赢 50 球所需的逐板上台率并复制评估，百分比沿用逐板实战记录。
-- Pages 实战页顶部可跳到实战记录。点击有球路的记录日期直接回看并定位到球台开头，「明细」可查看统计和编辑小结。选中某板时在该板下方调上台率，并可展开补记实际动作、第二跳和个人叫法。逐板列表末尾的「对手接回末板」注明对应板次，回看时可补录或修正同一条实战的这项数据。套路页的「查看这次实战」打开对应估计的原始记录。
+- 实战页在保存按钮上方显示每 100 球约赢几球（整数），套路页显示同一线路最近一次的估计。发球从第一板计，接发从第二板计。以每板合法上台或回球的条件概率沿当前线路计算，一方失误即结束，继续相持时按 50% 计。缺少估计时显示上下界，需要时可加记末板后的对手回球率。「看得分怎么来」默认折叠，展开后绿色表示得分、红色表示丢分、灰色表示继续。可查看每 100 球赢 50 球所需的逐板上台率并复制评估，百分比沿用逐板实战记录。
+- 实战页顶部可跳到实战记录。点击有球路的记录日期直接回看并定位到球台开头，「明细」可查看统计和编辑小结。选中某板时在该板下方调上台率，并可展开补记实际动作、第二跳和个人叫法。逐板列表末尾的「对手接回末板」注明对应板次，回看时可补录或修正同一条实战的这项数据。套路页的「查看这次实战」打开对应估计的原始记录。
 
 ## 仓库与线上版本
 
 | 版本 | 用户入口与数据 | 真正使用的代码入口 |
 | --- | --- | --- |
-| GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [pages/rally-workbench.jsx](pages/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
-| ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。访客从保存窗口登录，返回同一标签页后会恢复当前套路并打开保存窗口。 | 现有 **Sites 托管源仓库**的 `app/page.tsx` → `app/rally/rally-workbench.jsx`，通过 `app/rally/storage.mjs` 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
+| GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
+| ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。访客从保存窗口登录，返回同一标签页后可继续保存。同模式已有账号草稿时，由用户选择保留账号草稿或采用访客线路。 | [app/page.tsx](app/page.tsx) → [app/site-workbench.jsx](app/site-workbench.jsx) → 同一工作台，通过 [Site 存储适配](app/site-routine-storage.mjs) 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
 
-[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 维护共享核心、Pages 源码和 D1 API 等代码。GitHub 上的 [app/page.tsx](app/page.tsx) 仍调用旧 [app/workbench.jsx](app/workbench.jsx)。线上 Site 逐板界面及其同步适配位于现有托管源仓库。接手 Site 时通过 Sites 工具按项目 ID 获取现有源码。同步两端时核对对应文件差异，保留 Site 的登录、存储、Worker 和托管配置。仓库现有 README 的部分入口说明是历史版本。
+[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是两站的业务源码。Sites 托管仓库接收从已审查提交生成的源码，并保留现有项目的 `.openai/hosting.json`。两站使用各自的存储，跨站搬迁用 JSON。
 
 ## 文件地图
 
@@ -44,16 +44,17 @@
 | [lib/table-tennis/tactics.mjs](lib/table-tennis/tactics.mjs) | `readIncoming` 提取来球状态，`assessStroke` 判断适用性，`optionsFor` 检查可行线路并排序，`findIdeas` 推演未保存的套路。 |
 | [lib/table-tennis/repertoire.mjs](lib/table-tennis/repertoire.mjs) · [preferences.mjs](lib/table-tennis/preferences.mjs) | 偏好组 ID 和技术映射，浏览器偏好及账号同步协议。 |
 | [lib/table-tennis/sharing.mjs](lib/table-tennis/sharing.mjs) | 单条分享及套路库备份的 JSON 导入、导出与校验。 |
-| [pages/rally-domain.mjs](pages/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存。Site 有相应的 `app/rally/rally-domain.mjs`。 |
-| [pages/rally-workbench.jsx](pages/rally-workbench.jsx) · [pages/rally.css](pages/rally.css) · [app/court.jsx](app/court.jsx) | 逐板视图、半台交互和实时站位预览，完整球台由两版共用。 |
-| [pages/routine-manager.jsx](pages/routine-manager.jsx) · [pages/storage.mjs](pages/storage.mjs) · [pages/routine-store.mjs](pages/routine-store.mjs) | Pages 套路库界面、存储适配层和 IndexedDB 事务。 |
+| [app/rally/rally-domain.mjs](app/rally/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存。 |
+| [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/court.jsx](app/court.jsx) | 逐板视图、半台交互和实时站位预览，完整球台由两版共用。 |
+| [app/rally/routine-manager.jsx](app/rally/routine-manager.jsx) · [app/rally/notebook-detail.jsx](app/rally/notebook-detail.jsx) | 共用套路笔记本、实战回看和保存交互。 |
+| [pages/storage.mjs](pages/storage.mjs) · [pages/routine-store.mjs](pages/routine-store.mjs) · [app/site-routine-storage.mjs](app/site-routine-storage.mjs) | Pages 的 IndexedDB 事务和 Site 的账号 HTTP 请求适配。 |
 | [app/api/routines/route.ts](app/api/routines/route.ts) · [app/api/preferences/route.ts](app/api/preferences/route.ts) · [app/chatgpt-auth.ts](app/chatgpt-auth.ts) | Site 账号写入、读取、冲突检测和 Sign in with ChatGPT。 |
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |
 | [pages/build.mjs](pages/build.mjs) · [docs/](docs/) | Pages 构建入口、生成后的静态页面和资源，以及手写的模型说明。 |
 
 ## 数据与模型约定
 
-**GitHub Pages 实战统计。** 逐板次数显示将计入的动作和落点。可以从目录选择实际动作，并另填个人叫法。只填了与计划动作不一致的叫法时，需选择实际动作才能记录该板的次数。实战回看和整库备份保留实际动作 ID。旧记录中能够辨认出动作冲突的计数仍可回看，但不用于接发推荐。推荐按发球条件建立统计索引，同一局的多个备份副本只计一次。
+**实战统计。** 逐板次数显示将计入的动作和落点。可以从目录选择实际动作，并另填个人叫法。只填了与计划动作不一致的叫法时，需选择实际动作才能记录该板的次数。实战回看和整库备份保留实际动作 ID。旧记录中能够辨认出动作冲突的计数仍可回看，但不用于接发推荐。推荐按发球条件建立统计索引，同一局的多个备份副本只计一次。
 
 **GitHub Pages 跨标签页编辑。** 编辑过的已存套路与新草稿一样，在同一模式下新建时需要确认覆盖。删除同时检查套路版本和实战记录版本。如果打开确认后另一处补记或修改了实战，请重新打开删除确认。
 
@@ -84,20 +85,28 @@ npm ci
 npm run dev:pages
 ```
 
-按改动范围选择检查：
+提交双端改动前检查：
 
 ```sh
-node --test lib/table-tennis/*.test.mjs
-npm run test:pages
+npm test
 # Pages 用户端改动时生成发布文件
 npm run build:pages
 # 大幅改变物理或推荐的适用性时可扩大检查
 node lib/table-tennis/scenario-audit.mjs
 ```
 
-- **Pages 发布。** 先改源文件，`npm run build:pages` 更新 `docs/index.html`、`docs/pages-assets/` 等产物。源码与当前构建产物一起提交到工作分支，经 PR 合入 `main`。构建采用相对路径，保留项目站点的 `/tt-tactics/` 前缀。发布后打开实际站点确认对应流程。
-- **Site 发布。** 打开现有 Site 源码，把共用文件和匹配的逐板 UI 改动同步到其真实入口。用 Sites 的构建及发布流程保存并部署现有项目，核对部署状态。Site checkout 的 `npm run dev` 可预览，`npm run build` 构建 Worker；如需本地 D1，按 [README](README.md) 的 Local D1 migrations 小节在本地应用迁移。需要验证账号同步时用现有 Site 的登录流程。
-- **双端范围。** 共享推荐、物理或共用工作台功能改动需要同步两个线上版本。单端改动按涉及范围发布。根目录纯文档更新同样通过 PR 合入。发布状态、未核实的环节和已跑的检查分别如实记录。
+**Pages 发布。** `npm run build:pages` 更新 `docs/index.html`、`docs/pages-assets/` 等产物。源码和 Pages 构建产物经同一个 PR 合入 `main`。Pages 继续从 `main /docs` 发布，构建采用相对路径以保留 `/tt-tactics/` 前缀。发布后记录 GitHub 部署对应的提交 SHA。
+
+**Site 发布。** 用 Sites 工具打开现有项目的干净托管 checkout。在 GitHub checkout 更新远端的 `main`，把同一个已合入的完整 SHA 传给准备脚本：
+
+```sh
+git fetch origin main
+node scripts/prepare-site-release.mjs <完整-GitHub-SHA> <现有-Sites-checkout-路径>
+```
+
+脚本从该提交选取 Worker 和共用源码，保留托管配置，并写入 `.openai/tt-tactics-release.json`。脚本发现托管源码有未经审查的改动会停止。首次发布使用第 44 版的托管源码作为迁移基线。核对生成的差异后，在 Sites checkout 用锁定依赖安装、运行 `npm test`，按 Sites 的现有构建、保存和发布流程更新同一项目。准备脚本只改本地 checkout。给未合并提交做隔离验证时，可对测试副本传 `--preview`，然后用 `npm run dev` 或 `npm run build` 检查。D1 预览初始化见 [README](README.md#local-d1-migrations)。
+
+**双端验收。** 共同工作台或规则变更发布两站。确认 Pages 部署的 SHA 与 Site 发布源码标记的 GitHub SHA 一致，并记录 Site 版本与发布结果。单端变更按涉及范围发布，文档通过 PR 合入。需要回退 Site 时使用上一已验证的 Site 版本，并核对数据库兼容性。
 
 ## 已确立的下一步
 
