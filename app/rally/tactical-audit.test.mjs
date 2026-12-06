@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { SERVES, STROKES, ZONES, matchesStroke, serveShot } from "../lib/table-tennis/catalog.mjs"
-import { simulateServe, simulateReturn } from "../lib/table-tennis/physics.mjs"
-import { assessStroke, optionsFor } from "../lib/table-tennis/tactics.mjs"
-import { validateRoundReview } from "../lib/table-tennis/round-review.mjs"
-import { exportRoutine, importRoutine } from "../lib/table-tennis/sharing.mjs"
+import { SERVES, STROKES, ZONES, matchesStroke, serveShot } from "../../lib/table-tennis/catalog.mjs"
+import { simulateServe, simulateReturn } from "../../lib/table-tennis/physics.mjs"
+import { assessStroke, optionsFor } from "../../lib/table-tennis/tactics.mjs"
+import { validateRoundReview } from "../../lib/table-tennis/round-review.mjs"
+import { exportRoutine, importRoutine } from "../../lib/table-tennis/sharing.mjs"
 import { chooseStroke, createDraft, getAnalysis, getStatus, getSuggestions, goTo, moveLanding, updateServe } from "./rally-domain.mjs"
 
 const hands = { myHand: "right", hand: "right" }

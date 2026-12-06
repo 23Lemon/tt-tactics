@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react'
-import { estimateRoutinePoint } from '../lib/table-tennis/routine-point-estimate.mjs'
+import { estimateRoutinePoint } from '../../lib/table-tennis/routine-point-estimate.mjs'
 
 const percentage = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
 const counts = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })

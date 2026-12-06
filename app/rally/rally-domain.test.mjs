@@ -5,10 +5,10 @@ import {
   getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
   moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
-import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../lib/table-tennis/catalog.mjs'
-import { optionsFor } from '../lib/table-tennis/tactics.mjs'
-import { COURT, simulateReturn, targetPoint } from '../lib/table-tennis/physics.mjs'
-import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../lib/table-tennis/sharing.mjs'
+import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../../lib/table-tennis/catalog.mjs'
+import { optionsFor } from '../../lib/table-tennis/tactics.mjs'
+import { COURT, simulateReturn, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from '../../lib/table-tennis/sharing.mjs'
 
 const form = { title: '侧下旋衔接', note: '接发后准备下一板', status: 'practice', category: '接发' }
 const approx = (a, b, epsilon = .00051) => assert.ok(Math.abs(a - b) <= epsilon, `${a} != ${b}`)
