@@ -3,8 +3,8 @@ import './rally-court.css'
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
-import { forehand, handName, playerHand, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { COURT } from '../lib/table-tennis/physics.mjs'
+import { forehand, handName, playerHand, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { COURT } from '../../lib/table-tennis/physics.mjs'
 
 // 用厘米绘制一张横向球台。半台只裁切视野。
 const half = COURT.halfLength * 100

@@ -7,14 +7,29 @@ type ServeStep = Target & {
   alternatives?: ResponseStep[][];
 };
 type Step = ServeStep | ResponseStep;
-type ReviewShot = { tech: string; zone: string };
+type ReviewShot = { tech: string; zone: string; board?: number };
 type RoundEntry = ReviewShot & (
   | { kind: "receive"; rating: "常见" | "偶尔" }
   | { kind: "receive"; count: number }
   | { kind: "response"; rating: "高" | "中" | "低" }
   | { kind: "response"; attempts: number; successes: number }
 );
-type RoundReview = { id: string; recordedAt: number; entries: RoundEntry[] };
+type RoundReview = {
+  id: string;
+  recordedAt: number;
+  entries: RoundEntry[];
+  summary?: string;
+  games?: number;
+  opportunityGames?: number;
+  rally?: {
+    mode: "serve" | "receive";
+    myHand: "left" | "right";
+    hand: "left" | "right";
+    route: number;
+    shots: ({ label?: string; point?: Target["point"]; estimatedRate?: number } | null)[];
+    plan?: Step[];
+  };
+};
 
 export const routines = sqliteTable("routines", {
   id: text("id").primaryKey(),

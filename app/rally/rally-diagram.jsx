@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { shotName, zoneName } from '../lib/table-tennis/catalog.mjs'
+import { shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import {
   COURT,
   clearanceDescription,
@@ -8,9 +8,9 @@ import {
   serveOrigin,
   spinDescription,
   targetPoint,
-} from '../lib/table-tennis/physics.mjs'
-import { comparePlacement } from '../lib/table-tennis/tactics.mjs'
-import { latestRatedRally } from '../lib/table-tennis/round-review.mjs'
+} from '../../lib/table-tennis/physics.mjs'
+import { comparePlacement } from '../../lib/table-tennis/tactics.mjs'
+import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
 import { actorAt, fromRoutine, getLandingView, pointToHalf } from './rally-domain.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 

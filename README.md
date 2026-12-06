@@ -6,49 +6,23 @@
 
 ## 使用与结构
 
-每次只编辑一板。选择发球、旋转和落点后点“继续”，再选择接法及第三板／第四板。手机可点浮动球台精调落点。保存成功后回到当前模式第一板。球速、旋转强度和站位在折叠设置中。
+从球台选择谁先发球，逐板选择旋转、动作和落点。完整套路可保存到笔记本，也可记录实战和导出备份。
 
-- `app/workbench.jsx`：分步编辑、套路库与云端同步。
-- `app/court.jsx`：连续落点、球路与二跳显示。
-- `lib/table-tennis/`：技术目录、物理近似与推荐规则。
-- `app/api/routines/`：用户隔离、版本冲突检测和输入校验。
-- `drizzle/`：数据库迁移，包括套路的可选分类。
+- `app/rally/` 维护两站共用的逐板工作台、球台、套路笔记本和实战回看。
+- `lib/table-tennis/` 维护技术目录、物理、推荐、实战和分享规则。
+- `pages/` 提供 Pages 入口、IndexedDB 适配与静态构建。
+- `app/site-workbench.jsx` 与 `app/api/` 提供 Site 登录、账号存储和 D1 冲突检查。
 
-## GitHub Pages 左右对打界面
-
-Pages 版使用 `pages/rally-workbench.jsx`：我方固定左侧、对手固定右侧，当前板次的发球和接发选项在对应一侧展开。接球半台支持连续点选及方向键微调，卡片、球网箭头和半台中心保持对齐。
-
-- 推荐、技术适用性与物理分析仍复用 `lib/table-tennis/`，不使用示例推荐规则。
-- `pages/rally-domain.mjs` 将左右半台坐标转换为原格式 `{ lateral, depth }`；修改上游选择会重选后续板次。
-- 套路库继续使用原 `pages/routine-store.mjs` 与 `tt-tactics/routine` JSON 格式，保留旧套路、分类、想练／在用、笔记和连续落点。
-- 每板只保存最终坐标，不保存点击历史或模拟轨迹。回归测试覆盖普通连续落点分享小于 2 KiB，现有字段极值小于 8 KiB。
-- ChatGPT Site 入口与 `app/workbench.jsx` 保持原样。仅修改 Pages 专用界面时不需要发布 Site。
+从 GitHub checkout 运行：
 
 ```sh
 npm ci
+npm test
 npm run dev:pages
-npm run test:pages
 npm run build:pages
 ```
 
-默认本机预览为 `127.0.0.1:18796`，可用 `npm run dev:pages -- --port 5174` 修改端口。
-
-## 双站点发布
-
-每次更新共用的 UI 或推荐逻辑，都从同一份源码发布两个版本。
-
-1. 运行下方测试以及 `npm run build:pages`，提交源码和生成后的 `docs` 到 `main`。GitHub Pages 从 `main /docs` 发布。
-2. 将同一份源码同步至现有 ChatGPT Site 的发布仓库，保留 Site 托管配置，再构建并发布。确认两个公开地址都可以打开后再标记发布完成。
-
-## 验证
-
-```sh
-node --test lib/table-tennis/*.test.mjs
-node lib/table-tennis/scenario-audit.mjs
-npm run build
-```
-
-[推荐逻辑、物理假设与参考依据](docs/model-and-design.md)。
+Pages 预览默认使用 `127.0.0.1:18796`，可用 `npm run dev:pages -- --port 5174` 改端口。两站发布从同一已审查的 GitHub 提交取源码，详见 [项目发布说明](PROJECT.md#本地开发和发布)。模型与资料见 [模型说明](docs/model-and-design.md)。
 
 ---
 

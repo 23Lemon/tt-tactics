@@ -1,3 +1,4 @@
+import { createRoutineId } from "../app/rally/routine-id.mjs"
 import { routineStore } from "./routine-store.mjs"
 import { exportRoutine, importRoutine, importRoutineLibrary } from "../lib/table-tennis/sharing.mjs"
 
@@ -12,17 +13,6 @@ function failure(error) {
 
 function checkStorage() {
   if (typeof indexedDB === "undefined") throw new Error("当前浏览器不支持套路保存，请换用支持 IndexedDB 的浏览器。")
-}
-
-export function createRoutineId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
-  const bytes = new Uint8Array(16)
-  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes)
-  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("")
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 function notify() {
@@ -45,13 +35,13 @@ export async function listRoutines() {
   } catch (error) { throw failure(error) }
 }
 
-export async function saveRoutine(value, { asNew = false, newId } = {}) {
+export async function saveRoutine(value, { newId } = {}) {
   try {
     checkStorage()
     // Round-trip through the original sharing validator so saved and imported
     // records use the same contract, including continuous landing coordinates.
     const fields = importRoutine(exportRoutine({ ...value, note: value.note ?? "", status: value.status ?? "practice" }, true))
-    const update = Boolean(value.id) && !asNew && !newId
+    const update = Boolean(value.id) && !newId
     if (update && (!Number.isInteger(value.revision) || value.revision < 1)) throw new Error("请从套路库重新打开这条套路，再保存修改。")
     const body = { ...fields, id: update ? value.id : newId ?? createRoutineId(), ...(update ? { revision: value.revision } : {}) }
     const response = await routineStore(update ? "PUT" : "POST", body)

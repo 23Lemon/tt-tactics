@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
-import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
-import { exportRoutine, exportRoutineLibrary } from "../lib/table-tennis/sharing.mjs"
-import { createRoutineId, deleteRoutine, listRoutines, setRoutineCategories, restoreRoutineLibrary, saveRoutine, subscribeRoutines } from "./storage.mjs"
-import RoutineCardPreview from "../app/routine-card.jsx"
+import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
+import { createRoutineId } from "./routine-id.mjs"
+import { useRoutineStorage } from "./routine-storage-context.js"
+import RoutineCardPreview from "../routine-card.jsx"
 import NotebookDetail, { NotebookDirectoryRow, NotebookMenu, NotebookSummary } from "./notebook-detail.jsx"
-import RoutineImportForm from "../app/routine-import.jsx"
+import RoutineImportForm from "../routine-import.jsx"
 import "./routines.css"
+import "./notebook.css"
 
 const modeNames = { serve: "我发球", receive: "我接发" }
 const statuses = { practice: "想练", using: "在用" }
@@ -114,14 +116,20 @@ function titleSuggestion(item) {
 }
 
 export function SaveRoutineDialog({ item, categories, close, onSaved }) {
+  const { saveRoutine } = useRoutineStorage()
   const [form, setForm] = useState(() => ({ title: item.title || titleSuggestion(item), category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   function set(key, value) { setForm(previous => ({ ...previous, [key]: value })) }
+  const newId = useRef(null)
   async function save(asNew) {
     if (busy || !form.title.trim()) return
     setBusy(true); setError("")
-    try { const saved = await saveRoutine({ ...item, ...form }, { asNew }); onSaved(saved) }
+    try {
+      if (asNew) newId.current ??= createRoutineId()
+      const saved = await saveRoutine({ ...item, ...form }, { newId: asNew ? newId.current : undefined })
+      onSaved(saved)
+    }
     catch (problem) { setError(problem.message); setBusy(false) }
   }
   return <Modal title="保存套路" close={close} busy={busy}>
@@ -165,6 +173,7 @@ export function ShareRoutineDialog({ item, close }) {
 }
 
 export function ImportRoutineDialog({ close, onImported }) {
+  const { saveRoutine, restoreRoutineLibrary } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
   return <Modal title="导入套路" close={close} busy={busy}>
     <RoutineImportForm busy={busy} setBusy={setBusy} onImported={onImported}
@@ -179,6 +188,7 @@ export function ImportRoutineDialog({ close, onImported }) {
 }
 
 function CategoryDialog({ item, categories, close, onSaved }) {
+  const { saveRoutine } = useRoutineStorage()
   const [category, setCategory] = useState(item.category || "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -192,6 +202,7 @@ function CategoryDialog({ item, categories, close, onSaved }) {
 }
 
 function DeleteDialog({ item, close, onDeleted }) {
+  const { deleteRoutine } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   async function remove() {
@@ -202,7 +213,37 @@ function DeleteDialog({ item, close, onDeleted }) {
   return <Modal title="删除这条套路？" close={close} busy={busy}><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
 }
 
-export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
+function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
+  const [error, setError] = useState("")
+  function beforeSignIn(event) {
+    if (!saving) return
+    try { onBeforeSignIn() }
+    catch {
+      event.preventDefault()
+      setError("浏览器无法暂存这条草稿。请允许此站点使用浏览器存储后再登录。")
+    }
+  }
+  return (
+    <Modal title={saving ? "保存套路" : "套路笔记本"} close={onClose}>
+      <div className="routine-empty">
+        <Bookmark size={27}/>
+        <p>登录 ChatGPT 后，可跨设备保存和查看你的套路。</p>
+        {error && <p className="routine-error" role="alert">{error}</p>}
+        <a className="routine-button routine-primary" href={signInHref} target="_top" onClick={beforeSignIn}>登录 ChatGPT</a>
+      </div>
+    </Modal>
+  )
+}
+
+export default function RoutineManager({ open, signIn, onBeforeSignIn, ...props }) {
+  if (signIn && !signIn.signedIn) return open ? (
+    <SignInRoutineDialog saving={open === "save"} signInHref={signIn.href} onClose={props.onClose} onBeforeSignIn={onBeforeSignIn}/>
+  ) : null
+  return <RoutineLibrary open={open} accountSync={Boolean(signIn)} {...props}/>
+}
+
+function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
+  const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
   const [records, setRecords] = useState([])
   const [pending, setPending] = useState(false)
@@ -230,7 +271,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
     try { const items = await listRoutines(); if (current === sequence.current) setRecords(items) }
     catch (problem) { if (current === sequence.current) setError(problem.message) }
     finally { if (current === sequence.current) setPending(false) }
-  }, [])
+  }, [listRoutines])
   useEffect(() => {
     if (!view) return
     let watching = true
@@ -238,7 +279,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
     queueMicrotask(refresh)
     const unsubscribe = subscribeRoutines(refresh)
     return () => { watching = false; unsubscribe() }
-  }, [view, reload])
+  }, [view, reload, subscribeRoutines])
   function closeLibrary() {
     setSwipedId(null)
     setSelection(null); setNewCategory("")
@@ -337,6 +378,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
     <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
+          {accountSync && <p className="routine-muted">套路和实战记录随当前 ChatGPT 账号同步。</p>}
           <div className="notebook-directory-tools">
             <label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={e=>{ setSearch(e.target.value); if (selection) setSelection(new Set()) }} placeholder="搜索套路、技术或落点"/></label>
             <button ref={organizeButton} type="button" className="routine-button routine-primary notebook-organize"

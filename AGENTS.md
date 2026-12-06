@@ -10,9 +10,9 @@
 
 ## 1. 找准要改的入口
 
-- GitHub Pages 从 `pages/main.jsx` 进入 `pages/rally-workbench.jsx`，生成产物在 `docs/`。
-- 线上 ChatGPT Site 使用现有托管源仓库中的 `app/rally/`。通过 [PROJECT.md](PROJECT.md) 的项目 ID 打开对应源码，保留账号存储适配和托管配置。GitHub 的 `app/workbench.jsx` 是旧入口；修改它之前确认调用方。
-- 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。双端对应视图的修改要保留各自的存储实现。
+- GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动。两站共用 `app/rally/` 的工作台、笔记本和交互。
+- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。
+- 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。两站通过各自的适配连接浏览器或账号存储。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 
 ## 2. 技战术与物理
@@ -39,7 +39,7 @@
 
 ## 4. 按范围检查并交付
 
-- 文档改动检查描述、命令和链接。界面改动走一遍受影响的入口，遇到布局变化重点看窄屏和实际交互。核心逻辑改动跑 `node --test lib/table-tennis/*.test.mjs`，涉及逐板草稿或坐标时加 `npm run test:pages`。广泛改变适用性或物理时可再跑 `scenario-audit.mjs`。
+- 文档改动检查描述、命令和链接。界面改动走一遍受影响的入口，遇到布局变化重点看窄屏和实际交互。共用逻辑、工作台或存储改动跑 `npm test`。广泛改变适用性或物理时可再跑 `scenario-audit.mjs`。
 - 推荐改动从下表挑与修改相关的反例及正例，走到下一板确认旋转和落点。已有用例覆盖对应行为时优先复用，补测针对新增行为或明确回归。
 
 | 场景 | 预期 |

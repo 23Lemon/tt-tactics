@@ -1,11 +1,11 @@
 import {
   DEFAULT_POSITION, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
   defaultStepCount, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
-} from '../lib/table-tennis/catalog.mjs'
-import { normalizeRubbers, rubberFor, serveFace } from '../lib/table-tennis/rubbers.mjs'
-import { COURT, analyze, targetPoint } from '../lib/table-tennis/physics.mjs'
-import { openingObservations } from '../lib/table-tennis/round-review.mjs'
-import { assessStroke, findIdeas, optionsFor, strokePlacementIssue } from '../lib/table-tennis/tactics.mjs'
+} from '../../lib/table-tennis/catalog.mjs'
+import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
+import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { openingObservations } from '../../lib/table-tennis/round-review.mjs'
+import { assessStroke, findIdeas, optionsFor, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],

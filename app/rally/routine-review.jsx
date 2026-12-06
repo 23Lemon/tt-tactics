@@ -1,7 +1,8 @@
 import { useId, useRef, useState } from "react"
-import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../lib/table-tennis/catalog.mjs"
-import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../lib/table-tennis/round-review.mjs"
-import { createRoutineId, saveRoundReview, updateRoundLastReply, updateRoundSummary } from "./storage.mjs"
+import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
+import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
+import { createRoutineId } from "./routine-id.mjs"
+import { useRoutineStorage } from "./routine-storage-context.js"
 
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" })
@@ -75,6 +76,7 @@ function OtherShot({ item, kind, value, onChange }) {
 }
 
 export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved, children }) {
+  const { saveRoundReview } = useRoutineStorage()
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
   const [opportunity, setOpportunity] = useState("")
@@ -232,6 +234,7 @@ function ReviewEntries({ entries }) {
 }
 
 function SavedSummary({ itemId, round, onSaved }) {
+  const { updateRoundSummary } = useRoutineStorage()
   const [edit, setEdit] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -261,6 +264,7 @@ function SavedSummary({ itemId, round, onSaved }) {
 }
 
 export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inputRef, disabled }) {
+  const { updateRoundLastReply } = useRoutineStorage()
   const [edit, setEdit] = useState(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")

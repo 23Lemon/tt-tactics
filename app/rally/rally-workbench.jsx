@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Compass, Info, Library, Plus, Settings2, UserRound, X } from 'lucide-react'
-import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../lib/table-tennis/catalog.mjs'
-import { RUBBERS, rubberFor } from '../lib/table-tennis/rubbers.mjs'
-import { secondBounceDescription, spinDescription } from '../lib/table-tennis/physics.mjs'
-import { emptySuggestionReason, optionsFor, techniqueDescription } from '../lib/table-tennis/tactics.mjs'
-import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../lib/table-tennis/repertoire.mjs'
-import { Modal, RouteSummary } from '../app/routine-controls.jsx'
+import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
+import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
+import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
+import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
+import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightDetails, RallyThumbnail, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
-import { usePreferences } from '../app/use-preferences.js'
+import { usePreferences } from '../use-preferences.js'
 import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
-import { listRoutines, subscribeRoutines } from './storage.mjs'
-import { draftModes, restoreDrafts, storeDraft } from './draft-storage.mjs'
+import { RoutineStorage } from './routine-storage-context.js'
+import { draftModes } from './draft-storage.mjs'
 import './rally.css'
 
 const roleName = actor => actor === 'me' ? '我方' : '对手'
@@ -224,7 +224,7 @@ function CustomTechnique({ draft, results, close, choose }) {
 
 const rubberName = id => RUBBERS[id].shortName ?? RUBBERS[id].name
 
-function PlayerSettings({ draft, preferences, onHands, onRubber, close }) {
+function PlayerSettings({ draft, preferences, signIn, onHands, onRubber, close }) {
   const [groups, setGroups] = useState(null)
   const selectedGroups = checkedReceiveGroups(groups ?? preferences.snapshot?.groups)
   const availableGroups = availableReceiveGroups(draft)
@@ -257,25 +257,29 @@ function PlayerSettings({ draft, preferences, onHands, onRubber, close }) {
             disabled={!preferences.snapshot || preferences.busy} onChange={() => toggleGroup(key)}/>{title}</label>
         )}</div>
       </details>
+      {signIn && preferences.snapshot && <p className="rally-muted">{preferences.snapshot.account
+        ? '接法偏好随 ChatGPT 账号同步。' : <a href={signIn.href} target="_top">登录 ChatGPT 同步接法偏好</a>}</p>}
       {preferences.error && <p className="rally-error" role="alert">{preferences.error}</p>}
       <button className="rally-button primary" type="button" disabled={preferences.busy} onClick={async () => { if (groups === null || await preferences.save(preferences.snapshot, groups)) close() }}>{preferences.busy ? '保存中…' : '完成'}</button>
     </div>
   </Modal>
 }
 
-export default function RallyWorkbench() {
-  const [restored] = useState(restoreDrafts)
-  const [mode, setMode] = useState(restored.resume ?? 'serve')
-  const [entry, setEntry] = useState(() => restored.resume ? null : { draft: createDraft('serve') })
+export default function RallyWorkbench({ routines, draftStore, signIn }) {
+  const [mode, setMode] = useState('serve')
+  const [entry, setEntry] = useState(() => ({ draft: createDraft('serve') }))
   const [replaceMode, setReplaceMode] = useState(null)
-  const [drafts, setDrafts] = useState(restored.drafts)
+  const [drafts, setDrafts] = useState(() => ({ serve: createDraft('serve'), receive: createDraft('receive') }))
+  const [draftStorageReady, setDraftStorageReady] = useState(false)
+  const [signInDraft, setSignInDraft] = useState(null)
   const previousDrafts = useRef(drafts)
+  const didRestoreDrafts = useRef(false)
   const [stancePreview, setStancePreview] = useState(null)
   const [pendingFinal, setPendingFinal] = useState(null)
   const [collapsedPanel, setCollapsedPanel] = useState(null)
   const [servePart, setServePart] = useState('family')
   const [dialog, setDialog] = useState(null), [manager, setManager] = useState(null), [message, setMessage] = useState(''), [records, setRecords] = useState([]), [adjustment, setAdjustment] = useState('read')
-  const fromNotebook = useRef({ serve: Boolean(drafts.serve.saved), receive: Boolean(drafts.receive.saved) })
+  const fromNotebook = useRef({ serve: false, receive: false })
   const rally = useRef(null)
   const focusActiveStep = useRef(false)
   const draft = entry?.draft ?? drafts[mode]
@@ -301,20 +305,73 @@ export default function RallyWorkbench() {
   const panelClosed = collapsedPanel === panelKey
   const routeActionIndex = count - 1
   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
-  const preferences = usePreferences(dialog === 'players', true)
+  const preferences = usePreferences(dialog === 'players', !signIn)
   const pickedGroups = preferences.snapshot?.groups || EMPTY_GROUPS
   const options = useMemo(() => getSuggestions(draft, draft.active, pickedGroups, results, records), [draft, results, pickedGroups, records])
   const [ideas, setIdeas] = useState(null)
   const [previewIdea, setPreviewIdea] = useState(null)
-  const refreshRecords = useCallback(() => { listRoutines().then(setRecords).catch(() => {}) }, [])
-  useEffect(() => { refreshRecords(); return subscribeRoutines(refreshRecords) }, [refreshRecords])
+  const canStoreRoutines = !signIn || signIn.signedIn
+  const librarySequence = useRef(0)
+  const refreshRecords = useCallback(() => {
+    const request = ++librarySequence.current
+    routines.listRoutines().then(items => {
+      if (request === librarySequence.current) setRecords(items)
+    }).catch(() => {})
+  }, [routines])
+  useEffect(() => {
+    if (!canStoreRoutines) return
+    refreshRecords()
+    return routines.subscribeRoutines(refreshRecords)
+  }, [canStoreRoutines, refreshRecords, routines])
+
+  const openSignInDraft = useCallback(restored => {
+    const restoredStatus = getStatus(restored)
+    const index = restoredStatus.complete ? restored.steps.length - 1 : restoredStatus.invalidIndex
+    fromNotebook.current[restored.mode] = false
+    setDrafts(old => ({ ...old, [restored.mode]: goTo(restored, index) }))
+    setMode(restored.mode)
+    setEntry(null)
+    setServePart(null)
+    if (restoredStatus.complete) setManager('save')
+  }, [])
+
   useLayoutEffect(() => {
+    if (didRestoreDrafts.current) return
+    didRestoreDrafts.current = true
+    const { drafts: restored, resume } = draftStore.restore()
+    previousDrafts.current = restored
+    fromNotebook.current = { serve: Boolean(restored.serve.saved), receive: Boolean(restored.receive.saved) }
+    setDrafts(restored)
+    if (resume) {
+      setMode(resume)
+      setEntry(null)
+      setServePart(null)
+    }
+    setDraftStorageReady(true)
+    if (!signIn?.signedIn) return
+    try {
+      const pending = signIn.readDraft(restored)
+      if (pending?.conflict) setSignInDraft(pending.draft)
+      else if (pending) {
+        openSignInDraft(pending.draft)
+        signIn.clearDraft()
+      }
+    } catch { /* Account drafts remain usable when session storage is unavailable. */ }
+  }, [draftStore, signIn, openSignInDraft])
+  useLayoutEffect(() => {
+    if (!draftStorageReady) return
     for (const key of draftModes) {
       const previous = previousDrafts.current[key]
-      if (previous !== drafts[key]) storeDraft(key, previous, drafts[key])
+      if (previous !== drafts[key]) draftStore.store(key, previous, drafts[key])
     }
     previousDrafts.current = drafts
-  }, [drafts])
+  }, [draftStorageReady, draftStore, drafts])
+
+  function finishSignInDraft(useVisitorDraft) {
+    if (useVisitorDraft) openSignInDraft(signInDraft)
+    try { signIn.clearDraft() } catch { /* The visitor draft may be offered again on reload. */ }
+    setSignInDraft(null)
+  }
   useEffect(() => { if (!message) return; const id = setTimeout(() => setMessage(''), 4500); return () => clearTimeout(id) }, [message])
   function update(transform) { setPendingFinal(null); setDrafts(old => ({ ...old, [mode]: transform(old[mode]) })); setAdjustment('read'); setMessage('') }
   function point(index, u, v) {
@@ -643,7 +700,18 @@ export default function RallyWorkbench() {
       </>}
     </main>
     {message && <div className="rally-toast" role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')} aria-label="关闭提示"><X size={16}/></button></div>}
-    <RoutineManager open={manager} onClose={() => setManager(null)} draftToSave={saveDraft} savedRoute={draft.routeIndex} savedStep={Math.max(0,focus)} onOpen={openRoutine} onNew={newFromNotebook} onSaved={savedRoutine}/>
+    <RoutineStorage.Provider value={routines}>
+      <RoutineManager open={manager} signIn={signIn} onBeforeSignIn={() => signIn.rememberDraft(saveDraft)}
+        onClose={() => setManager(null)} draftToSave={saveDraft} savedRoute={draft.routeIndex}
+        savedStep={Math.max(0,focus)} onOpen={openRoutine} onNew={newFromNotebook} onSaved={savedRoutine}/>
+    </RoutineStorage.Provider>
+    {signInDraft && <Modal title="选择要继续的草稿" close={() => setSignInDraft(null)}>
+      <p className="rally-muted">账号已有一份同模式的未保存草稿。用登录前的草稿继续保存，会替换这份账号草稿。</p>
+      <div className="rally-restart-actions">
+        <button className="rally-button" type="button" onClick={() => finishSignInDraft(false)}>保留账号草稿</button>
+        <button className="rally-button primary" type="button" onClick={() => finishSignInDraft(true)}>替换并继续保存</button>
+      </div>
+    </Modal>}
     {replaceMode && <Modal title="新建套路" close={() => setReplaceMode(null)}>
       <p className="rally-muted">所选模式已有未保存的草稿，继续新建会清空这份草稿。</p>
       <div className="rally-restart-actions">
@@ -652,7 +720,7 @@ export default function RallyWorkbench() {
       </div>
     </Modal>}
     {dialog === 'custom' && <CustomTechnique draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
-    {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} onHands={changeHands} onRubber={changeRubber} close={() => setDialog(null)}/>}
+    {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signIn={signIn} onHands={changeHands} onRubber={changeRubber} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {
         try { setPreviewIdea(applySteps(draft, steps)); setAdjustment('read'); setDialog('idea-preview') }
@@ -671,6 +739,6 @@ export default function RallyWorkbench() {
       </div>
     </Modal>}
     {dialog === 'court' && <Modal title="球路详情" close={() => setDialog(null)} wide>{multiRoute && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}<div className="rally-full-court"><FlightDetails key={`${mode}/${draft.routeIndex}/${focus}/${adjustment}`} draft={draft} focus={focus} results={projected} original={results[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/></div></Modal>}
-    {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}><div className="rally-about"><p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p><p>推荐与球路由原站的技术规则和物理近似计算。具体排序是教学参考，需结合到位情况、器材和熟练度判断。</p><p>套路保存在当前浏览器，可用 JSON 与原版互相分享、导入。</p><a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a></div></Modal>}
+    {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}><div className="rally-about"><p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p><p>推荐与球路由原站的技术规则和物理近似计算。具体排序是教学参考，需结合到位情况、器材和熟练度判断。</p><p>{signIn ? '登录 ChatGPT 后，套路随账号同步，也可用 JSON 与 GitHub Pages 版互相导入。' : '套路保存在当前浏览器，可用 JSON 与 ChatGPT Site 版互相导入。'}</p><a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a></div></Modal>}
   </div>
 }
