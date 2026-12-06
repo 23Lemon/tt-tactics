@@ -14,7 +14,8 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
     "dev:pages": "node pages/dev.mjs",
-    "test:pages": "node --test pages/*.test.mjs"
+    "test:pages": "node --test app/rally/*.test.mjs",
+    "test": "node --test lib/table-tennis/*.test.mjs app/rally/*.test.mjs app/*.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

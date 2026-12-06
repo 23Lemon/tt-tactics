@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "58cc9371-0a79-4d08-8f66-281f67b4fa67",
+  "id": "73a59049-8149-4fb7-8cbd-924339c97b35",
   "prevId": "8f6d2650-02be-4ce8-a6e6-3af321b1c95a",
   "tables": {
     "player_preferences": {
