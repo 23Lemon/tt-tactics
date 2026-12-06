@@ -2,13 +2,17 @@
 
 本文件适用于本仓库。先读 [PROJECT.md](PROJECT.md)，再读与任务相关的源码和测试。涉及球路模型时查 [docs/model-and-design.md](docs/model-and-design.md)。如果旧 README 的页面说明和当前入口不同，以源码和现有部署为准。
 
+## 变更流程
+
+- 本项目的所有更新都必须通过 Pull Request（PR）合入 `main`，包括代码、测试、配置、依赖、文档（含本文件）、数据库迁移和构建产物。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
+- 新任务从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。完成对应检查后，按任务范围提交并推送工作分支，创建以 `main` 为目标的草稿 PR，或更新同一任务已有的 PR。交付时提供 PR 链接。合并须由用户明确授权。
+- GitHub Pages 和 ChatGPT Site 的更新均适用此流程。涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 发布。
+
 ## 1. 找准要改的入口
 
 - GitHub Pages 从 `pages/main.jsx` 进入 `pages/rally-workbench.jsx`，生成产物在 `docs/`。
 - 线上 ChatGPT Site 使用现有托管源仓库中的 `app/rally/`。通过 [PROJECT.md](PROJECT.md) 的项目 ID 打开对应源码，保留账号存储适配和托管配置。GitHub 的 `app/workbench.jsx` 是旧入口；修改它之前确认调用方。
 - 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。双端对应视图的修改要保留各自的存储实现。
-- 本仓库的所有更新（含代码、配置、文档和构建产物）都必须通过 Pull Request（PR）合入 `main`。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
-- 新任务从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。完成对应检查后，按任务范围提交并推送工作分支，创建以 `main` 为目标的草稿 PR，或更新同一任务已有的 PR。交付时提供 PR 链接。合并须由用户明确授权。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 
 ## 2. 技战术与物理
