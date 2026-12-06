@@ -99,7 +99,7 @@ export function StartingCourt({ draft, onPick }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch, onConfirmDefault }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch }) {
   const shots = draftShots(draft).slice(0, index + 1)
   const shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
@@ -134,9 +134,6 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, s
         onAim={canAim ? aim : undefined}
         sideControls={quickSwitch ? <CourtStarterButton mode={switchMode} onClick={onSwitch}/> : undefined}
       />
-      {onConfirmDefault && <button type="button" className="rally-button rally-default-landing" onClick={onConfirmDefault}>
-        保存当前落点
-      </button>}
     </div>
   )
 }

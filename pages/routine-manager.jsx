@@ -345,7 +345,7 @@ export default function RoutineManager({ open, onClose, onOpen, onNew, draftToSa
             </button>
             <NotebookMenu label="导入/导出">
               <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
-              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出全部</button>
+              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出备份</button>
               <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
             </NotebookMenu>
           </div>

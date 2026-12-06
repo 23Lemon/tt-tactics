@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, useRef, useState } from 'react'
 import './rally-court.css'
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
@@ -153,6 +153,33 @@ function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, obser
   )
 }
 
+function OverlappingPins({ pins, onSelect }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const trigger = useRef(null)
+  const current = pins.find(pin => pin.selected)
+  const anchor = current ?? pins[0]
+  const boards = pins.map(pin => pin.index + 1)
+  const close = () => { trigger.current.focus(); setOpen(false) }
+  return <div onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }} onKeyDown={event => {
+    if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
+  }}>
+    <button {...anchor.common} ref={trigger} type="button" className={anchor.common.className + ' tt-pin-group'}
+      aria-label={`落点重合：第 ${boards.join('、')} 板`} aria-expanded={open} aria-controls={open ? id : undefined}
+      onClick={() => setOpen(!open)}>
+      <span>{boards.join('·')}</span>{current?.score}
+    </button>
+    {open && <div id={id} role="group" aria-label="选择重合板次" className="tt-pin-choices"
+      style={{ '--pin-x': anchor.common.style.left, '--pin-y': anchor.common.style.top }}
+      data-above={parseFloat(anchor.common.style.top) > 50}>
+      {pins.map(pin => <button key={pin.index} type="button" aria-pressed={pin.selected}
+        onClick={() => { onSelect(pin.index); close() }}>{pin.name}</button>)}
+    </div>}
+  </div>
+}
+
 // 页面传入板次、数据和回调。坐标投影、球网、球路和输入行为由这里统一处理。
 export function RallyCourt({
   shots,
@@ -214,6 +241,44 @@ export function RallyCourt({
   const viewBox = portrait ? `0 0 ${height} ${span}` : `${from} 0 ${span} ${height}`
   const courtAspect = portrait ? [height, span] : [span, height]
   const sideLabel = name => <span key={name}>{sideName[name]} <small>{handName(playerHand(name, hands))}</small></span>
+  const pins = []
+  const selectablePins = new Map()
+  shots.forEach((s, i) => {
+    if (!full && s.receiver !== side) return
+    const fallback = !s.point && reference?.shots[i]
+    const p = position(fallback || s, hands)
+    if (!p) return
+    const rate = s.estimatedRate
+    const selected = i === active
+    const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
+    const pin = {
+      index: i,
+      selected,
+      name: `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${zoneName((fallback || s).zone) || ''}${rateLabel}`,
+      score: selected && showRates && rate != null
+        ? <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>{rate}%</small>
+        : null,
+      common: {
+        className: 'tt-pin' + (selected ? ' tt-current' : ''),
+        style: {
+          left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
+          top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
+          ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
+        },
+        'data-shot': i,
+        'data-approx': Boolean(fallback || s.approx),
+        'data-x': p[0],
+        'data-y': p[1],
+      },
+    }
+    // On the editing half, tapping a landing records a point rather than selecting a shot.
+    if (onSelect && (showRates || !onAim || s.receiver !== receiver)) {
+      const key = p.join(',')
+      const group = selectablePins.get(key) ?? []
+      group.push(pin)
+      selectablePins.set(key, group)
+    } else pins.push(pin)
+  })
   return (
     <div
       className="tt-board"
@@ -334,58 +399,14 @@ export function RallyCourt({
               }，方向键微调`}
             />
           )}
-          {shots.map((s, i) => {
-            if (!full && s.receiver !== side) return null
-            const fallback = !s.point && reference?.shots[i]
-            const p = position(fallback || s, hands)
-            if (!p) return null
-            const rate = s.estimatedRate,
-              selected = i === active
-            const style = {
-              left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
-              top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
-              ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
-            }
-            const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
-            const name = `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${
-              zoneName((fallback || s).zone) || ''
-            }${rateLabel}`
-            const mark = (
-              <>
-                <span>{i + 1}</span>
-                {selected && showRates && rate != null && (
-                  <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>
-                    {rate}%
-                  </small>
-                )}
-              </>
-            )
-            const common = {
-              className: 'tt-pin' + (selected ? ' tt-current' : ''),
-              style,
-              'data-shot': i,
-              'data-approx': Boolean(fallback || s.approx),
-              'data-x': p[0],
-              'data-y': p[1],
-            }
-            // In a review, tapping any numbered pin selects the shot without recording a landing.
-            const canSelect = showRates || !onAim || s.receiver !== receiver
-            return onSelect && canSelect ? (
-              <button
-                {...common}
-                key={i}
-                type="button"
-                aria-pressed={selected}
-                aria-label={name}
-                onClick={() => onSelect(i)}
-              >
-                {mark}
-              </button>
-            ) : (
-              <div {...common} key={i} role="img" aria-label={name}>
-                {mark}
-              </div>
-            )
+          {pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
+            <span>{pin.index + 1}</span>{pin.score}
+          </div>)}
+          {[...selectablePins].map(([key, group]) => {
+            if (group.length > 1) return <OverlappingPins key={key} pins={group} onSelect={onSelect}/>
+            const [pin] = group
+            return <button {...pin.common} key={key} type="button" aria-pressed={pin.selected}
+              aria-label={pin.name} onClick={() => onSelect(pin.index)}><span>{pin.index + 1}</span>{pin.score}</button>
           })}
         </div>
       </div>
