@@ -16,7 +16,8 @@ try {
     publicDir,
     base: "./",
     plugins: [react()],
-    build: { outDir, assetsDir: "pages-assets" },
+    // Pages has a single bundled entry and no module-preload links.
+    build: { outDir, assetsDir: "pages-assets", modulePreload: { polyfill: false } },
   })
   await rm(join(publishDir, "pages-assets"), { recursive: true, force: true })
   await cp(outDir, publishDir, { recursive: true })
