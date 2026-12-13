@@ -15,7 +15,7 @@
 - 发球按手法、旋转、落点渐进选择。顺旋、逆旋、勾手、反手按目录提供合法组合。右手顺旋为左侧旋系，逆旋、勾手、反手的侧旋分支为右侧旋系，左手镜像。「转不转」可选下旋和不转，「奔球」可选上旋和不转。反手也可选纯下旋。
 - 每半台有正手、中间、反手与长、短组成的六个落点区，可在区内连续点选和用方向键微调。长短落点区描述首落点，二跳另判。贴网落点碰网或求解未命中时会提示往端线方向移。编辑时保留完整球台，当前选项覆盖击球方半台，在另一半台直接点选落点。套路和实战回看共用固定全台。二跳刚过底线且球较低时，会提示「底线临界」并提醒缩短引拍。
 - 「发球设置」在折叠时注明横向站位、触球点距离和球速，展开可调整这三项和旋转强度。侧身位到靠反手侧约四分之一台为止，往中间调整最远约到四分之三台。触球点水平距离从球心量到端线，界面默认端线后 10 cm，可调 5–25 cm。拖动站位或距离时，同一行的次要选项虚化，完整球台显示触球点及已有轨迹，滑条保持可用，松手恢复逐板视图。
-- 每次只展开当前板。优先展示至多三个建议，更多建议和自选技术按需展开。建议保留借力、发力或控制等信息，「优先预判／优先考虑」是附加标签。自选技术可查询适用性、原因和填写个人叫法。
+- 每次只展开当前板。首屏展示至多三个建议，更多建议和自选技术按需展开（当前在「我接发」第二板且默认建议 ≤ 3 项时，「更多建议」会触发全目录扩展求解；其余板次或超过 3 项时仅展开剩余默认候选）。建议保留借力、发力或控制等信息，「优先预判／优先考虑」是附加标签。自选技术将「借力衔接」「借力防守」「上旋拉撕 · 发力」「主动反击 · 发力」分组展示，支持按别名与执行变化搜索（如轻挂、抢冲、快撕、快拨、侧兜、草莓拧），可查询适用性、四类胶面不适用原因和填写个人叫法；两面异胶时可在自选技术中勾选「倒板用另一面胶皮」。
 - 「球路详情」可看完整线路、二跳位置及出边方向，并对比默认「正确处理」与「未补侧旋／当不转接」的轨迹。「找新套路」从实际可行的发球与后续回合生成线路，并避开已有组合。
 - 最后一板可给同一组前置板次添加多种动作。点动作后在球台上选一个落点。已添加的动作可点开调整，右侧勾用于取消。第三、四板与续加末板使用相同流程，保存时沿用原有分支数据。发球套路仍可另建不同接发的线路。点动作卡或空框时直接采用可行的推荐落点。点球台可改当前线路的落点，点勾移除该动作。勾表示已加入，高亮表示当前正在查看。
 - 两版笔记本目录按在用／想练收纳，手机点选一条进入详情，可返回之前的筛选和位置。创建与编辑共用工作台。逐板详情显示双方和落点，可在同一套路中切换线路。更多操作提供分享、卡片、分类和删除。套路库支持分类、模式筛选、想练／在用、笔记、打开编辑和单条 JSON 分享。打开笔记本中的套路时各板默认折叠，点任一可编辑的板次展开。直接在球台新建并保存后，返回全台选边。从笔记本进入创建或编辑时，保存后返回笔记本。改动前一板的技术、站位或落点后，用更新后的来球重新选后续板。
@@ -38,14 +38,15 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [lib/table-tennis/catalog.mjs](lib/table-tennis/catalog.mjs) | 发球族、技术 ID、分区、左右手坐标、旧记录兼容、步骤校验、开局和套路去重键。 |
-| [lib/table-tennis/rubbers.mjs](lib/table-tennis/rubbers.mjs) | 胶面选项、默认值、击球参数及胶面字段校验。 |
-| [lib/table-tennis/physics.mjs](lib/table-tennis/physics.mjs) | 三维飞行、球台及胶面碰撞、轨迹逆解、球速旋转和可用触球窗口、二跳和出边。 |
-| [lib/table-tennis/tactics.mjs](lib/table-tennis/tactics.mjs) | `readIncoming` 提取来球状态，`assessStroke` 判断适用性，`optionsFor` 检查可行线路并排序，`findIdeas` 推演未保存的套路。 |
+| [lib/table-tennis/catalog.mjs](lib/table-tennis/catalog.mjs) | 发球分层（手法／转不转组合／奔球意图）、76 项技术 ID 与多维分层元数据（`strokeMeta`、`serveMeta`、`UNVERIFIED_TECHNIQUES`）、分区、左右手坐标、倒板触球面、旧记录兼容、步骤校验与套路去重键。 |
+| [lib/table-tennis/rubbers.mjs](lib/table-tennis/rubbers.mjs) | 7 类胶面选项、默认值、物理碰撞参数、胶面字段校验与四级适用性分类（`classifyRubberFit`：适用／通常较难／此预设尚未标定／该拍面不存在）。 |
+| [lib/table-tennis/physics.mjs](lib/table-tennis/physics.mjs) · [trajectory.mjs](lib/table-tennis/trajectory.mjs) · [contact-windows.mjs](lib/table-tennis/contact-windows.mjs) | 三维飞行（RK2 积分）、球台及胶面碰撞、低位回球撞台/穿台检测、轨迹逆解、连续多时刻查询、事件时间表、真实二跳/落地与台外投影区分、双边台角净空、多时段触球窗口（`inTable`/`edge`/`offTable`）与挥拍净空估算（`evaluateContactWindows`、`净空待确认`）及输入/反求/实际结果溯源。 |
+| [lib/table-tennis/tactics.mjs](lib/table-tennis/tactics.mjs) | `readIncoming` 提取来球状态，`assessStroke` 结合多时段触球窗口与胶面判断适用性，`optionsFor` 按选定 `contactTime` 校验可行线路并排序，`findIdeas` 推演未保存的套路。 |
 | [lib/table-tennis/repertoire.mjs](lib/table-tennis/repertoire.mjs) · [preferences.mjs](lib/table-tennis/preferences.mjs) | 偏好组 ID 和技术映射，浏览器偏好及账号同步协议。 |
-| [lib/table-tennis/sharing.mjs](lib/table-tennis/sharing.mjs) | 单条分享及套路库备份的 JSON 导入、导出与校验。 |
-| [app/rally/rally-domain.mjs](app/rally/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存。 |
-| [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/court.jsx](app/court.jsx) | 逐板视图、半台交互和实时站位预览，完整球台由两版共用。 |
+| [lib/table-tennis/sharing.mjs](lib/table-tennis/sharing.mjs) | 单条分享（v1–v3）及套路库备份（v1–v7）的 JSON 导入、导出与校验。 |
+| [lib/table-tennis/round-review.mjs](lib/table-tennis/round-review.mjs) · [routine-point-estimate.mjs](lib/table-tennis/routine-point-estimate.mjs) · [routine-card.mjs](lib/table-tennis/routine-card.mjs) | 局后复盘校验与第二板观察索引、逐板胜率树估算、套路分享卡片布局数据。 |
+| [app/rally/rally-domain.mjs](app/rally/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存与复盘排序叠加。 |
+| [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/rally/rally-court.jsx](app/rally/rally-court.jsx) · [app/rally/rally-diagram.jsx](app/rally/rally-diagram.jsx) | 逐板视图、半台交互、实时站位预览与球路详情，完整球台由两版共用（根目录 `app/court.jsx` 为未引用的历史文件）。 |
 | [app/rally/routine-manager.jsx](app/rally/routine-manager.jsx) · [app/rally/notebook-detail.jsx](app/rally/notebook-detail.jsx) | 共用套路笔记本、实战回看和保存交互。 |
 | [pages/storage.mjs](pages/storage.mjs) · [pages/routine-store.mjs](pages/routine-store.mjs) · [app/site-routine-storage.mjs](app/site-routine-storage.mjs) | Pages 的 IndexedDB 事务和 Site 的账号 HTTP 请求适配。 |
 | [app/api/routines/route.ts](app/api/routines/route.ts) · [app/api/preferences/route.ts](app/api/preferences/route.ts) · [app/chatgpt-auth.ts](app/chatgpt-auth.ts) | Site 账号写入、读取、冲突检测和 Sign in with ChatGPT。 |
@@ -66,13 +67,18 @@
 
 多线路套路在 `steps[0].alternatives` 保存其他线路从接发开始的各板。每条线路共享第一板、手别和胶面，板数可不同，分别验证后统一保存。标准板数的多线路分享和备份使用 v2。含续板的单条分享使用 v3。原有定性和次数复盘使用整库备份 v3。含每次实战小结、局数或实测线路的旧备份使用 v4。含逐板估计或当时计划的备份使用 v5。含逐板精确次数的备份使用 v6。含续板套路、相应的实战计划快照或第五板及以后精确次数的备份使用 v7，仍可读入 v1–v6。每板用一个可选的整数保存估计，0 表示已评为零。实战记录可另外记二跳留台、底线出台或侧边出台，并保存所选分支的完整计划，回看时按当时的计划、持拍手和实测落点绘图。单条分享不含复盘。
 
-**分享与同步。** JSON 形如 `{ format: "tt-tactics/routine", version: 1, routine: { … } }`，包含名称、模式、双方手别、状态、分类、笔记和完整步骤。默认分享省略笔记内容，用户可主动勾选。导入生成独立套路，分享不携带账号、记录 ID 或 revision。Site 的 D1 套路表和偏好表按服务器确认的 ChatGPT 用户 ID 隔离，写操作用 revision 处理跨设备并发。账号尚未设置偏好时可一次性导入该站点浏览器中的旧偏好。
+**分享与同步。** 单条分享 JSON 形如 `{ format: "tt-tactics/routine", version: 1|2|3, routine: { … } }`（标准单线路用 v1、多线路用 v2、含续板用 v3），包含名称、模式、双方手别、状态、分类、笔记和完整步骤。默认分享省略笔记内容，用户可主动勾选。导入生成独立套路，分享不携带账号、记录 ID 或 revision。Site 的 D1 套路表和偏好表按服务器确认的 ChatGPT 用户 ID 隔离，写操作用 revision 处理跨设备并发。账号尚未设置偏好时可一次性导入该站点浏览器中的旧偏好。
 
 **全量备份。** 套路库在 Pages 的「导出备份」（Site 的「导出全部」）按内容选择 v1–v7，下载 `{ format: "tt-tactics/routine-library", version, routines: […] }`，包含所有模式、分类、笔记及已有复盘。「导入全部」校验后在相应存储中事务追加新记录。「导入套路」支持选择文件或粘贴 JSON，自动识别单条套路与整库备份。再次导入同一份文件会再次追加。
 
-**推荐链路。** 模型先求实际飞行和落台，区分首落点与二跳留台、侧边出台、底线出台。落台后的球速、上下旋和侧旋、触球高度、引拍空间、来球压力、接球方手别和侧向位移共同决定候选。发球名和目标区只提供输入。候选通过适用性判断后还要模拟回球，核对是否上台、是否落在推荐区、二跳长度和落点误差。常规接法先于高难度的有条件接法。「正确处理」的真实轨迹用于后续板次；误读旋转的对比供分析查看。
+**现行推荐链路与已知局限。** 当前引擎先求实际飞行和落台，区分首落点与二跳留台、侧边出台、底线出台，再由 `readIncoming`、`assessStroke`、`optionsFor` 依次提取来球状态、筛查适用性、模拟回球并排序；「正确处理」的真实轨迹用于后续板次，误读旋转的对比供分析查看。现行版本（以 `739d2cf` 为基线复测确认）存在以下边界与已知局限：
 
-**模型边界。** 模型包含重力、阻力、Magnus 项和带摩擦碰撞，为推荐提供球路和触球依据。点选落点时，用连续的实际纵深、站位和球速求解球路。跨过接球半台的长短分界会更新分区名称，己方第一跳连续移动。常规快长球先落在己方端线附近，再低弧线过网。胶皮使用按类别设定的有效摩擦、回弹、保留来旋和速度参数。触球时间和技术阈值按教学用途设定。求解器找不到符合条件的线路时，可调整落点或技术。研究出处和参数的适用范围可参见[模型说明](docs/model-and-design.md)。
+- **多时段触球已落地，挥拍净空为近似几何估算**：`contact-windows.mjs` 已取代固定单点 `delay` 与二元 `short` 禁令，对同一来球分别评估台上（`inTable`）、临界台边（`edge`）与台外（`offTable`）窗口，并把选定 `contactTime` 透传到 `simulateReturn` 与后续板次，消除了半出台临界点 0 建议死区与台上早接遗漏。台边、低位与反手侧出靠内引拍的挥拍净空目前仍基于近似三维几何包络，尚未经真人动作捕捉标定，统一标为「净空待确认」与有条件项。
+- **单一阈值切换与中路固定偏向**：`readIncoming` 以 `apex.height < 0.17 m` 判定 `low`，同时决定长下旋优先高吊以及前冲是否标为有条件，导致标准预设长下旋发球全部首列高吊，第三板相邻 1.37 mm 落点可因跨过 `17.0 cm` 触发前冲名次与条件跳变。中路来球（`lane === "mid"`）固定先列反手再插正手，未按相对身体/持拍肘位置区分。
+- **同技术单线路早停与落点-二跳绑定**：`optionsFor` 对每种技术仅采用首个通过校验的落点即停止，不比较同技术不同线路的质量（如减力挡可能先采用高弧线短球而不比较低平的另一短区），且 `result.short === zone.endsWith("-short")` 排除了“首落点浅、二跳出台”的拉球推荐。
+- **人体状态与对手预判/复盘边界**：除上一板触球点 `previousOrigin` 的粗略跨距提示外，尚无接球方起动站位、预动方向、退台状态或削攻风格建模。我方推荐与对手预判目前共用同一 `optionsFor` 排序；取消任一不适用的对手常用解法分组会触发全目录候选展开；复盘第二板统计按单一 `(tech, zone)` 最大计数排序，且按计划发球 `plan[0]` 而非实测发球落点归因。
+
+**模型边界。** 模型包含重力、阻力、Magnus 项（RK2 中点积分，默认 `dt = 0.005 s` 下高速长球相对 `0.0005 s` 参考步长误差 `< 0.1 mm`）和带摩擦碰撞，为推荐提供球路和触球依据。飞行与回球计算区分为真实碰撞（触拍、发球首跳、接方首跳、实际二跳、球网碰撞、台边/台底/本方台面撞击、落地）与台外假想投影（`tablePlaneCrossing`），并沿时间提供球心越线、40 mm 球体离台净空、台角双边距离及多时刻查询（`sampleBallAt` / `sampleBallTimes` / `contactAt`），同时保留用户指定值、反求值与实际结果的区别（`provenance`）。纯竖直轴侧旋不产生台面侧踢，带纵轴滚转分量时台面碰撞可产生真实侧跳。点选落点时，用连续的实际纵深、站位和球速求解球路。跨过接球半台的长短分界会更新分区名称，己方第一跳连续移动。常规快长球先落在己方端线附近，再低弧线过网。胶皮使用按类别设定的有效摩擦、回弹、保留来旋和速度参数；台面碰撞与空气阻力/Magnus 系数暂维持原值，未以单一落球实验外推全部斜碰撞。触球时间和技术阈值按教学用途设定。求解器找不到符合条件的线路时，可调整落点或技术。研究出处和参数的适用范围可参见[模型说明](docs/model-and-design.md)。
 
 ## 本地开发和发布
 
@@ -108,9 +114,18 @@ node scripts/prepare-site-release.mjs <完整-GitHub-SHA> <现有-Sites-checkout
 
 **双端验收。** 共同工作台或规则变更发布两站。确认 Pages 部署的 SHA 与 Site 发布源码标记的 GitHub SHA 一致，并记录 Site 版本与发布结果。单端变更按涉及范围发布，文档通过 PR 合入。需要回退 Site 时使用上一已验证的 Site 版本，并核对数据库兼容性。
 
-## 已确立的下一步
+## 已确立但尚未实现的演进方向
 
-- **发球触球高度。** 可考虑在「发球设置」开放球心距台面的高度。触球高度、本方第一跳、过网高度及接球高度各自保留独立含义。推荐依据到达接球方的实际球况。
-- **半出台和三维球台。** 两者仍是可讨论的扩展。现有二维落点、二跳出边和连续轨迹是当前工作流。
+以下方向已确定为后续改造目标，**尚未在当前代码中实现**：
+
+- **多时段触球与挥拍净空接入战术层**：底层时空轨迹、台角双边净空、多时刻查询与低位撞台检测已在 `physics.mjs` / `trajectory.mjs` 实现；后续需在战术筛选与求解层对同一来球分别评估台上早接、临界边缘与离台后击球，避免仅凭最终投影出台一刀切屏蔽合理早接。
+- **同动作多线路质量比较**：技术目录分层、四级器材适用性与倒板支持已在 `catalog.mjs` / `rubbers.mjs` / 工作台自选菜单实现；后续需解耦首落点分区与实际二跳留台/出台，对同技术多条有战术区别的线路比较过网余量、旋转速度和下一板压力，并对 `UNVERIFIED_TECHNIQUES`（挑拉、紧凑起板、扣杀、放高球、中远台救球）按对应轮次评估是否标定。
+- **球员到位假设、临场容错与角色分离**：在无须强制填写问卷的前提下区分站位/退台/打法条件；区分回放上帝视角与临场线索；将我方比赛推荐、训练建议与对手预判、局后复盘归因解耦，并消除取消不适用分组时的意外展开副作用。
+- **发球触球高度与三维扩展（待讨论）**：后续可考虑在「发球设置」开放球心距台面高度，以及三维球台呈现；现有二维落点、二跳出边和连续轨迹仍是当前工作流。
+
+## 待验证假设（未经真人或教练实测标定）
+
+- 球拍/胶皮碰撞参数、动作触球延迟、净空余量（如当前 6 cm）与人体移动/还原代价均为教学近似，不代表真实人体运动学极限。
+- 不同水平业余球友在临界球、高吊与前冲、侧身与还原上的实际可执行率与得分率，以及对手接发习惯分布，均需真人或教练实测检验，程序模拟结果不能冒充比赛胜率。
 
 维护时，如果入口、数据格式、规则或部署方式改变，在同一变更里更新本文件相应小节及 [AGENTS.md](AGENTS.md) 中受影响的规则。

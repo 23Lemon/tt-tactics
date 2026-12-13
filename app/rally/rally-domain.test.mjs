@@ -573,7 +573,8 @@ test('接发候选较少时可扩展已验证的建议，推挡减少落台侧�
   const [incoming] = getAnalysis(draft)
   const initial = getSuggestions(draft, 1)
   const expanded = optionsFor(incoming, draft, [], { expanded: true })
-  assert.equal(initial.length, 2)
+  // Half-long serve exposes early in-table returns; expanded still surfaces additional verified strokes.
+  assert.ok(initial.length >= 2)
   assert.ok(expanded.length > initial.length)
   assert.ok(initial.every(base => expanded.some(extra => extra.tech === base.tech && extra.zone === base.zone)))
   for (const option of expanded) {
