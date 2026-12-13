@@ -8,7 +8,7 @@ import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '.
 import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightDetails, RallyThumbnail, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
 import { draftModes } from './draft-storage.mjs'
@@ -143,6 +143,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
     ? optionsFor(incoming, draft, preferences, { expanded: true }) : options,
   [more, expandReceive, incoming, draft, preferences, options])
   const selected = suggestions.find(option => option.tech === shot?.tech)
+  const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const visible = more ? suggestions : options.filter((option, index) =>
     index < 3 || (aiming && selected === option) || finalRoutes?.some(({ shot: saved }) => saved.tech === option.tech))
   const rows = visible.flatMap(option => {
@@ -180,8 +181,9 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
               <span className="rally-option-meta">
                 {option.effort && <span>{option.effort}</span>}
                 {option.priority && <span className="rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
+                {!option.priority && option.tied && <span>并列可选</span>}
                 {option.conditional && <span className="rally-conditional">有条件</span>}
-                {option.observedCount > 0 && <span>同发球已记 {option.observedCount}/{option.observationTotal} 次</span>}
+                {option.observedCount > 0 && <span>同发球此线 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（该动作共 ${option.observedTechCount}/${option.observationTotal} 次）` : ''}</span>}
               </span>
             </span>
             {!finalRoutes && <span className="rally-selection" aria-hidden="true"/>}
@@ -201,7 +203,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
     {shot && !selected && !finalRoutes && <div className="rally-custom-selected"><span className="rally-selection" aria-hidden="true"/>{shotName(shot, actor, draft)}</div>}
     <div className="rally-choice-tools">{(options.length > 3 || expandReceive) && <button type="button" onClick={() => setMore(!more)} aria-expanded={more}>{more ? '收起建议' : '更多建议'}</button>}<button type="button" onClick={onCustom}>自选技术</button></div>
     {more && expandReceive && suggestions.length <= options.length && suggestions.length > 0 && <p className="rally-inline-message">这个落点下暂无其他可行建议。</p>}
-    {shot && <details className="rally-disclosure"><summary>为什么这样选</summary><p>{selected?.reason || techniqueDescription(shot.tech)}</p>{selected?.condition && <p>{selected.condition}</p>}</details>}
+    {shot && <details className="rally-disclosure"><summary>为什么这样选</summary><p>{syncedExplanation?.summary || selected?.reason || techniqueDescription(shot.tech)}</p>{selected?.condition && <p>{selected.condition}</p>}</details>}
   </>
 }
 

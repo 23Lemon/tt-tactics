@@ -4,8 +4,8 @@ import {
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
-import { openingObservations } from '../../lib/table-tennis/round-review.mjs'
-import { assessStroke, findIdeas, optionsFor, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
+import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],
@@ -144,21 +144,91 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
   const options = optionsFor(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
   if (!observations) return options
+  const techTotals = new Map(observations.byTechnique.map(item => [item.tech, item.count]))
+  const zoneTotals = new Map(observations.byZone.map(item => [item.zone, item.count]))
+  const observationSummary = {
+    total: observations.total,
+    smallSample: observations.smallSample,
+    byTechnique: observations.byTechnique,
+    byCombo: observations.byCombo,
+    byZone: observations.byZone,
+    topTechnique: observations.topTechnique,
+    topCombo: observations.topCombo,
+    topZone: observations.topZone,
+    scope: observations.scope,
+    sampleSizeNote: observations.sampleSizeNote,
+    scopeNote: observations.scopeNote,
+    attributionNote: observations.attributionNote,
+  }
   const best = new Map()
   for (const option of options) {
     const count = observations.counts.get(option.tech + ':' + option.zone) ?? 0
+    const techCount = techTotals.get(option.tech) ?? 0
+    const zoneCount = zoneTotals.get(option.zone) ?? 0
     if (!best.has(option.tech) || count > best.get(option.tech).observedCount) {
-      best.set(option.tech, { ...option, observedCount: count, observationTotal: observations.total, priority: false })
+      best.set(option.tech, {
+        ...option,
+        observedCount: count,
+        observedTechCount: techCount,
+        observedZoneCount: zoneCount,
+        observationTotal: observations.total,
+        observationSummary,
+        priority: false,
+        tied: false,
+      })
     }
   }
-  const ranked = [...best.values()].sort((a, b) => b.observedCount - a.observedCount)
-  if (ranked.length) ranked[0].priority = !ranked[0].conditional
+  const ranked = [...best.values()].sort((a, b) =>
+    (b.observedTechCount - a.observedTechCount) || (b.observedCount - a.observedCount))
+  if (ranked.length) {
+    const topTied = ranked.length >= 2 && ranked[0].observedTechCount > 0 && ranked[0].observedTechCount === ranked[1].observedTechCount
+    if (topTied) {
+      for (const item of ranked) {
+        if (item.observedTechCount === ranked[0].observedTechCount) item.tied = true
+      }
+    } else {
+      ranked[0].priority = !ranked[0].conditional
+    }
+  }
   return ranked
 }
+
+export function getBoardRoleAnalysis(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = [], opts = {}) {
+  if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return null
+  const incoming = index > 0 ? results[index - 1] : null
+  const previousShot = index > 1 ? results[index - 2] : null
+  return analyzeBoardRole(draft.mode, index, incoming, draft, {
+    preferences,
+    records,
+    opening: draft.steps[0],
+    previousOrigin: previousShot?.origin ?? null,
+    previousShot,
+    myPreviousShot: index > 1 ? results[index - 2] : results[0],
+    ...opts,
+  })
+}
+
+export { assessReviewTransferability, buildTwoByTwoRollout, predictOpponentResponses }
 
 export function assessChoice(draft, index, tech, results = getAnalysis(draft), face, playerContext) {
   const previousShot = results[index - 2]
   return assessStroke(results[index - 1], tech, draft, previousShot?.origin, { ...(face ? { face } : {}), previousShot, playerContext })
+}
+
+// Synchronized explanation for any selected or manually re-targeted shot on the workbench
+// (uses the exact same engine judgment as suggestions and continuation boards).
+export function getShotExplanation(draft, index, results = getAnalysis(draft), { mode = 'match', playerContext } = {}) {
+  if (!Number.isInteger(index) || index < 1 || !draft.steps[index]) return null
+  const shot = draft.steps[index]
+  const incoming = results[index - 1]
+  const result = results[index]
+  if (!incoming?.valid) return null
+  const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext)
+  return explainShotChoice(incoming, shot, result, draft, {
+    assessment,
+    positioning: assessment?.positioning,
+    mode,
+  })
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
