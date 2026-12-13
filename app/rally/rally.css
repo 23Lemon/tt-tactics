@@ -193,3 +193,23 @@
   .rally-option-row[data-final=true] .rally-option-meta{min-height:37px;align-content:center;padding-right:37px}
   .rally-option-row[data-final=true]>.rally-route-check{position:absolute;right:0;bottom:0;width:44px;border:0}
 }
+
+/* Prevent narrow-viewport horizontal overflow from symmetric grid tracks, sliders, and off-table SVG projections (P2-2). */
+.rally-app{max-width:100%;overflow-x:clip}
+.rally-main,.rally-topbar,.rally-toolbar,.rally-sides,.rally-exchanges,.rally-turn,.rally-card,.rally-card-heading,.rally-pick-list,.rally-serve-settings,.rally-advanced-fields{min-width:0;max-width:100%}
+.rally-exchanges,.rally-advanced-fields{grid-template-columns:minmax(0,1fr)}
+.rally-turn.current .rally-card{min-width:0;overflow-x:clip}
+.rally-advanced-fields label{min-width:0;grid-template-columns:minmax(0,1fr)}
+.rally-advanced-fields input[type=range]{min-width:0;width:100%;max-width:100%}
+.rally-card-heading{flex-wrap:wrap}
+@media(max-width:440px){
+  .rally-app{--rally-gutter:22px}
+  .rally-topbar{padding-inline:14px;gap:8px}
+  .rally-main{padding-inline:12px}
+  .rally-toolbar{flex-wrap:wrap;gap:6px 8px}
+  .rally-top-actions{flex-wrap:wrap}
+  .rally-turn.current .rally-card{width:calc(100% - 8px);margin-inline:4px}
+  .rally-card-fields{padding-inline:6px}
+  .rally-card-fields .rally-choice-tools button{word-break:normal;overflow-wrap:anywhere;font-size:11px;padding-inline:2px}
+  .rally-serve-picker>button{font-size:13px;padding-inline:2px}
+}
