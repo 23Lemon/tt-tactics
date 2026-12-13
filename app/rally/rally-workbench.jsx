@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Compass, Info, Library, Plus, Settings2, UserRound, X } from 'lucide-react'
-import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFitsRubber, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
@@ -8,7 +8,7 @@ import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '.
 import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightDetails, RallyThumbnail, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRoute, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
 import { draftModes } from './draft-storage.mjs'
@@ -143,6 +143,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
     ? optionsFor(incoming, draft, preferences, { expanded: true }) : options,
   [more, expandReceive, incoming, draft, preferences, options])
   const selected = suggestions.find(option => option.tech === shot?.tech)
+  const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const visible = more ? suggestions : options.filter((option, index) =>
     index < 3 || (aiming && selected === option) || finalRoutes?.some(({ shot: saved }) => saved.tech === option.tech))
   const rows = visible.flatMap(option => {
@@ -180,8 +181,9 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
               <span className="rally-option-meta">
                 {option.effort && <span>{option.effort}</span>}
                 {option.priority && <span className="rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
+                {!option.priority && option.tied && <span>并列可选</span>}
                 {option.conditional && <span className="rally-conditional">有条件</span>}
-                {option.observedCount > 0 && <span>同发球已记 {option.observedCount}/{option.observationTotal} 次</span>}
+                {option.observedCount > 0 && <span>同发球此线 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（该动作共 ${option.observedTechCount}/${option.observationTotal} 次）` : ''}</span>}
               </span>
             </span>
             {!finalRoutes && <span className="rally-selection" aria-hidden="true"/>}
@@ -201,23 +203,33 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, finalRout
     {shot && !selected && !finalRoutes && <div className="rally-custom-selected"><span className="rally-selection" aria-hidden="true"/>{shotName(shot, actor, draft)}</div>}
     <div className="rally-choice-tools">{(options.length > 3 || expandReceive) && <button type="button" onClick={() => setMore(!more)} aria-expanded={more}>{more ? '收起建议' : '更多建议'}</button>}<button type="button" onClick={onCustom}>自选技术</button></div>
     {more && expandReceive && suggestions.length <= options.length && suggestions.length > 0 && <p className="rally-inline-message">这个落点下暂无其他可行建议。</p>}
-    {shot && <details className="rally-disclosure"><summary>为什么这样选</summary><p>{selected?.reason || techniqueDescription(shot.tech)}</p>{selected?.condition && <p>{selected.condition}</p>}</details>}
+    {shot && <details className="rally-disclosure"><summary>为什么这样选</summary><p>{syncedExplanation?.summary || selected?.reason || techniqueDescription(shot.tech)}</p>{selected?.condition && <p>{selected.condition}</p>}</details>}
   </>
 }
 
 function CustomTechnique({ draft, results, close, choose }) {
-  const [query, setQuery] = useState(''), [all, setAll] = useState(false), [tech, setTech] = useState(draft.steps[draft.active]?.tech || ''), [label, setLabel] = useState(draft.steps[draft.active]?.label || '')
+  const existing = draft.steps[draft.active]
+  const [query, setQuery] = useState(''), [all, setAll] = useState(false), [tech, setTech] = useState(existing?.tech || ''), [label, setLabel] = useState(existing?.label || '')
+  const [twiddle, setTwiddle] = useState(Boolean(existing?.face && existing.face !== strokeFace(existing.tech)))
   const actor = actorAt(draft, draft.active)
-  const assessments = useMemo(() => Object.fromEntries(Object.keys(STROKES).map(key => [key, assessChoice(draft, draft.active, key, results)])), [results, draft])
+  const hasMixedRubbers = rubberFor(draft, actor, 'fh') !== rubberFor(draft, actor, 'bh')
+  const faceFor = id => twiddle && hasMixedRubbers ? (strokeFace(id) === 'fh' ? 'bh' : 'fh') : undefined
+  const assessments = useMemo(() => Object.fromEntries(
+    Object.keys(STROKES).map(key => [key, assessChoice(draft, draft.active, key, results, faceFor(key))]),
+  ), [results, draft, twiddle, hasMixedRubbers])
   return <Modal title="自选技术" close={close} wide>
-    <div className="rally-custom-form"><input type="search" placeholder="搜索技术" aria-label="搜索技术" value={query} onChange={event => setQuery(event.target.value)} />
-      <label className="rally-check"><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />显示不适用的技术及原因</label>
+    <div className="rally-custom-form"><input type="search" placeholder="搜索技术（如 轻挂、抢冲、快撕、快拨、侧兜）" aria-label="搜索技术" value={query} onChange={event => setQuery(event.target.value)} />
+      {hasMixedRubbers && <label className="rally-check"><input type="checkbox" checked={twiddle} onChange={event => setTwiddle(event.target.checked)} />倒板用另一面胶皮（正手 {RUBBERS[rubberFor(draft, actor, 'fh')].name} ／ 反手 {RUBBERS[rubberFor(draft, actor, 'bh')].name}）</label>}
+      <label className="rally-check"><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />显示不适用的技术及原因（含胶面未标定／不存在）</label>
       <div className="rally-technique-list">{STROKE_GROUPS.map(group => {
-        const items = group.strokes.filter(id => strokeFitsRubber(id, actor, draft) &&
-          (all || assessments[id].allowed) && matchesStroke(id, query))
-        return items.length ? <section key={group.name}><h3>{group.name}</h3>{items.map(id => <button key={id} type="button" disabled={!assessments[id].allowed} aria-pressed={tech === id} onClick={() => setTech(id)}><strong>{STROKES[id].name}</strong><small>{assessments[id].reason || techniqueDescription(id)}</small>{tech === id && <span className="rally-selection rally-technique-selected" aria-hidden="true"/>}</button>)}</section> : null
+        const items = group.strokes.filter(id => (all || (strokeFitsRubber(id, actor, draft, faceFor(id)) && assessments[id].allowed)) && matchesStroke(id, query))
+        return items.length ? <section key={group.name}><h3>{group.name}</h3>{items.map(id => {
+          const meta = strokeMeta(id)
+          const layers = [meta?.footwork !== 'standard' && meta?.footworkLabel, meta?.timingLabel, meta?.contactLabel].filter(Boolean).join(' · ')
+          return <button key={id} type="button" disabled={!assessments[id].allowed} aria-pressed={tech === id} onClick={() => setTech(id)}><strong>{STROKES[id].name}</strong><small>{assessments[id].reason || (layers ? `${layers} — ${techniqueDescription(id)}` : techniqueDescription(id))}</small>{tech === id && <span className="rally-selection rally-technique-selected" aria-hidden="true"/>}</button>
+        })}</section> : null
       })}</div>
-      {tech && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose({ tech, label })}>选用这板</button></>}
+      {tech && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose({ tech, label, face: faceFor(tech) })}>选用这板</button></>}
     </div>
   </Modal>
 }

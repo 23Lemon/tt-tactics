@@ -1,11 +1,11 @@
 import {
   DEFAULT_POSITION, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  defaultStepCount, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
-import { openingObservations } from '../../lib/table-tennis/round-review.mjs'
-import { assessStroke, findIdeas, optionsFor, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
+import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],
@@ -66,7 +66,7 @@ function samePoint(a, b) {
 
 function sameShot(a, b) {
   if (!a || !b) return a === b
-  return ['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'face', 'tech', 'label']
+  return ['family', 'spin', 'zone', 'strength', 'pace', 'position', 'distance', 'face', 'tech', 'label', 'contactTime']
     .every(field => a[field] === b[field]) && samePoint(a.point, b.point)
 }
 
@@ -110,7 +110,7 @@ export function setRubber(draft, actor, face, id) {
   if (!rubbers) throw new TypeError('请选择有效的胶皮。')
   if (draft.otherRoutes.length) return { ...draft, rubbers }
   const firstChanged = draft.steps.findIndex((step, index) =>
-    actorAt(draft, index) === actor && (index === 0 ? serveFace(step) : strokeFace(step.tech)) === face)
+    actorAt(draft, index) === actor && (index === 0 ? serveFace(step) : effectiveStrokeFace(step.tech, step.face)) === face)
   if (firstChanged < 0) return { ...draft, rubbers }
   const count = boardCount(draft)
   return { ...draft, rubbers, active: Math.min(focusedStep(draft), firstChanged), pendingStep: false,
@@ -135,28 +135,100 @@ export function getAnalysis(draft, adjustment = 'read') {
   return cache.get(adjustment)
 }
 
-export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = []) {
+export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = [], playerContext) {
   if (index <= 0 || index >= boardCount(draft)) return []
   const incoming = results[index - 1]
-  const previousOrigin = results[index - 2]?.origin
+  const previousShot = results[index - 2]
+  const previousOrigin = previousShot?.origin
   const observations = index === 1 ? openingObservations(records, draft.mode, draft, draft.steps[0]) : null
   const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
-  const options = optionsFor(incoming, draft, preferences, { previousOrigin, allPlacements: !!observations, observedTechniques })
+  const options = optionsFor(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
   if (!observations) return options
+  const techTotals = new Map(observations.byTechnique.map(item => [item.tech, item.count]))
+  const zoneTotals = new Map(observations.byZone.map(item => [item.zone, item.count]))
+  const observationSummary = {
+    total: observations.total,
+    smallSample: observations.smallSample,
+    byTechnique: observations.byTechnique,
+    byCombo: observations.byCombo,
+    byZone: observations.byZone,
+    topTechnique: observations.topTechnique,
+    topCombo: observations.topCombo,
+    topZone: observations.topZone,
+    scope: observations.scope,
+    sampleSizeNote: observations.sampleSizeNote,
+    scopeNote: observations.scopeNote,
+    attributionNote: observations.attributionNote,
+  }
   const best = new Map()
   for (const option of options) {
     const count = observations.counts.get(option.tech + ':' + option.zone) ?? 0
+    const techCount = techTotals.get(option.tech) ?? 0
+    const zoneCount = zoneTotals.get(option.zone) ?? 0
     if (!best.has(option.tech) || count > best.get(option.tech).observedCount) {
-      best.set(option.tech, { ...option, observedCount: count, observationTotal: observations.total, priority: false })
+      best.set(option.tech, {
+        ...option,
+        observedCount: count,
+        observedTechCount: techCount,
+        observedZoneCount: zoneCount,
+        observationTotal: observations.total,
+        observationSummary,
+        priority: false,
+        tied: false,
+      })
     }
   }
-  const ranked = [...best.values()].sort((a, b) => b.observedCount - a.observedCount)
-  if (ranked.length) ranked[0].priority = !ranked[0].conditional
+  const ranked = [...best.values()].sort((a, b) =>
+    (b.observedTechCount - a.observedTechCount) || (b.observedCount - a.observedCount))
+  if (ranked.length) {
+    const topTied = ranked.length >= 2 && ranked[0].observedTechCount > 0 && ranked[0].observedTechCount === ranked[1].observedTechCount
+    if (topTied) {
+      for (const item of ranked) {
+        if (item.observedTechCount === ranked[0].observedTechCount) item.tied = true
+      }
+    } else {
+      ranked[0].priority = !ranked[0].conditional
+    }
+  }
   return ranked
 }
 
-export function assessChoice(draft, index, tech, results = getAnalysis(draft)) {
-  return assessStroke(results[index - 1], tech, draft, results[index - 2]?.origin)
+export function getBoardRoleAnalysis(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = [], opts = {}) {
+  if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return null
+  const incoming = index > 0 ? results[index - 1] : null
+  const previousShot = index > 1 ? results[index - 2] : null
+  return analyzeBoardRole(draft.mode, index, incoming, draft, {
+    preferences,
+    records,
+    opening: draft.steps[0],
+    previousOrigin: previousShot?.origin ?? null,
+    previousShot,
+    myPreviousShot: index > 1 ? results[index - 2] : results[0],
+    ...opts,
+  })
+}
+
+export { assessReviewTransferability, buildTwoByTwoRollout, predictOpponentResponses }
+
+export function assessChoice(draft, index, tech, results = getAnalysis(draft), face, playerContext) {
+  const previousShot = results[index - 2]
+  return assessStroke(results[index - 1], tech, draft, previousShot?.origin, { ...(face ? { face } : {}), previousShot, playerContext })
+}
+
+// Synchronized explanation for any selected or manually re-targeted shot on the workbench
+// (uses the exact same engine judgment as suggestions and continuation boards).
+export function getShotExplanation(draft, index, results = getAnalysis(draft), { mode = 'match', playerContext } = {}) {
+  if (!Number.isInteger(index) || index < 1 || !draft.steps[index]) return null
+  const shot = draft.steps[index]
+  const incoming = results[index - 1]
+  const result = results[index]
+  if (!incoming?.valid) return null
+  const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext)
+  return explainShotChoice(incoming, shot, result, draft, {
+    assessment,
+    positioning: assessment?.positioning,
+    mode,
+  })
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
@@ -164,17 +236,27 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   if (!canVisit(draft, index)) return draft
   const value = typeof techOrOption === 'string' ? { tech: techOrOption } : techOrOption
   if (!value || !STROKES[value.tech]) throw new TypeError('请选择有效的接法。')
-  const assessment = assessChoice(draft, index, value.tech)
-  if (!assessment.allowed) throw new TypeError(assessment.reason)
   const previous = draft.steps[index]
   const sameTechnique = previous?.tech === value.tech
+  const face = own(value, 'face') ? value.face : sameTechnique ? previous.face : undefined
+  const twiddledFace = face && face !== strokeFace(value.tech) ? face : undefined
+  const assessment = assessChoice(draft, index, value.tech, getAnalysis(draft), twiddledFace)
+  if (!assessment.allowed) throw new TypeError(assessment.reason)
   const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
   const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin })
+    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin, previousShot: getAnalysis(draft)[index - 2] })
       .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
-  const shot = { tech: value.tech, zone: target }
+  const defaultContactT = assessment.contactTime
+  const explicitContactT = value.contactTime != null && Number.isFinite(value.contactTime) &&
+    (defaultContactT == null || Math.abs(value.contactTime - defaultContactT) > 1e-4)
+    ? Math.round(value.contactTime * 1000) / 1000 : undefined
+  const shot = {
+    tech: value.tech, zone: target,
+    ...(twiddledFace ? { face: twiddledFace } : {}),
+    ...(explicitContactT !== undefined ? { contactTime: explicitContactT } : {}),
+  }
   const label = own(value, 'label') ? value.label : sameTechnique ? previous.label : undefined
   if (label?.trim()) shot.label = label.trim().slice(0, 28)
   const point = value.point ?? (keepPlacement ? previous.point : undefined)
@@ -183,7 +265,7 @@ export function chooseStroke(draft, index, techOrOption, zone) {
     shot.zone = pointZone(shot.point)
   }
   if (sameShot(previous, shot)) return draft.active === index ? draft : { ...draft, active: index }
-  const unchangedFlight = sameTechnique && previous.zone === shot.zone && samePoint(previous.point, shot.point)
+  const unchangedFlight = sameTechnique && previous.face === shot.face && previous.zone === shot.zone && samePoint(previous.point, shot.point)
   const steps = [...draft.steps.slice(0, index), shot, ...(unchangedFlight ? draft.steps.slice(index + 1) : [])]
   return { ...draft, active: index, steps, pendingStep: unchangedFlight && draft.pendingStep,
     branchPlan: draft.branchPlan?.route === draft.routeIndex && steps.length >= draft.branchPlan.count ? null : draft.branchPlan }
@@ -250,7 +332,7 @@ function placementIssue(draft, index, results) {
 export function canVisit(draft, index, results = getAnalysis(draft)) {
   if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return false
   for (let i = 0; i < index; i++) {
-    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && (!assessChoice(draft, i, draft.steps[i].tech, results).allowed || placementIssue(draft, i, results)))) return false
+    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && (!assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face).allowed || placementIssue(draft, i, results)))) return false
   }
   return true
 }
@@ -261,11 +343,11 @@ export function goTo(draft, index) {
 
 export function getStatus(draft, results = getAnalysis(draft)) {
   const assessment = draft.active > 0 && draft.steps[draft.active]
-    ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results) : null
+    ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face) : null
   let invalidIndex = -1
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
-    const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results) : null
+    const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face) : null
     const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
     if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
