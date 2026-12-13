@@ -135,13 +135,14 @@ export function getAnalysis(draft, adjustment = 'read') {
   return cache.get(adjustment)
 }
 
-export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = []) {
+export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = [], playerContext) {
   if (index <= 0 || index >= boardCount(draft)) return []
   const incoming = results[index - 1]
-  const previousOrigin = results[index - 2]?.origin
+  const previousShot = results[index - 2]
+  const previousOrigin = previousShot?.origin
   const observations = index === 1 ? openingObservations(records, draft.mode, draft, draft.steps[0]) : null
   const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
-  const options = optionsFor(incoming, draft, preferences, { previousOrigin, allPlacements: !!observations, observedTechniques })
+  const options = optionsFor(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
   if (!observations) return options
   const best = new Map()
   for (const option of options) {
@@ -155,8 +156,9 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   return ranked
 }
 
-export function assessChoice(draft, index, tech, results = getAnalysis(draft), face) {
-  return assessStroke(results[index - 1], tech, draft, results[index - 2]?.origin, face ? { face } : undefined)
+export function assessChoice(draft, index, tech, results = getAnalysis(draft), face, playerContext) {
+  const previousShot = results[index - 2]
+  return assessStroke(results[index - 1], tech, draft, previousShot?.origin, { ...(face ? { face } : {}), previousShot, playerContext })
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
@@ -173,7 +175,7 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
   const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin })
+    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin, previousShot: getAnalysis(draft)[index - 2] })
       .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
   const defaultContactT = assessment.contactTime
