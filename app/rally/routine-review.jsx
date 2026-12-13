@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react"
-import { STROKES, STROKE_GROUPS, ZONES, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
+import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
@@ -57,7 +57,9 @@ export function ReviewStrokeSelect({ label, placeholder, hands, actor, value, on
   return <label className="routine-field"><span>{label}</span><select value={value} onChange={event => onChange(event.target.value)}>
       <option value="">{placeholder}</option>
       {STROKE_GROUPS.map(group => {
-        const shots = group.strokes.filter(tech => strokeFitsRubber(tech, actor, hands))
+        const shots = group.strokes.filter(tech =>
+          strokeFitsRubber(tech, actor, hands) ||
+          strokeFitsRubber(tech, actor, hands, strokeFace(tech) === "fh" ? "bh" : "fh"))
         return shots.length > 0 && <optgroup key={group.name} label={group.name}>{shots.map(tech => <option key={tech} value={tech}>{STROKES[tech].name}</option>)}</optgroup>
       })}
     </select></label>
