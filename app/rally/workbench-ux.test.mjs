@@ -108,8 +108,10 @@ test('分支计数口径为「X 种接发 · Y 条线路」，同发球自定义
 
 test('球路详情 FlightDetails 的 key 不含 adjustment，切换触球对比不会重挂收起', () => {
   const source = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
-  assert.match(source, /<FlightDetails[\s\S]*?key=\{`\$\{mode\}\/\$\{draft\.routeIndex\}\/\$\{focus\}`\}/)
-  assert.doesNotMatch(source, /<FlightDetails[^>]*\$\{adjustment\}/)
+  const diagram = fs.readFileSync(new URL('./rally-diagram.jsx', import.meta.url), 'utf8')
+  assert.match(source, /<FlightReview key=\{`\$\{mode\}\/\$\{editingDraft\.routeIndex\}\/\$\{focus\}`\}/)
+  assert.match(diagram, /<FlightDetails key=\{focus\}/)
+  for (const code of [source, diagram]) assert.doesNotMatch(code, /<Flight(?:Review|Details)[^>]*key=\{[^>]*?\$\{adjustment\}/)
 })
 
 test('局后极简快记（记一句 / 定性标签）与主观估率滑块绝不计入实际次数或对手预判', () => {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clipRebound, flightInsets, projectWorld } from './court-projection.mjs'
+import { clipRebound, courtLayers, directionArrow, flightInsets, pinOffsets, projectWorld } from './court-projection.mjs'
 
 test('straight paths stay straight across either end and side, including 25 cm serves', () => {
   for (const side of [-1, 1]) {
@@ -22,4 +22,45 @@ test('editor clips on the outgoing segment, details preserve endpoints in both o
     for (const portrait of [true, false]) assert.equal(clipRebound(path, flightInsets([path], portrait)).clipped, false)
   }
   assert.equal(clipRebound([[240,70],[280,80]],box).clipped, false)
+})
+
+test('编辑保留当前及前两板，详情与总览保留完整板序', () => {
+  for (let active = 0; active < 8; active++) {
+    const options = { editing: true, active, placed: true, aiming: true }
+    const { first } = courtLayers(options)
+    assert.equal(active - first + 1, Math.min(active + 1, 3))
+    assert.equal(courtLayers({ ...options, overview: true }).first, 0)
+    assert.equal(courtLayers({ active }).first, 0)
+  }
+})
+
+test('待选、已选、发球调整与只读回看分别控制分区提示', () => {
+  const options = { editing: true, active: 0 }
+  assert.equal(courtLayers(options).guides, 'ready')
+  assert.equal(courtLayers({ ...options, placed: true }).guides, 'quiet')
+  assert.equal(courtLayers({ ...options, stance: true }).guides, 'off')
+  assert.equal(courtLayers({ ...options, overview: true }).guides, 'off')
+  assert.equal(courtLayers({ active: 1 }).guides, 'off')
+  assert.equal(courtLayers({ active: 1, aiming: true }).guides, 'ready')
+})
+
+test('方向箭头避开球网，正反方向都沿局部球路切线', () => {
+  const path = [[-40, 0], [120, 40], [137, 45], [245, 65]]
+  const forward = directionArrow(path)
+  assert.ok(forward.x < 125)
+  assert.equal(forward.y, (forward.x + 40) / 4)
+  assert.ok(forward.angle > 0)
+  const reverse = directionArrow(path.map(([x,y]) => [274-x,y]))
+  assert.equal(reverse.x, 274 - forward.x)
+  assert.equal(reverse.angle, 180 - forward.angle)
+  assert.equal(directionArrow([[1,1], [1,1]]), null)
+})
+
+test('重叠编号优先保留当前板位置，老编号向台内避让', () => {
+  const points = [{ index: 1, x: 11, y: 41 }, { index: 3, x: 11, y: 43 }, { index: 5, x: 11, y: 41 }]
+  const offsets = pinOffsets(points, 150, 270)
+  assert.equal(offsets.has(5), false)
+  assert.deepEqual(offsets.get(3), [24, 0])
+  assert.deepEqual(offsets.get(1), [0, 24])
+  assert.equal(pinOffsets([points[0], { index: 5, x: 120, y: 100 }], 150, 270).size, 0)
 })
