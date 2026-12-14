@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, finalShotRoutes, fromRoutine,
+  actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, fromRoutine,
   getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
   moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
@@ -608,4 +608,30 @@ test('接发候选较少时可扩展已验证的建议，推挡减少落台侧�
   const after = ball.follow.states[0].v
   const turn = Math.abs(Math.atan2(before[0] * after[1] - before[1] * after[0], before[0] * after[0] + before[1] * after[1]))
   assert.ok(turn < .2, `落台后水平转向约 ${turn * 180 / Math.PI}°`)
+})
+
+test('线路标签区分同接发的不同应对，兼容待选和不同长度的分支', () => {
+  const receive = { tech: 'bhPush', zone: 'bh-long' }
+  const third = { tech: 'bhLoopUnder', zone: 'mid-long' }
+  const tails = [[receive, third], [{ ...receive }, { ...third, zone: 'fh-long' }],
+    [{ ...receive, zone: 'fh-long' }], [], [receive, third, receive]]
+  assert.deepEqual(tails.map((_, i) => distinguishingShotIndex(tails, i)), [1, 1, 0, -1, 2])
+})
+
+test('预览中换技术和微调不会写入第一条线路，切回已选线路保留原有落点和叫法', () => {
+  let draft = opening('serve', 'right', 'left')
+  draft = goTo(chooseStroke(draft, 1, getSuggestions(draft, 1)[0]), 2)
+  const [first, second] = getSuggestions(draft, 2)
+  const trial = previewFinalShot(draft, { ...first, label: '起板' })
+  assert.equal(draft.steps.length, 2)
+  const saved = addFinalShot(draft, moveLanding(trial, 2, .8, .7))
+  const before = structuredClone(saved)
+  const other = moveLanding(previewFinalShot(saved, second), 2, .7, .5)
+  assert.deepEqual(saved, before)
+  assert.equal(finalShotRoutes(saved).length, 1)
+  const both = addFinalShot(saved, other)
+  const restored = previewFinalShot(both, { tech: first.tech }, 0)
+  assert.equal(restored.steps[2].label, '起板')
+  assert.deepEqual(restored.steps[2].point, before.steps[2].point)
+  assert.equal(finalShotRoutes(restored).length, 2)
 })
