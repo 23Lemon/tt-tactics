@@ -7,6 +7,7 @@
 - 本项目的所有更新都必须通过 Pull Request（PR）合入 `main`，包括代码、测试、配置、依赖、文档（含本文件）、数据库迁移和构建产物。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
 - 新任务从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。完成对应检查后，按任务范围提交并推送工作分支，创建以 `main` 为目标的草稿 PR，或更新同一任务已有的 PR。交付时提供 PR 链接。合并须由用户明确授权。
 - GitHub Pages 和 ChatGPT Site 的更新均适用此流程。涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 发布。
+- 本仓库提交须使用公开 GitHub 身份与 noreply 邮箱（维护者统一使用 `23Lemon` 与 `30022861+23Lemon@users.noreply.github.com`），禁止使用本机系统实名、`*.local` 本机邮箱或私人邮箱，也禁止在提交说明、PR 内容或受控文件中写入个人敏感信息。提交前须通过 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验实际生效身份，并保持仓库钩子 `.githooks` 启用，不得使用 `--no-verify` 跳过检查。
 
 ## 1. 找准要改的入口
 
