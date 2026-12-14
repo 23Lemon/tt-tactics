@@ -89,7 +89,15 @@ export function updateServe(draft, changes) {
   if (pendingRoutes && !serveIsReady(setup)) return { ...draft, setup, active: 0, steps: [], pendingRoutes, pendingStep: false }
   if (pendingRoutes) return { ...draft, setup, active: 0, pendingRoutes: null, pendingStep: false,
     steps: [setup, ...pendingRoutes[draft.routeIndex]] }
-  return { ...draft, setup, active: 0, pendingStep: false, steps: serveIsReady(setup) ? [{ ...setup, ...(setup.point ? { point: clonePoint(setup.point) } : {}) }] : [] }
+  const nextServe = { ...setup, ...(setup.point ? { point: clonePoint(setup.point) } : {}) }
+  const landingOnly = Object.keys(patch).length > 0 && Object.keys(patch).every(key => key === 'zone' || key === 'point')
+  if (landingOnly && serveIsReady(setup) && draft.steps.length > 1) {
+    const candidate = { ...draft, setup, active: 0, pendingStep: false, steps: [nextServe, ...draft.steps.slice(1)] }
+    const checked = getStatus(candidate)
+    if (checked.invalidIndex === -1) return { ...candidate, pendingStep: draft.pendingStep }
+    return { ...candidate, steps: candidate.steps.slice(0, checked.invalidIndex + 1) }
+  }
+  return { ...draft, setup, active: 0, pendingStep: false, steps: serveIsReady(setup) ? [nextServe] : [] }
 }
 
 export function setHands(draft, changes) {
@@ -295,7 +303,25 @@ export function moveLanding(draft, index, u, v) {
   const previous = draft.steps[index]
   if (!previous) return draft
   if (previous.zone === zone && samePoint(previous.point, point)) return draft.active === index ? draft : { ...draft, active: index }
-  return { ...draft, active: index, pendingStep: false, steps: [...draft.steps.slice(0, index), { ...previous, zone, point }] }
+  const updated = { ...previous, zone, point }
+  if (draft.steps.length <= index + 1) {
+    return { ...draft, active: index, pendingStep: false, steps: [...draft.steps.slice(0, index), updated] }
+  }
+  const candidate = { ...draft, active: index, pendingStep: false, steps: [...draft.steps.slice(0, index), updated, ...draft.steps.slice(index + 1)] }
+  const checked = getStatus(candidate)
+  if (checked.invalidIndex === -1) return { ...candidate, pendingStep: draft.pendingStep }
+  return { ...candidate, steps: candidate.steps.slice(0, checked.invalidIndex + 1) }
+}
+
+export function routeCountSummary(steps) {
+  const routes = routineRoutes(steps)
+  const count = routes.length
+  if (count <= 1) return { receives: routes[0]?.[1] ? 1 : 0, routes: count, label: `${count} 条线路` }
+  const receives = new Set(routes.map(route => {
+    const second = route[1]
+    return second ? `${second.tech}:${second.zone}:${second.face ?? ''}` : ''
+  }).filter(Boolean)).size
+  return { receives, routes: count, label: `${receives} 种接发 · ${count} 条线路` }
 }
 
 export function getLandingView(draft, index) {

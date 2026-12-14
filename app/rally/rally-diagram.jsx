@@ -70,21 +70,22 @@ function watchCourtWidth(notify) {
 
 function CourtStarterButton({ mode, onClick, initial = false }) {
   const mine = mode === 'serve'
-  const starter = mine ? '我方先发' : '对手先发'
+  const starter = mine ? '我发球' : '我接发'
   return <button
     type="button"
     className={`court-starter ${mine ? 'me' : 'opponent'} ${initial ? 'court-starter-initial' : 'court-starter-switch'}`}
-    aria-label={initial ? starter : '改为' + starter}
+    aria-label={initial ? `${starter}，${mine ? '练发球和第三板' : '练接发和第四板'}` : '改为' + starter}
     onClick={() => onClick(mode)}
   >
     <strong>{initial ? starter : '改为' + starter}</strong>
-    {initial && <small>{mine ? '发向对手 →' : '← 发向我方'}</small>}
+    {initial && <small>{mine ? '练发球和第三板' : '练接发和第四板'}</small>}
   </button>
 }
 
-export function StartingCourt({ draft, onPick }) {
-  return <section className="starting-court" aria-label="新建套路 · 选发球方">
-    <p>点半台选择谁先发球</p>
+export function StartingCourt({ draft, onPick, header }) {
+  return <section className="starting-court" aria-label="选发球方开始分析">
+    <p className="starting-court-lead">点半台开始分析</p>
+    {header}
     <RallyCourt
       hands={draft}
       shots={[{ receiver: 'opponent' }]}
@@ -99,20 +100,19 @@ export function StartingCourt({ draft, onPick }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, switchMode, onSwitch }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance }) {
   const shots = draftShots(draft).slice(0, index + 1)
   const shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
   const canAim = ready && !showStance
-  const quickSwitch = switchMode && !ready && !showStance
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const label = shot.zone
     ? [zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
     : !draft.setup.family
-    ? '请选择发球手法'
+    ? '选择发球手法与旋转后点选落点'
     : !draft.setup.spin
-    ? '请选择旋转'
-    : index === 0 ? '请点选落点' : '请选择接法'
+    ? '选择旋转后点选落点'
+    : index === 0 ? '点对手半台选发球落点' : '先选一项接法，再点球台微调落点'
   function aim(point) {
     const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
@@ -129,10 +129,9 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, s
         bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
         presentation="editor"
         labelSides={false}
-        label={quickSwitch ? undefined : label}
-        flightMargin={showStance}
+        label={label}
+        flightMargin={showStance ? true : 'compact'}
         onAim={canAim ? aim : undefined}
-        sideControls={quickSwitch ? <CourtStarterButton mode={switchMode} onClick={onSwitch}/> : undefined}
       />
     </div>
   )

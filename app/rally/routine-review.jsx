@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from "react"
-import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
+import { useId, useMemo, useRef, useState } from "react"
+import { STROKES, STROKE_GROUPS, ZONES, shotActor, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
@@ -7,6 +7,13 @@ import { useRoutineStorage } from "./routine-storage-context.js"
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" })
 const percentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
+const QUICK_RATING_LABELS = {
+  高: "稳",
+  中: "一般",
+  低: "不稳",
+  常见: "常见",
+  偶尔: "偶尔",
+}
 
 export function ReviewDate({ recordedAt }) {
   return <time dateTime={new Date(recordedAt).toISOString()}>{dateFormat.format(recordedAt)}</time>
@@ -46,9 +53,9 @@ function ReviewFields({ shot, values, onChange }) {
       <button type="button" aria-pressed={values.format === "number"} onClick={() => onChange("format", "number")}>次数</button>
     </div>
     {values.format === "rating" ? <fieldset className="routine-status-field">
-      <legend>{kind === "receive" ? "出现频率" : "成功率"}</legend>
+      <legend>{kind === "receive" ? "出现频率（定性，不计入次数）" : "手感评价（定性，不计入次数）"}</legend>
       <div className="routine-segments">{reviewKinds[kind].ratings.map(rating => <button key={rating} type="button"
-        aria-pressed={values.rating === rating} onClick={() => onChange("rating", values.rating === rating ? "" : rating)}>{rating}</button>)}</div>
+        aria-pressed={values.rating === rating} onClick={() => onChange("rating", values.rating === rating ? "" : rating)}>{QUICK_RATING_LABELS[rating] ?? rating}</button>)}</div>
     </fieldset> : <ReviewNumbers kind={kind} values={values} onChange={onChange}/>}
   </div>
 }
@@ -75,6 +82,174 @@ function OtherShot({ item, kind, value, onChange }) {
       {ZONES.map(zone => <option key={zone.id} value={zone.id}>{side}{zone.name}</option>)}
     </select></label>
   </div>
+}
+
+/**
+ * Zero-scroll quick log at the top of the 实战 tab:
+ * 1) 记一句: one-line note -> save immediately (no prefilled unconfirmed entries)
+ * 2) 免键盘点选: prefilled current-branch action (editable), tap qualitative tag -> save immediately.
+ *    Saved strictly with `rating` (never `count`/`attempts`), so it NEVER inflates opponent prediction counts or actual denominators.
+ */
+export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
+  const { saveRoundReview } = useRoutineStorage()
+  const [note, setNote] = useState("")
+  const [rating, setRating] = useState("")
+  const [customTech, setCustomTech] = useState("")
+  const [feedback, setFeedback] = useState("")
+  const [error, setError] = useState("")
+
+  const branchTargets = useMemo(() => {
+    const steps = draft?.steps ?? item.steps ?? []
+    return steps.slice(1).map((step, offset) => {
+      const board = offset + 2
+      const kind = shotActor(item.mode, offset + 1) === "opponent" ? "receive" : "response"
+      return { board, kind, tech: step.tech, zone: step.zone }
+    })
+  }, [draft, item.mode, item.steps])
+
+  // Prefer the last `me` shot on this branch as the default quick-tap target.
+  const defaultIndex = useMemo(() => {
+    const idx = branchTargets.findLastIndex(t => t.kind === "response")
+    return idx >= 0 ? idx : 0
+  }, [branchTargets])
+
+  const [targetIdx, setTargetIdx] = useState(defaultIndex)
+  const effectiveIdx = targetIdx < branchTargets.length ? targetIdx : defaultIndex
+  const selectedTarget = branchTargets[effectiveIdx] ?? null
+  const activeTarget = selectedTarget ? {
+    ...selectedTarget,
+    tech: customTech || selectedTarget.tech,
+  } : null
+
+  async function saveNoteOnly(event) {
+    event.preventDefault()
+    const trimmed = note.trim()
+    if (busy || !trimmed) return
+    setBusy(true); setError(""); setFeedback("")
+    try {
+      const id = createRoutineId()
+      const reviews = await saveRoundReview(item.id, {
+        id, recordedAt: Date.now(), entries: [], summary: trimmed,
+      })
+      setNote("")
+      setFeedback("已记下这句话。")
+      onSaved(reviews, id)
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveQuickTag() {
+    if (busy || !activeTarget || !rating) return
+    const entry = readReviewEntry({
+      kind: activeTarget.kind,
+      tech: activeTarget.tech,
+      zone: activeTarget.zone,
+      rating,
+    })
+    if (!entry) return
+    setBusy(true); setError(""); setFeedback("")
+    try {
+      const id = createRoutineId()
+      const reviews = await saveRoundReview(item.id, {
+        id,
+        recordedAt: Date.now(),
+        entries: [entry],
+        ...(note.trim() ? { summary: note.trim() } : {}),
+      })
+      setRating("")
+      setNote("")
+      setFeedback(`已快记：${STROKES[entry.tech].name} · ${QUICK_RATING_LABELS[entry.rating] ?? entry.rating}`)
+      onSaved(reviews, id)
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="notebook-quicklog" aria-label="局后极简快记">
+    <form className="notebook-quicklog-note" onSubmit={saveNoteOnly}>
+      <input
+        type="text"
+        aria-label="记一句实战小结"
+        value={note}
+        maxLength={maxSummaryLength}
+        disabled={busy}
+        placeholder="记一句：哪一板打出来了？哪里卡壳？"
+        onChange={event => { setNote(event.target.value); setFeedback(""); setError("") }}
+      />
+      <button type="submit" className="routine-button routine-primary" disabled={busy || !note.trim()}>
+        保存
+      </button>
+    </form>
+
+    {activeTarget && (
+      <div className="notebook-quicklog-tap">
+        <div className="notebook-quicklog-target">
+          <select
+            aria-label="选择要快记的板次"
+            value={effectiveIdx}
+            disabled={busy}
+            onChange={event => {
+              setTargetIdx(Number(event.target.value))
+              setCustomTech("")
+              setRating("")
+              setFeedback("")
+            }}
+          >
+            {branchTargets.map((target, idx) => (
+              <option key={target.board} value={idx}>
+                第 {target.board} 板 · {reviewShotLabel(target)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="改选实际动作（选填）"
+            value={customTech}
+            disabled={busy}
+            onChange={event => { setCustomTech(event.target.value); setFeedback("") }}
+          >
+            <option value="">沿用：{STROKES[selectedTarget.tech].name}</option>
+            {STROKE_GROUPS.map(group => {
+              const actor = reviewKinds[selectedTarget.kind].actor
+              const shots = group.strokes.filter(tech =>
+                strokeFitsRubber(tech, actor, item) ||
+                strokeFitsRubber(tech, actor, item, strokeFace(tech) === "fh" ? "bh" : "fh"))
+              return shots.length > 0 && <optgroup key={group.name} label={group.name}>
+                {shots.map(tech => <option key={tech} value={tech}>{STROKES[tech].name}</option>)}
+              </optgroup>
+            })}
+          </select>
+        </div>
+
+        <div className="notebook-quicklog-tags">
+          <div className="notebook-quicklog-pills" role="group" aria-label="免键盘定性快记">
+            {reviewKinds[activeTarget.kind].ratings.map(value => (
+              <button
+                key={value}
+                type="button"
+                disabled={busy}
+                aria-pressed={rating === value}
+                onClick={() => { setRating(current => current === value ? "" : value); setFeedback(""); setError("") }}
+              >
+                {QUICK_RATING_LABELS[value] ?? value}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="routine-button routine-primary" disabled={busy || !rating} onClick={saveQuickTag}>
+            保存快记
+          </button>
+        </div>
+        <small className="notebook-quicklog-hint">预填仅为快捷选择，未点选并保存不计入真实次数；定性快记不影响对手预判次数。</small>
+      </div>
+    )}
+
+    {error && <p role="alert" className="routine-error">{error}</p>}
+    {feedback && <p role="status" className="routine-feedback">{feedback}</p>}
+  </section>
 }
 
 export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved, children }) {
@@ -141,7 +316,7 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
       return
     }
     const counted = boardRows.map(([index, values]) => ({ shot: countTargets[index], values }))
-    const entries = [...draftRows, ...counted].filter(({shot,values}) => !(shot.kind === "response" && values.format === "number" &&
+    const entries = [...draftRows, ...counted].filter(({ shot, values }) => !(shot.kind === "response" && values.format === "number" &&
       values.attempts === "0" && values.successes === "0" && (games || rally || summary.trim()))).map(entryFrom)
     if (entries.some(entry => !entry)) {
       setError("请填写完整次数。次数须为整数，尝试次数至少为 1，成功次数不能超过尝试次数。")
@@ -174,18 +349,18 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
   }
 
   return <form className="routine-form" onSubmit={submit} onChangeCapture={onEdit} noValidate>
-    <label className="routine-field notebook-summary"><strong>本次实战小结</strong>
-      <textarea value={summary} onChange={event=>setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
-        disabled={busy} placeholder="哪一板打出来了？下次想改哪一点？"/>
+    <label className="routine-field notebook-summary"><strong>补充详细小结 <small>选填</small></strong>
+      <textarea value={summary} onChange={event => setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
+        disabled={busy} placeholder="结合上方逐板估率或落点补充记录"/>
     </label>
     <details className="notebook-counts">
-      <summary>补记局数与次数 <small>选填</small></summary>
+      <summary>补记局数与精确次数 <small>选填 · 计入实际次数</small></summary>
       <fieldset disabled={busy}>
         <div className="routine-review-numbers">
-          <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e=>setGames(e.target.value)}/></label>
-          <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e=>setOpportunity(e.target.value)}/></label>
+          <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e => setGames(e.target.value)}/></label>
+          <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e => setOpportunity(e.target.value)}/></label>
         </div>
-          {countTarget && <span className="routine-muted">第 {step+1} 板计入 · {reviewShotLabel(countTarget)}</span>}
+          {countTarget && <span className="routine-muted">第 {step + 1} 板实际次数计入 · {reviewShotLabel(countTarget)}</span>}
           {!countTarget && step > 0 && rallyPlan?.plan[step] &&
             <span className="routine-muted">选择这板的实际动作后可补记次数。</span>}
           {(countTarget || quick) && <ReviewNumbers kind={countTarget?.kind ?? quick.kind} allowZero
@@ -216,16 +391,19 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
     {children}
     <div className="routine-actions">
       <button type="submit" className="routine-button routine-primary" disabled={busy || !hasContent}>
-        {busy ? "正在保存…" : "保存本次实战"}
+        {busy ? "正在保存…" : "保存详细实战"}
       </button>
     </div>
   </form>
 }
 
 function reviewValue(entry) {
-  if (entry.rating !== undefined) return entry.kind === "receive" ? entry.rating : `成功率 ${entry.rating}`
-  if (entry.kind === "receive") return `${entry.count} 次`
-  return `成功 ${entry.successes} / 尝试 ${entry.attempts}（${percentFormat.format(entry.successes / entry.attempts)}）`
+  if (entry.rating !== undefined) {
+    const text = QUICK_RATING_LABELS[entry.rating] ?? entry.rating
+    return entry.kind === "receive" ? `定性 · ${text}` : `定性 · ${text}`
+  }
+  if (entry.kind === "receive") return `实际 ${entry.count} 次`
+  return `实际 ${entry.successes}/${entry.attempts}（${percentFormat.format(entry.successes / entry.attempts)}）`
 }
 
 function ReviewEntries({ entries }) {
@@ -252,20 +430,20 @@ function SavedSummary({ itemId, round, onSaved }) {
   }
   if (!edit) return <div className="notebook-saved-note">
     {round.summary && <p>{round.summary}</p>}
-    <button type="button" className="routine-text-button" onClick={()=>{
+    <button type="button" className="routine-text-button" onClick={() => {
       setError(""); setEdit({ previous: round.summary ?? "", text: round.summary ?? "" })
     }}>{round.summary ? "编辑小结" : "补写小结"}</button>
   </div>
   return <form className="routine-form" onSubmit={save}>
     <label className="routine-field">修改这次实战小结<textarea rows={3} maxLength={maxSummaryLength}
-      value={edit.text} onChange={e=>setEdit({ ...edit, text:e.target.value })} disabled={busy}/></label>
+      value={edit.text} onChange={e => setEdit({ ...edit, text: e.target.value })} disabled={busy}/></label>
     {error && <p className="routine-error" role="alert">{error}</p>}
-    <div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={()=>setEdit(null)}>取消</button>
+    <div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={() => setEdit(null)}>取消</button>
       <button className="routine-button routine-primary" disabled={busy || edit.text.trim() === edit.previous}>保存小结</button></div>
   </form>
 }
 
-export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inputRef, disabled }) {
+export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, onRate, onSaved, inputRef, disabled }) {
   const { updateRoundLastReply } = useRoutineStorage()
   const [edit, setEdit] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -302,9 +480,12 @@ export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inp
   }
 
   const field = <label className="notebook-last-reply-field">
-    <span><strong>对手接回末板</strong><small>第 {index} 板上台后的回球率</small></span>
+    <span>
+      <strong>{isPostFinal ? "对手接回末板（主观估计）" : `第 ${index + 1} 板对手回球率（主观估计）`}</strong>
+      <small>{isPostFinal ? `第 ${index} 板上台后的对手回球率 · 仅此一处填写` : "填后可推算每 100 球结果"}</small>
+    </span>
     <span className="notebook-last-reply-number">
-      <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未填"
+      <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未评"
         aria-label="对手接回末板的回球率" value={edit?.value ?? rate ?? ""} onChange={change} disabled={disabled || busy}/>
       <span aria-hidden="true">%</span>
     </span>
@@ -324,10 +505,11 @@ export function LastReplyRate({ itemId, round, index, rate, onRate, onSaved, inp
   </form>
 }
 
-function SavedRound({ itemId, round, recent, onSaved, onReplay, selected }) {
+function SavedRound({ itemId, round, recent, onSaved, onReplay, selected, showRouteBadge }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
-  const session = <><ReviewDate recordedAt={round.recordedAt}/>{round.games ? ` · ${round.games} 局` : ""}</>
+  const routeTag = showRouteBadge && round.rally ? ` · 线路 ${round.rally.route + 1}` : ""
+  const session = <><ReviewDate recordedAt={round.recordedAt}/>{routeTag}{round.games ? ` · ${round.games} 局` : ""}</>
   const excerpt = round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>
   const details = <>
     {round.entries.length > 0 && <ReviewEntries entries={round.entries}/>}
@@ -354,19 +536,29 @@ function SavedRound({ itemId, round, recent, onSaved, onReplay, selected }) {
   </article>
 }
 
-export function ReviewHistory({ item, recentlySaved, activeRound, onSaved, onReplay, listRef }) {
+export function ReviewHistory({ item, activeRoute = 0, recentlySaved, activeRound, onSaved, onReplay, listRef }) {
   const reviews = item.reviews ?? []
   if (!reviews.length) return null
+  const multiRoute = Boolean(item.steps?.[0]?.alternatives?.length)
   const totals = summarizeReviews(reviews)
-  const rounds = [...reviews].sort((a,b)=>b.recordedAt-a.recordedAt)
-  const measured = reviews.filter(r=>r.games !== undefined)
-  const games = measured.reduce((sum,r)=>sum+r.games,0)
-  const chances = measured.reduce((sum,r)=>sum+(r.opportunityGames ?? 0),0)
+  const branchRounds = multiRoute ? reviews.filter(r => r.rally?.route === activeRoute) : reviews
+  const branchTotals = multiRoute ? summarizeReviews(branchRounds) : []
+  const rounds = [...reviews].sort((a, b) => b.recordedAt - a.recordedAt)
+  const measured = reviews.filter(r => r.games !== undefined)
+  const games = measured.reduce((sum, r) => sum + r.games, 0)
+  const chances = measured.reduce((sum, r) => sum + (r.opportunityGames ?? 0), 0)
   return <section className="routine-review-history" aria-label="实战记录" tabIndex={-1} ref={listRef}>
-    <h3>实战记录 · {rounds.length} 条</h3>
-    {games > 0 && <p className="routine-muted">覆盖 {games} 局{measured.every(r=>r.opportunityGames!==undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
-    {totals.length > 0 && <details className="routine-review-totals"><summary>累计统计</summary><ReviewEntries entries={totals}/></details>}
+    <h3>全套路实战记录 · {rounds.length} 条{multiRoute ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
+    {games > 0 && <p className="routine-muted">全套路覆盖 {games} 局{measured.every(r => r.opportunityGames !== undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
+    {multiRoute && branchTotals.length > 0 && <details className="routine-review-totals">
+      <summary>本线路实际次数累计</summary>
+      <ReviewEntries entries={branchTotals}/>
+    </details>}
+    {totals.length > 0 && <details className="routine-review-totals">
+      <summary>{multiRoute ? "全套路实际次数累计" : "实际次数累计"} <small>（不含主观估率与定性评价）</small></summary>
+      <ReviewEntries entries={totals}/>
+    </details>}
     <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} itemId={item.id} round={round}
-      recent={recentlySaved === round.id} selected={activeRound === round.id} onSaved={onSaved} onReplay={onReplay}/>)}</div>
+      recent={recentlySaved === round.id} selected={activeRound === round.id} showRouteBadge={multiRoute} onSaved={onSaved} onReplay={onReplay}/>)}</div>
   </section>
 }

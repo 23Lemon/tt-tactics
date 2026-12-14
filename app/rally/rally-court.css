@@ -78,14 +78,33 @@
   align-items: center;
   pointer-events: none;
   color: #e0ece4;
-  font: 500 12px/1 system-ui, sans-serif;
+  font: 600 12px/1 system-ui, sans-serif;
   letter-spacing: 0.02em;
 }
+.tt-board .tt-lanes span {
+  transition: transform 140ms ease;
+  text-shadow: 0 1px 2px #142c24b8;
+}
+.tt-board .tt-lanes span[data-dodge='up'] {
+  align-self: start;
+  padding-top: 4px;
+}
+.tt-board .tt-lanes span[data-dodge='down'] {
+  align-self: end;
+  padding-bottom: 4px;
+}
+.tt-board .tt-lanes.me span[data-dodge='inward'] {
+  transform: translateX(26px);
+}
+.tt-board .tt-lanes.opponent span[data-dodge='inward'] {
+  transform: translateX(-26px);
+}
 .tt-board .tt-lanes.me {
-  left: 11px;
+  left: 9px;
 }
 .tt-board .tt-lanes.opponent {
-  right: 11px;
+  right: 9px;
+  text-align: right;
 }
 .tt-board .tt-foot {
   display: flex;
@@ -208,63 +227,40 @@
 .tt-frame.flight-margin {
   padding: var(--flight-padding);
 }
-
-/* The editing row keeps a single full-sized court behind the active choices. */
-.rally-turn.current {
-  isolation: isolate;
+.tt-frame.flight-margin-compact {
+  padding-block: 2.2%;
+  padding-inline: 4.5%;
 }
-.rally-turn.current > .rally-destination {
-  grid-area: 1 / 1 / 2 / -1;
+
+/* Workbench editor court sits cleanly above (mobile) or beside (desktop) the active board panel. */
+.rally-destination {
   width: 100%;
   min-width: 0;
-  z-index: 1;
-  pointer-events: none;
 }
-.rally-turn.current > .rally-card:first-child { grid-area: 1 / 1; }
-.rally-turn.current > .rally-card:nth-child(3) { grid-area: 1 / 3; }
-.rally-turn.current > .rally-arrow {
-  grid-area: 1 / 2;
-  z-index: 4;
-  color: var(--court-focus);
+.rally-destination .tt-depths {
+  width: 50%;
+  height: 18px;
+  margin-bottom: 2px;
 }
-.rally-turn.current > .rally-arrow svg { filter: drop-shadow(0 1px 1px #0a3028); }
-.rally-turn:has(.court-starter-switch) > .rally-arrow,
-.rally-turn.show-stance > .rally-arrow,
-.rally-turn.show-stance .rally-destination .tt-foot,
-.tt-board:has(.court-starter-switch) .tt-depths {
-  visibility: hidden;
+.rally-destination[data-receiver='opponent'] .tt-depths {
+  margin-left: auto;
 }
-.rally-turn.current .rally-card {
-  width: calc(100% - 12px);
-  margin-inline: 6px;
-  background: color-mix(in srgb, var(--rally-paper) 90%, transparent);
-  box-shadow: 0 3px 12px #1e322430;
-}
-.rally-card-fields :is(.rally-incoming, .rally-choice-tools, .rally-serve-settings[open]) {
-  background: var(--rally-paper);
-  border-radius: 4px;
-  padding-inline: 4px;
-}
-.rally-destination :is(.tt-aim, .court-starter-switch) { pointer-events: auto; }
-.rally-destination :is(.tt-depths, .tt-foot) { width: 50%; }
-.rally-destination[data-receiver='opponent'] :is(.tt-depths, .tt-foot) { margin-left: auto; }
-.rally-destination .tt-depths { height: 19px; margin-bottom: 0; }
 .rally-destination .tt-foot {
   justify-content: center;
   text-align: center;
-  color: var(--rally-ink);
-  min-height: 21px;
-  padding-inline: 5px;
-  border-radius: 4px;
+  color: var(--rally-muted);
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 20px;
+  margin-top: 4px;
 }
-.rally-turn.show-stance > .rally-destination { z-index: 4; }
 
-.starting-court { margin: 0 3px 12px; padding-bottom: 12px; }
-.starting-court > p {
-  margin: 0 0 28px;
+.starting-court { margin: 0 auto 12px; padding-bottom: 8px; max-width: 680px; }
+.starting-court-lead {
+  margin: 0 0 12px;
   text-align: center;
   color: var(--rally-muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 .tt-board .court-starter {
   position: absolute;
@@ -272,25 +268,21 @@
   z-index: 2;
   display: grid;
   place-content: center;
-  gap: 3px;
+  gap: 5px;
   border: 0;
   border-radius: 0;
-  padding: 4px;
+  padding: 6px;
   color: var(--court-chalk);
   background: transparent;
   text-align: center;
 }
 .tt-board .court-starter.opponent { inset: 0 0 0 50%; }
-.court-starter:hover, .court-starter:focus-visible { background: #ffffff19; }
+.court-starter:hover, .court-starter:focus-visible { background: #ffffff1f; }
 .tt-board .court-starter:focus-visible { outline-color: var(--court-focus); outline-offset: -5px; }
-.court-starter strong, .court-starter small { background: var(--court-felt); border-radius: 3px; }
-.court-starter-initial strong { padding-inline: 4px; font-size: 19px; }
-.court-starter-initial small { padding-inline: 4px; color: var(--court-track); font-size: 12px; }
+.court-starter strong, .court-starter small { background: var(--court-felt); border-radius: 4px; }
+.court-starter-initial strong { padding: 2px 8px; font-size: 17px; font-weight: 600; }
+.court-starter-initial small { padding: 1px 6px; color: var(--court-track); font-size: 12px; font-weight: 400; }
 .court-starter-switch strong { padding: 4px 7px; border: 1px solid #9dbeb0; font-size: 14px; }
-
-@media (max-width: 350px) {
-  .rally-turn.current .rally-card { width: calc(100% - 8px); margin-inline: 4px; }
-}
 
 .notebook-flight > :not(:first-child) {
   margin-top: 8px;

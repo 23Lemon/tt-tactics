@@ -122,7 +122,8 @@ function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, obser
         if (!path) return null
         const selected = i === active
         const rate = ratedShots?.[i]?.estimatedRate
-        const ink = ratedShots ? rateColor(rate) : selected ? 'var(--tt-active)' : 'var(--tt-line)'
+        const mine = shot.receiver === 'opponent'
+        const ink = ratedShots ? rateColor(rate, mine) : selected ? 'var(--tt-active)' : 'var(--tt-line)'
         const k = Math.floor((path.length - 1) * 0.62)
         const a = path[k],
           b = path[k + 1]
@@ -236,21 +237,29 @@ export function RallyCourt({
       delta = e.shiftKey ? 0.01 : 0.04
     onAim(halfToPoint(clamp(p.u + d[0] * delta), clamp(p.v + d[1] * delta), receiver, hands))
   }
-  const space = flightMargin && full ? margin : 0
+  const compactMargin = flightMargin === 'compact' && full
+  const space = flightMargin && full ? (compactMargin ? 20 : margin) : 0
   const second = rebound?.at(-1)
+  const reboundPrev = rebound?.length > 1 ? rebound.at(-2) : null
+  const secondOutside = Boolean(second && (second[0] < 0 || second[0] > width || second[1] < 0 || second[1] > height))
   const viewBox = portrait ? `0 0 ${height} ${span}` : `${from} 0 ${span} ${height}`
   const courtAspect = portrait ? [height, span] : [span, height]
   const sideLabel = name => <span key={name}>{sideName[name]} <small>{handName(playerHand(name, hands))}</small></span>
   const pins = []
   const selectablePins = new Map()
+  const pinMeta = []
   shots.forEach((s, i) => {
     if (!full && s.receiver !== side) return
     const fallback = !s.point && reference?.shots[i]
     const p = position(fallback || s, hands)
     if (!p) return
     const rate = s.estimatedRate
+    const mine = s.receiver === 'opponent'
     const selected = i === active
-    const rateLabel = showRates ? (rate == null ? '，未评' : `，估计成功率 ${rate}%`) : ''
+    const hasBadge = selected && showRates && rate != null
+    const badgeBelow = p[1] < height * 0.16
+    pinMeta.push({ x: p[0], y: p[1], hasBadge, badgeBelow })
+    const rateLabel = showRates ? (rate == null ? '，未评' : `，${mine ? '我方上台率' : '对手回球率'} ${rate}%`) : ''
     const pin = {
       index: i,
       selected,
@@ -263,7 +272,7 @@ export function RallyCourt({
         style: {
           left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
           top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
-          ...(showRates ? { '--tt-pin-color': rateColor(rate) } : {}),
+          ...(showRates ? { '--tt-pin-color': rateColor(rate, mine) } : {}),
         },
         'data-shot': i,
         'data-approx': Boolean(fallback || s.approx),
@@ -279,10 +288,30 @@ export function RallyCourt({
       selectablePins.set(key, group)
     } else pins.push(pin)
   })
+  function laneDodge(sideKey, rowIndex) {
+    const labelX = sideKey === 'me' ? 18 : width - 18
+    const rowTop = (height * rowIndex) / 3
+    const rowMid = rowTop + height / 6
+    const near = pinMeta.filter(pin => {
+      if (Math.abs(pin.x - labelX) >= 44) return false
+      if (Math.abs(pin.y - rowMid) < 26) return true
+      if (pin.hasBadge) {
+        const badgeY = pin.badgeBelow ? pin.y + 18 : pin.y - 18
+        return Math.abs(badgeY - rowMid) < 22
+      }
+      return false
+    })
+    if (!near.length) return undefined
+    const hasTop = near.some(pin => pin.y < rowMid || (pin.hasBadge && !pin.badgeBelow && pin.y - 18 < rowMid))
+    const hasBottom = near.some(pin => pin.y >= rowMid || (pin.hasBadge && pin.badgeBelow && pin.y + 18 >= rowMid))
+    if (hasTop && hasBottom) return 'inward'
+    return hasBottom ? 'up' : 'down'
+  }
+  const padPct = compactMargin ? 4.8 : (100 * space) / (courtAspect[0] + 2 * space)
   return (
     <div
       className="tt-board"
-      style={{ '--tt-aspect': courtAspect.join(' / '), '--flight-padding': (100 * space) / (courtAspect[0] + 2 * space) + '%' }}
+      style={{ '--tt-aspect': courtAspect.join(' / '), '--flight-padding': padPct + '%' }}
       data-rally-court=""
       data-side={side}
       data-receiver={receiver}
@@ -293,13 +322,13 @@ export function RallyCourt({
       {labelSides && (
         <div className="tt-top">{(portrait ? ['opponent'] : full ? sides : [side]).map(sideLabel)}</div>
       )}
-      {(!full || (editing && !flightMargin)) && (
+      {(!full || editing) && (
         <div className="tt-depths" aria-hidden="true">
           <span>{receiver === 'me' ? '长' : '短'}</span>
           <span>{receiver === 'me' ? '短' : '长'}</span>
         </div>
       )}
-      <div className={space ? 'tt-frame flight-margin' : 'tt-frame'}>
+      <div className={space ? `tt-frame flight-margin${compactMargin ? ' flight-margin-compact' : ''}` : 'tt-frame'}>
         <div className="tt-plane">
           <svg
             className="tt-map"
@@ -363,9 +392,16 @@ export function RallyCourt({
                   </circle>
                 )}
                 {second && (
-                  <circle cx={second[0]} cy={second[1]} r="2.1" fill="var(--tt-ball)" stroke="var(--tt-ink)">
-                    <title>后续落点</title>
+                  <circle cx={second[0]} cy={second[1]} r="2.2" fill="var(--tt-ball)" stroke="var(--tt-ink)" strokeWidth="0.9">
+                    <title>{secondOutside ? '台外二跳/出边投影' : '二跳留台落点'}</title>
                   </circle>
+                )}
+                {secondOutside && reboundPrev && (second[0] !== reboundPrev[0] || second[1] !== reboundPrev[1]) && (
+                  <path
+                    d="M-3.2 -2.4L2.2 0L-3.2 2.4L-1.6 0Z"
+                    fill="var(--tt-active)"
+                    transform={`translate(${second[0]} ${second[1]}) rotate(${(Math.atan2(second[1] - reboundPrev[1], second[0] - reboundPrev[0]) * 180) / Math.PI})`}
+                  />
                 )}
                 {target && (
                   <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)" strokeDasharray="1.5 1.5">
@@ -381,8 +417,8 @@ export function RallyCourt({
           </svg>
           {!portrait && !illustrated && !sideControls && sidesWithLabels.map((s) => (
             <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
-              {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l) => (
-                <span key={l}>{laneName[l]}</span>
+              {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l, rowIndex) => (
+                <span key={l} data-dodge={laneDodge(s, rowIndex)}>{laneName[l]}</span>
               ))}
             </div>
           ))}
