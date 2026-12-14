@@ -16,7 +16,9 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
   const hasAlternatives = routes.length > 1
   const model = useMemo(() => notebookRoute(item, routeIndex), [item, routeIndex])
   const active = Math.min(step, model.shots.length - 1)
-  const title = routineCardTitle(item.mode, routes[routeIndex][0])
+  const [includeRates, setIncludeRates] = useState(false)
+  const showRates = includeRates && model.showRates
+  const title = routineCardTitle(item.mode, routes[routeIndex][0], item.title)
   const label = `第${active + 1}板 · ${model.shots[active].name} · ${zoneName(model.shots[active].zone)}`
 
   useEffect(() => {
@@ -28,7 +30,7 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
           title,
           subtitle: [item.mode === "serve" ? "我发球" : "我接发", item.category || "未分类",
             item.status === "using" ? "在用" : "想练", hasAlternatives && `线路 ${routeIndex + 1} / ${routes.length}`].filter(Boolean).join(" · "),
-          ...model, active, label,
+          ...model, showRates, active, label,
         })
         if (cancelled) return
         url = URL.createObjectURL(blob)
@@ -46,17 +48,18 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
       cancelled = true
       if (url) URL.revokeObjectURL(url)
     }
-  }, [item, model, active, label, title, routeIndex, hasAlternatives, routes.length])
+  }, [item, model, showRates, active, label, title, routeIndex, hasAlternatives, routes.length])
 
   return <div className="routine-card-preview">
     <div className="routine-card-court-source" aria-hidden="true" ref={court}>
       <RallyCourt hands={item} shots={model.shots} active={active} origin={model.origin}
-        showRates={model.showRates} label={label}/>
+        showRates={showRates} label={label}/>
     </div>
     {hasAlternatives && <label className="routine-field routine-card-route">
       <span>选择线路</span>
       <select value={routeIndex} onChange={event => {
         setPreview(null)
+        setIncludeRates(false)
         setStep(0)
         setRouteIndex(Number(event.target.value))
       }}>
@@ -64,6 +67,12 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
           线路 {index + 1} · {responseRouteLabel(route.slice(1), item)}
         </option>)}
       </select>
+    </label>}
+    {model.showRates && <label className="routine-check">
+      <input type="checkbox" checked={includeRates} onChange={event => {
+        setPreview(null)
+        setIncludeRates(event.target.checked)
+      }}/>在图片中附上最近一次逐板估计
     </label>}
     {!preview && <p className="routine-muted" role="status">正在生成图片…</p>}
     {preview?.error && <p className="routine-error" role="alert">{preview.error}</p>}

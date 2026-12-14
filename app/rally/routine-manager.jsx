@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
-import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { playerEquipment, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { routeCountSummary } from "./rally-domain.mjs"
 import { createRoutineId } from "./routine-id.mjs"
@@ -40,6 +40,7 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
   const titleId = useId()
   useEffect(() => {
     const dialog = element.current
+    const opener = document.activeElement
     dialog.showModal()
     const viewport = window.visualViewport
     let frame
@@ -73,6 +74,7 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
       viewport?.removeEventListener("scroll", fitViewport)
       dialog.removeEventListener("focusin", fitViewport)
       if (dialog.open) dialog.close()
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
     }
   }, [])
   return <dialog ref={element} className={`routine-modal ${className}${wide ? " routine-wide" : ""}`} aria-labelledby={titleId}
@@ -186,7 +188,7 @@ export function ImportRoutineDialog({ close, onImported }) {
       saveSingle={(item, newId) => saveRoutine(item, { newId })} restoreBackup={restoreRoutineLibrary} createImportId={createRoutineId}
       previewRoutine={item => <div className="routine-import-preview">
         <strong>{item.title}</strong>
-        <p className="routine-muted">{modeNames[item.mode]} · 我方{handName(item.myHand)} · 对手{handName(item.hand)}</p>
+        <p className="routine-muted">{modeNames[item.mode]} · 我方 {playerEquipment(item, "me")} · 对手 {playerEquipment(item, "opponent")}</p>
         <RouteSummary item={item}/>
         {item.note && <p className="routine-note">{item.note}</p>}
       </div>}/>
@@ -456,6 +458,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onN
           <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
         </section>
         {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
+          onMetadataSaved={record => setRecords(previous => previous.map(r => r.id === record.id ? { ...r, ...record, reviews: r.reviews } : r))}
           onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex,step)=>setOverlay({type,item:selected,routeIndex,step})}
           onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>

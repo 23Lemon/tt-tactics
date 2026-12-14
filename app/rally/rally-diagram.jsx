@@ -112,7 +112,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
     ? '选择发球手法与旋转后点选落点'
     : !draft.setup.spin
     ? '选择旋转后点选落点'
-    : index === 0 ? '点对手半台选发球落点' : '先选一项接法，再点球台微调落点'
+    : index === 0 ? '点对手半台选发球落点' : `第${index + 1}板 · 待选接法`
   function aim(point) {
     const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
@@ -130,7 +130,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
         presentation="editor"
         labelSides={false}
         label={label}
-        flightMargin={showStance ? true : 'compact'}
+        flightMargin
         onAim={canAim ? aim : undefined}
       />
     </div>
@@ -205,12 +205,11 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
       </dl>}
       {next?.floor && (
         <p>
-          空心点为预计落地处 · 距台边{' '}
-          {Math.hypot(
+          空心点距台边{' '}
+          {Math.round(100 * Math.hypot(
             Math.max(0, Math.abs(next.point[0]) - COURT.halfWidth),
             Math.max(0, Math.abs(next.point[1]) - COURT.halfLength)
-          ).toFixed(1)}{' '}
-          米（台外压缩显示）
+          ))} cm <span style={{ whiteSpace: 'nowrap' }}>（台外压缩显示）</span>
         </p>
       )}
       {focus > 0 && original?.valid && (

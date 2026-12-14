@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import test from 'node:test'
 import {
   addFinalShot,
+  appendStep,
+  getShotExplanation,
   addRoute,
   buildRoutineSteps,
   cancelFinalShot,
@@ -22,6 +24,7 @@ import {
   toRoutinePayload,
   updateServe,
 } from './rally-domain.mjs'
+import { assessRubberFit, playerEquipment, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { rateColor } from './shot-rate.mjs'
 import { estimateRoutinePoint } from '../../lib/table-tennis/routine-point-estimate.mjs'
 import {
@@ -232,4 +235,30 @@ test('历史推荐回归 2：逆旋侧下 (depth 0.31, lateral -0.44 → -0.90) 
     assert.ok(hasEarlyPush, `lateral=${lateral}: expected early push/touch, got ${techs.join(', ')}`)
     assert.ok(hasUnderLoop, `lateral=${lateral}: expected underspin loop/banana, got ${techs.join(', ')}`)
   }
+})
+
+test('同手与异手的接发及续板说明按实际击球方指明落点和下一板防守人', () => {
+  for (const [mode, hand] of [['serve', 'right'], ['receive', 'left']]) {
+    let draft = updateServe(createDraft(mode, 'right', hand), { family: 'hook', spin: 'sideUnder', zone: 'fh-short' })
+    for (let i = 1; i < 5; i++) {
+      if (i >= stepCount(mode)) draft = appendStep(draft)
+      const options = getSuggestions(draft, i)
+      draft = chooseStroke(draft, i, options[0])
+      const ball = getAnalysis(draft)[i]
+      const advice = getShotExplanation(draft, i)
+      const mine = mode === 'serve' ? i % 2 === 0 : i % 2 === 1
+      assert.ok(advice.where.includes((mine ? '对手' : '我方') + zoneName(ball.zone)))
+      assert.ok(advice.nextBoardWatch.startsWith(mine ? '我方' : '对手'))
+      assert.doesNotMatch(advice.summary, /留台|对方/)
+    }
+  }
+})
+
+test('异胶面说明区分倒板与取消倒板，已存套路和实战沿用当时配置', () => {
+  const rubbers = { me: { bh: 'longOx' } }
+  const item = { myHand: 'left', steps: [{ rubbers }] }
+  assert.equal(playerEquipment(item, 'me'), '左手 · 反胶/长胶单胶皮')
+  assert.equal(playerEquipment({ myHand: 'left', plan: item.steps }, 'me'), playerEquipment(item, 'me'))
+  assert.match(assessRubberFit('bhPushControl', 'me', item).reason, /可倒板改用正手面反胶/)
+  assert.match(assessRubberFit('fhPushControl', 'me', item, { face: 'bh' }).reason, /取消倒板，改用正手面反胶/)
 })

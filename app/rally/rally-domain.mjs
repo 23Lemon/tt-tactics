@@ -460,7 +460,7 @@ export function previewFinalShot(draft, option, preferredRoute = draft.routeInde
     ?? routes.find(({ shot }) => shot.tech === option.tech)
   if (existing) {
     const next = selectTail(draft, routeTails(draft), existing.route, index)
-    return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, label: option.label }) : next
+    return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, ...option }) : next
   }
   if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES)
     throw new TypeError(`每个套路最多保存 ${MAX_SERVE_ROUTES} 条线路。`)
