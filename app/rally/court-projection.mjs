@@ -38,3 +38,51 @@ export function clipRebound(points, box) {
   }
   return { points, clipped: false }
 }
+
+// Keep original indices for the shot numbers, tracks and landing pins.
+export function courtLayers({ editing, active, aiming, placed, stance, overview }) {
+  return {
+    first: editing && !overview ? Math.max(0, active - 2) : 0,
+    guides: stance || overview || (!editing && !aiming) ? 'off' : placed ? 'quiet' : 'ready',
+  }
+}
+
+// Use the crossing segment's tangent. A fixed sample index can put the arrow
+// underneath the net, especially when contact is far behind the end line.
+export function directionArrow(path) {
+  const start = path[0][0], end = path.at(-1)[0]
+  const net = width / 2
+  const preferred = start + .62 * (end - start)
+  const beforeNet = net - Math.sign(end - start) * 22
+  const room = x => Math.abs(x - net) > 12 && x > 10 && x < width - 10 &&
+    Math.min(start, end) < x && x < Math.max(start, end)
+  const x = room(preferred) ? preferred : room(beforeNet) ? beforeNet : preferred
+  for (let i = 1; i < path.length; i++) {
+    const [ax, ay] = path[i - 1], [bx, by] = path[i]
+    const dx = bx - ax, dy = by - ay
+    if (dx === 0 && dy === 0) continue
+    const t = dx ? (x - ax) / dx : .62
+    if (t >= 0 && t <= 1) return { x: ax + t * dx, y: ay + t * dy, angle: Math.atan2(dy, dx) * 180 / Math.PI }
+  }
+  return null
+}
+
+// Only displace labels, never the world coordinates or the hit targets.
+export function pinOffsets(points, width, height) {
+  const occupied = []
+  const offsets = new Map()
+  for (const { index, x, y } of points.slice().reverse()) {
+    const dx = x < width / 2 ? 1 : -1
+    const dy = y < height / 2 ? 1 : -1
+    const choices = [[0, 0], [24 * dx, 0], [0, 24 * dy], [-24 * dx, 0], [0, -24 * dy],
+      [20 * dx, 20 * dy], [20 * dx, -20 * dy], [-20 * dx, 20 * dy], [-20 * dx, -20 * dy]]
+    const offset = choices.find(([u, v]) =>
+      (!u || (x + u >= 10 && x + u <= width - 10)) &&
+      (!v || (y + v >= 10 && y + v <= height - 10)) &&
+      occupied.every(([a, b]) => Math.hypot(x + u - a, y + v - b) >= 22))
+    if (!offset) continue
+    occupied.push([x + offset[0], y + offset[1]])
+    if (offset[0] || offset[1]) offsets.set(index, offset)
+  }
+  return offsets
+}

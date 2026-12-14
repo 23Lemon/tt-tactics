@@ -1,6 +1,6 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import './rally-court.css'
-import { clipRebound, flightInsets, projectWorld } from './court-projection.mjs'
+import { clipRebound, courtLayers, directionArrow, flightInsets, pinOffsets, projectWorld } from './court-projection.mjs'
 export { projectWorld }
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
@@ -48,7 +48,7 @@ function Net({ mesh }) {
     </g>
   )
 }
-function Table({ id, activeZone, goal, showGrid }) {
+function Table({ id, activeZone, goal, guideStart }) {
   return (
     <>
       <defs>
@@ -58,10 +58,10 @@ function Table({ id, activeZone, goal, showGrid }) {
         </pattern>
       </defs>
       <rect width={width} height={height} fill="var(--tt-cloth)" />
-      {activeZone && <rect {...activeZone} fill="#506e58" opacity=".52" />}
-      {showGrid && <path
+      {activeZone && <rect {...activeZone} className="tt-zone" fill="#77977e" />}
+      {guideStart != null && <path
         className="tt-grid"
-        d={`M${half / 2} 0V${height} M${half * 1.5} 0V${height} M0 ${height / 3}H${width} M0 ${(height * 2) / 3}H${width}`}
+        d={`M${guideStart + half / 2} 0V${height} M${guideStart} ${height / 3}h${half} M${guideStart} ${(height * 2) / 3}h${half}`}
       />}
       <CourtMarkings width={width} height={height}/>
       {goal && (
@@ -100,10 +100,11 @@ function LandingSpread({ points }) {
   )
 }
 
-function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, observations }) {
+function Trails({ shots, first = 0, active, hands, origin, tracks, ratedShots, layer, observations }) {
   return (
     <g data-layer={layer}>
       {shots.map((shot, i) => {
+        if (i < first) return null
         const end = position(shot, hands)
         const start = i ? position(shots[i - 1], hands) : origin
         const track = tracks?.[i]
@@ -113,27 +114,21 @@ function Trails({ shots, active, hands, origin, tracks, ratedShots, layer, obser
         const rate = ratedShots?.[i]?.estimatedRate
         const mine = shot.receiver === 'opponent'
         const ink = ratedShots ? rateColor(rate, mine) : selected ? 'var(--tt-active)' : 'var(--tt-line)'
-        const k = Math.floor((path.length - 1) * 0.62)
-        const a = path[k],
-          b = path[k + 1]
-        const dx = b[0] - a[0],
-          dy = b[1] - a[1]
-        const x = a[0] + dx * 0.62,
-          y = a[1] + dy * 0.62
+        const arrow = directionArrow(path)
         // Keep the entire planned route visible, even across gaps in actual observations.
         const behindActual = layer === 'plan' && observations[i]?.point && observations[i - 1]?.point
         return (
-          <g key={i} data-segment={i} data-rate={rate} style={{ color: ink }} opacity={behindActual ? 0.52 : undefined}>
+          <g key={i} data-segment={i} data-history={layer === 'route' && !ratedShots && !selected || undefined} data-rate={rate} style={{ color: ink }} opacity={behindActual ? 0.52 : undefined}>
             <polyline
               className={'tt-path' + (selected ? ' tt-selected' : '')}
               points={path.map((p) => p.join(',')).join(' ')}
-              strokeDasharray={layer === 'plan' || shot.approx || shots[i - 1]?.approx ? '4 3' : undefined}
+              strokeDasharray={layer === 'plan' ? '4 3' : undefined}
             />
-            {(dx !== 0 || dy !== 0) && (
+            {arrow && (
               <path
-                d="M-3 -3L3 0L-3 3L-1.5 0Z"
+                d={selected ? 'M-4 -3.8L4 0L-4 3.8L-2 0Z' : 'M-3 -3L3 0L-3 3L-1.5 0Z'}
                 fill="currentColor"
-                transform={`translate(${x} ${y}) rotate(${(Math.atan2(dy, dx) * 180) / Math.PI})`}
+                transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle})`}
               />
             )}
           </g>
@@ -171,6 +166,30 @@ function OverlappingPins({ pins, onSelect }) {
 }
 
 // 页面传入板次、数据和回调。坐标投影、球网、球路和输入行为由这里统一处理。
+function FlightPins({ pins }) {
+  const layer = useRef(null)
+  const [size, setSize] = useState(null)
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect))
+    observer.observe(layer.current)
+    return () => observer.disconnect()
+  }, [])
+  const offsets = size && pinOffsets(pins.map(pin => ({
+    index: pin.index,
+    x: parseFloat(pin.common.style.left) * size.width / 100,
+    y: parseFloat(pin.common.style.top) * size.height / 100,
+  })), size.width, size.height)
+  return <div className="tt-flight-pins" ref={layer}>
+    {pins.map(pin => {
+      const offset = offsets?.get(pin.index)
+      return <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
+        {offset && <i aria-hidden="true" style={{ transform: `rotate(${Math.atan2(offset[1], offset[0])}rad)`, width: Math.hypot(...offset) }}/>}
+        <span style={offset ? { transform: `translate(${offset[0]}px, ${offset[1]}px)` } : undefined}>{pin.index + 1}</span>
+      </div>
+    })}
+  </div>
+}
+
 export function RallyCourt({
   shots,
   active,
@@ -194,6 +213,8 @@ export function RallyCourt({
   vertical = false,
   presentation = 'overview',
   sideControls,
+  stance = false,
+  overview = false,
 }) {
   const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
   const shot = shots[active]
@@ -203,6 +224,9 @@ export function RallyCourt({
   const portrait = full && vertical
   const illustrated = presentation === 'entry'
   const editing = presentation === 'editor'
+  const { first, guides } = courtLayers({
+    active, editing, aiming: Boolean(onAim), placed: Boolean(shot.point), stance, overview,
+  })
   const sidesWithLabels = full && !editing ? sides : [receiver]
   const side = full ? 'full' : receiver,
     from = full ? 0 : halfStart(side),
@@ -241,7 +265,7 @@ export function RallyCourt({
   const selectablePins = new Map()
   const pinMeta = []
   shots.forEach((s, i) => {
-    if (!full && s.receiver !== side) return
+    if (i < first || (!full && s.receiver !== side)) return
     const fallback = !s.point && reference?.shots[i]
     const p = position(fallback || s, hands)
     if (!p) return
@@ -268,7 +292,7 @@ export function RallyCourt({
         },
         'data-zero': showRates && rate === 0 || undefined,
         'data-shot': i,
-        'data-approx': Boolean(fallback || s.approx),
+        'data-plan': Boolean(fallback) || undefined,
         'data-x': p[0],
         'data-y': p[1],
       },
@@ -310,6 +334,7 @@ export function RallyCourt({
       data-orientation={portrait ? 'vertical' : undefined}
       data-active={active}
       data-presentation={presentation}
+      data-guides={guides}
     >
       {labelSides && (
         <div className="tt-top">{(portrait ? ['opponent'] : full ? sides : [side]).map(sideLabel)}</div>
@@ -338,8 +363,8 @@ export function RallyCourt({
             <g transform={portrait ? `translate(0 ${span}) rotate(-90)` : undefined}>
               {illustrated && <CourtUndercarriage width={width} height={height}/>}
               <g clipPath={`url(#${id}view)`}>
-                <Table id={id} activeZone={zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)}
-                  showGrid={presentation === 'overview' || flightMargin || Boolean(onAim)}/>
+                <Table id={id} activeZone={guides !== 'off' && zone} goal={goal && zoneRect(goal.receiver, goal.zone, hands)}
+                  guideStart={guides === 'off' ? null : halfStart(receiver)}/>
                 {illustrated && <CourtHiddenLeg width={width}/>}
 
                 <LandingSpread points={spread} />
@@ -356,6 +381,7 @@ export function RallyCourt({
                 )}
                 <Trails
                   shots={shots}
+                  first={first}
                   active={active}
                   hands={hands}
                   origin={origin}
@@ -368,27 +394,27 @@ export function RallyCourt({
                     points={rebound.map((p) => p.join(',')).join(' ')}
                     fill="none"
                     stroke="var(--tt-active)"
-                    strokeWidth="1.2"
+                    className="tt-extension" strokeWidth="1.3"
                     vectorEffect="non-scaling-stroke"
                     strokeDasharray="3 3"
                   />
                 )}
-                {space && origin && (
-                  <circle cx={origin[0]} cy={origin[1]} r="2.7" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                {space && first === 0 && origin && (
+                  <circle cx={origin[0]} cy={origin[1]} r="2.7" fill={active === 0 ? 'var(--tt-active)' : 'var(--tt-line)'} stroke="var(--tt-ink)">
                     <title>发球触球点</title>
                   </circle>
                 )}
                 {bounce && (
-                  <circle cx={bounce[0]} cy={bounce[1]} r="1.8" fill="var(--tt-active)" stroke="var(--tt-ink)">
+                  <circle cx={bounce[0]} cy={bounce[1]} r="1.8" fill={active === 0 ? 'var(--tt-active)' : 'var(--tt-line)'} stroke="var(--tt-ink)">
                     <title>发球本方第一跳</title>
                   </circle>
                 )}
                 {second && !clipped && (
-                  <circle cx={second[0]} cy={second[1]} r="2.2" fill="var(--tt-ball)" stroke="var(--tt-ink)" strokeWidth="0.9">
+                  <circle cx={second[0]} cy={second[1]} r="2.5" fill="none" stroke={secondOutside ? 'var(--tt-ink)' : 'var(--tt-active)'} strokeWidth="1.1">
                     <title>{secondOutside ? '台外二跳/出边投影' : '二跳台内落点'}</title>
                   </circle>
                 )}
-                {secondOutside && reboundPrev && (second[0] !== reboundPrev[0] || second[1] !== reboundPrev[1]) && (
+                {clipped && reboundPrev && (second[0] !== reboundPrev[0] || second[1] !== reboundPrev[1]) && (
                   <path
                     d="M-3.2 -2.4L2.2 0L-3.2 2.4L-1.6 0Z"
                     fill="var(--tt-active)"
@@ -396,7 +422,7 @@ export function RallyCourt({
                   />
                 )}
                 {target && (
-                  <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)" strokeDasharray="1.5 1.5">
+                  <circle cx={target[0]} cy={target[1]} r="4" fill="none" stroke="var(--tt-mark)">
                     <title>计划落点</title>
                   </circle>
                 )}
@@ -428,7 +454,7 @@ export function RallyCourt({
               }，方向键微调`}
             />
           )}
-          {pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
+          {space && !showRates && !onSelect ? <FlightPins pins={pins}/> : pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
             <span>{pin.index + 1}</span>{pin.score}
           </div>)}
           {[...selectablePins].map(([key, group]) => {

@@ -7,7 +7,7 @@ import { secondBounceDescription, spinDescription } from '../../lib/table-tennis
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
 import { Modal, RouteSummary } from '../routine-controls.jsx'
-import { FlightDetails, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
+import { FlightDetails, FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../use-preferences.js'
 import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRoute, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
@@ -980,7 +980,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const saveDraft = { mode, myHand: draft.myHand, hand: draft.hand, steps: buildRoutineSteps(draft), ...(draft.saved ? { id: draft.saved.id, revision: draft.saved.revision, title: draft.saved.title, note: draft.saved.note, category: draft.saved.category, status: draft.saved.status } : {}) }
   const focus = focusedStep(editingDraft)
   const courtIndex = draft.active >= 0 ? draft.active : Math.max(0, focus)
-  const projected = dialog === 'court' && adjustment === 'fixed' ? getAnalysis(editingDraft, 'fixed').slice(0, focus + 1) : editingResults.slice(0, focus + 1)
   const idea = dialog === 'idea-preview' ? previewIdea : null
   const ideaResults = idea ? getAnalysis(idea) : null
   const shouldStickyCourt = !keyboardOpen
@@ -1262,15 +1261,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     {dialog === 'court' && <Modal title={aiming ? '球路详情 · 预览' : '球路详情'} close={() => setDialog(null)} wide>
       {multiRoute && !aiming && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}
       <div className="rally-full-court">
-        <FlightDetails
-          key={`${mode}/${draft.routeIndex}/${focus}`}
-          draft={editingDraft}
-          focus={focus}
-          results={projected}
-          original={editingResults[focus]}
-          adjustment={adjustment}
-          setAdjustment={setAdjustment}
-        />
+        <FlightReview key={`${mode}/${editingDraft.routeIndex}/${focus}`} draft={editingDraft}/>
       </div>
     </Modal>}
     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}>

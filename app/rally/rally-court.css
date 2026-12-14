@@ -2,7 +2,7 @@
   --tt-cloth: var(--court-felt, #1b2521);
   --tt-mark: var(--court-chalk, #e3ece5);
   --tt-grid: #6f8278;
-  --tt-line: var(--court-track, #a5b9ac);
+  --tt-line: #d8e7df;
   --tt-active: var(--court-focus, #ffd177);
   --tt-ball: #fffef9;
   --tt-ink: #19291f;
@@ -58,8 +58,19 @@
 }
 .tt-board .tt-grid {
   stroke: var(--tt-grid);
-  stroke-width: 0.72;
-  stroke-dasharray: 2.3 3.3;
+  stroke-width: 0.85;
+  opacity: .88;
+}
+.tt-board .tt-zone { opacity: .3; }
+.tt-board[data-guides='quiet'] .tt-grid { opacity: .32; }
+.tt-board[data-guides='quiet'] .tt-zone { opacity: .16; }
+.tt-board .tt-plane:has(.tt-aim:is(:active, :focus-visible)) .tt-grid { opacity: .95; }
+.tt-board .tt-plane:has(.tt-aim:is(:active, :focus-visible)) .tt-zone { opacity: .32; }
+@media (prefers-reduced-motion: no-preference) {
+  .tt-board :is(.tt-grid, .tt-zone) { transition: opacity 100ms ease; }
+}
+.tt-board [data-history] {
+  opacity: .73;
 }
 .tt-board .tt-path {
   stroke: currentColor;
@@ -160,22 +171,23 @@
   width: 20px;
   height: 20px;
   background: var(--tt-cloth);
-  border: 1.5px solid var(--tt-pin-color, var(--tt-active));
+  border: 1.5px solid var(--tt-pin-color, var(--tt-line));
   border-radius: 50%;
-  color: var(--tt-pin-color, var(--tt-active));
+  color: var(--tt-pin-color, var(--tt-line));
   font: 650 12px/1 system-ui, sans-serif;
 }
-.tt-board .tt-pin[data-approx='true'] span {
+.tt-board .tt-pin[data-plan='true'] span {
   border-style: dashed;
 }
 .tt-board .tt-pin[aria-pressed='true'] span,
 .tt-board .tt-pin.tt-current span {
   background: var(--tt-pin-color, var(--tt-active));
-  border-color: var(--tt-cloth);
   color: var(--tt-ink);
-  outline: 1px solid var(--tt-pin-color, var(--tt-active));
-  outline-offset: 1px;
+  width: 22px;
+  height: 22px;
+  border: 0;
 }
+.tt-board .tt-pin.tt-current { z-index: 3; }
 .tt-board .tt-pin:not(button) {
   pointer-events: none;
 }
@@ -186,7 +198,7 @@
     margin: -22px 0 0 -22px;
   }
 }
-.tt-board .tt-pin-group span {
+.tt-board .tt-pin.tt-pin-group span {
   width: max-content;
   min-width: 24px;
   padding-inline: 4px;
@@ -331,7 +343,73 @@
 }
 .tt-board[data-orientation='vertical'] .tt-lanes.opponent { inset: 8px 0 auto; }
 .tt-board[data-orientation='vertical'] .tt-lanes span { transform: none; padding: 2px; }
-.tt-board[data-orientation='vertical'] .tt-lanes.me span[data-inset] { transform: translateY(-24px); }
-.tt-board[data-orientation='vertical'] .tt-lanes.opponent span[data-inset] { transform: translateY(24px); }
+.tt-board[data-orientation='vertical'] .tt-lanes span[data-inset] {
+  color: var(--tt-ink);
+  background: #ffffffeb;
+  text-shadow: none;
+  border-radius: 3px;
+}
+.tt-board[data-orientation='vertical'] .tt-lanes.me span[data-inset] { transform: translateY(30px); }
+.tt-board[data-orientation='vertical'] .tt-lanes.opponent span[data-inset] { transform: translateY(-30px); }
 .tt-board[data-orientation='vertical'] .tt-foot { justify-content: center; }
 .tt-board .tt-pin[data-zero='true'] span { --tt-pin-color: #ffba68; }
+
+.rally-review-steps {
+  display: flex;
+  justify-content: center;
+  margin: 0 auto 10px;
+  max-width: 380px;
+}
+.rally-review-steps button {
+  flex: 1;
+  min-width: 0;
+  max-width: 44px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 600;
+  color: var(--rally-muted);
+}
+.rally-review-steps button[aria-current] {
+  background: var(--rally-accent);
+  color: white;
+}
+.rally-flight-key {
+  display: flex;
+  justify-content: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--court-felt, #22483e);
+  color: #f7fbf9;
+  font-size: 12px;
+}
+.rally-flight-key span { display: inline-flex; align-items: center; gap: 5px; }
+.rally-flight-key span::before {
+  content: '';
+  width: 19px;
+  border-top: 1.5px solid #bbd0c6;
+}
+.rally-flight-key span:nth-child(2)::before { border-top: 3px solid var(--court-focus, #ffd177); }
+.rally-flight-key span:last-child::before { border-top: 1.5px dashed var(--court-focus, #ffd177); }
+
+.tt-flight-pins { position: absolute; inset: 0; pointer-events: none; }
+.tt-flight-pins .tt-pin i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 1px;
+  background: var(--tt-line);
+  transform-origin: left center;
+}
+.tt-flight-pins .tt-pin i::before {
+  content: '';
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tt-line);
+  transform: translate(-50%, -40%);
+}

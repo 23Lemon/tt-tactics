@@ -11,7 +11,7 @@ import {
 } from '../../lib/table-tennis/physics.mjs'
 import { comparePlacement } from '../../lib/table-tennis/tactics.mjs'
 import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
-import { actorAt, fromRoutine, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { actorAt, focusedStep, fromRoutine, getAnalysis, getLandingView, pointToHalf } from './rally-domain.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 
 export function draftShots(draft) {
@@ -107,7 +107,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
   const canAim = ready && !showStance
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const label = shot.zone
-    ? [zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
+    ? [shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
     : !draft.setup.family
     ? '选择发球手法与旋转后点选落点'
     : !draft.setup.spin
@@ -128,6 +128,8 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
         rebound={pathOf(results[index]?.follow?.states)}
         bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
         presentation="editor"
+        stance={showStance}
+        overview={draft.active < 0}
         labelSides={false}
         label={label}
         flightMargin
@@ -135,6 +137,24 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
       />
     </div>
   )
+}
+
+// Reviewing a different shot must never change the editing step or commit a preview.
+export function FlightReview({ draft }) {
+  const [focus, setFocus] = useState(() => focusedStep(draft))
+  const [adjustment, setAdjustment] = useState('read')
+  const review = useMemo(() => ({ ...draft, active: focus, steps: draft.steps.slice(0, focus + 1) }), [draft, focus])
+  const results = getAnalysis(review, adjustment)
+  return <>
+    {draft.steps.length > 1 && <nav className="rally-review-steps" aria-label="逐板查看球路">
+      {draft.steps.map((shot, i) => <button key={i} type="button"
+        aria-label={`查看第${i + 1}板：${shotName(shot, actorAt(draft, i), draft)}`}
+        aria-current={focus === i ? 'step' : undefined}
+        onClick={() => { setAdjustment('read'); setFocus(i) }}>{i + 1}</button>)}
+    </nav>}
+    <FlightDetails key={focus} draft={review} focus={focus} results={results}
+      original={getAnalysis(review)[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/>
+  </>
 }
 
 export function FlightDetails({ draft, focus, results, original, adjustment, setAdjustment }) {
@@ -164,7 +184,7 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
   const bounceLabel = selected?.valid ? secondBounceDescription(selected) : ''
   const clearance = selected?.net?.clearance == null ? '' : clearanceDescription(selected)
   const label = selected?.valid
-    ? '第一落点 · ' + zoneName(selected.zone)
+    ? `第${focus + 1}板 · ${zoneName(selected.zone)}`
     : selected?.issue || { out: '预计出界', net: '预计下网' }[selected?.status] || '这一板前已失误'
   function replay() {
     const points = [...tracks.flatMap((t) => t || []), ...(rebound || [])]
@@ -196,6 +216,9 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
         spread={selected?.spread?.map(projectWorld)}
         label={label}
       />
+      <div className="rally-flight-key">
+        <span>前序球路</span><span>当前板</span><span>落台后延伸</span>
+      </div>
       <button type="button" className="rally-button" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
         重播球路
       </button>
@@ -209,7 +232,7 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
           {Math.round(100 * Math.hypot(
             Math.max(0, Math.abs(next.point[0]) - COURT.halfWidth),
             Math.max(0, Math.abs(next.point[1]) - COURT.halfLength)
-          ))} cm <span style={{ whiteSpace: 'nowrap' }}>（台外压缩显示）</span>
+          ))} cm
         </p>
       )}
       {focus > 0 && original?.valid && (
