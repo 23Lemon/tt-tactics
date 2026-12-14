@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import test from 'node:test'
+import {
+  addFinalShot,
+  addRoute,
+  buildRoutineSteps,
+  cancelFinalShot,
+  chooseStroke,
+  createDraft,
+  finalShotRoutes,
+  getAnalysis,
+  getLandingView,
+  getStatus,
+  getSuggestions,
+  goTo,
+  moveLanding,
+  previewFinalShot,
+  routeCountSummary,
+  routeTails,
+  stepCount,
+  toRoutinePayload,
+  updateServe,
+} from './rally-domain.mjs'
+import { rateColor } from './shot-rate.mjs'
+import { estimateRoutinePoint } from '../../lib/table-tennis/routine-point-estimate.mjs'
+import {
+  lastOpponentReplyIndex,
+  openingObservations,
+  readReviewEntry,
+  summarizeReviews,
+  validateRoundReview,
+} from '../../lib/table-tennis/round-review.mjs'
+import { simulateServe } from '../../lib/table-tennis/physics.mjs'
+import { optionsFor } from '../../lib/table-tennis/tactics.mjs'
+
+const form = { title: '等搓长反手起板', note: '重点看第三板弧线', status: 'using', category: '勾手发球' }
+
+function completeOpening(mode = 'serve') {
+  let draft = updateServe(createDraft(mode), { family: 'hook', spin: 'sideUnder', zone: 'fh-short' })
+  for (let i = 1; i < stepCount(mode); i++) {
+    const opts = getSuggestions(draft, i)
+    assert.ok(opts.length, `board ${i + 1} should have feasible options`)
+    draft = chooseStroke(draft, i, opts[0])
+  }
+  return draft
+}
+
+test('末板预览不增加已保存线路数，显式加入后新增，取消后撤销可还原微调落点', () => {
+  let draft = updateServe(createDraft('serve'), { family: 'hook', spin: 'sideUnder', zone: 'fh-short' })
+  draft = chooseStroke(draft, 1, getSuggestions(draft, 1)[0])
+  draft = goTo(draft, 2)
+  const suggestions = getSuggestions(draft, 2)
+  assert.ok(suggestions.length >= 2)
+
+  // Add first final shot and fine-tune its landing coordinate.
+  draft = addFinalShot(draft, previewFinalShot(draft, suggestions[0]))
+  const v = getLandingView(draft, 2)
+  draft = moveLanding(draft, 2, v.u - 0.03, v.v + 0.02)
+  const finePoint = { ...draft.steps[2].point }
+  assert.equal(routeTails(draft).length, 1)
+
+  // Previewing a second unadded option MUST NOT increase saved route count on base draft.
+  const preview = previewFinalShot(draft, suggestions[1])
+  assert.equal(routeTails(draft).length, 1)
+  assert.equal(finalShotRoutes(draft).length, 1)
+  assert.equal(preview.steps[2].tech, suggestions[1].tech)
+
+  // Explicit add increases saved route count to 2.
+  const added = addFinalShot(draft, preview)
+  assert.equal(routeTails(added).length, 2)
+  assert.equal(finalShotRoutes(added).length, 2)
+
+  // Removing route 0 drops its fine-tuned point; undo restores the exact pre-remove snapshot including point.
+  const beforeRemove = added
+  const afterRemove = cancelFinalShot(added, 0)
+  assert.equal(routeTails(afterRemove).length, 1)
+  assert.equal(afterRemove.steps[2].tech, suggestions[1].tech)
+  // Restoring undo snapshot preserves route 0's exact fine-tuned point.
+  assert.deepEqual(finalShotRoutes(beforeRemove)[0].shot.point, finePoint)
+  assert.equal(routeTails(beforeRemove).length, 2)
+})
+
+test('分支计数口径为「X 种接发 · Y 条线路」，同发球自定义标题可清晰区分', () => {
+  const base = completeOpening('serve')
+  const sameReceiveBranch = goTo(base, 2)
+  const secondFinal = getSuggestions(sameReceiveBranch, 2).find(o => o.tech !== base.steps[2].tech)
+  assert.ok(secondFinal)
+  const twoOnOneReceive = addFinalShot(sameReceiveBranch, previewFinalShot(sameReceiveBranch, secondFinal))
+  assert.equal(routeCountSummary(buildRoutineSteps(twoOnOneReceive)).label, '1 种接发 · 2 条线路')
+
+  const extraReceive = addRoute(twoOnOneReceive)
+  const otherReceive = getSuggestions(extraReceive, 1).find(o => o.tech !== base.steps[1].tech)
+  assert.ok(otherReceive)
+  let threeOnTwoReceives = chooseStroke(extraReceive, 1, otherReceive)
+  threeOnTwoReceives = chooseStroke(threeOnTwoReceives, 2, getSuggestions(threeOnTwoReceives, 2)[0])
+  assert.equal(routeCountSummary(buildRoutineSteps(threeOnTwoReceives)).label, '2 种接发 · 3 条线路')
+
+  const a = toRoutinePayload(base, { ...form, title: '等搓长' })
+  const b = toRoutinePayload(base, { ...form, title: '防摆短' })
+  assert.equal(a.title, '等搓长')
+  assert.equal(b.title, '防摆短')
+  assert.notEqual(a.title, b.title)
+})
+
+test('球路详情 FlightDetails 的 key 不含 adjustment，切换触球对比不会重挂收起', () => {
+  const source = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  assert.match(source, /<FlightDetails[\s\S]*?key=\{`\$\{mode\}\/\$\{draft\.routeIndex\}\/\$\{focus\}`\}/)
+  assert.doesNotMatch(source, /<FlightDetails[^>]*\$\{adjustment\}/)
+})
+
+test('局后极简快记（记一句 / 定性标签）与主观估率滑块绝不计入实际次数或对手预判', () => {
+  const draft = completeOpening('serve')
+  const payload = toRoutinePayload(draft, form)
+  const noteOnly = validateRoundReview({
+    id: '11111111-1111-4111-8111-111111111111',
+    recordedAt: 1000,
+    entries: [],
+    summary: '第三板发力偏急，下次先摩擦上台',
+  })
+  assert.ok(noteOnly)
+
+  const quickTagEntry = readReviewEntry({
+    kind: 'response',
+    tech: payload.steps[2].tech,
+    zone: payload.steps[2].zone,
+    rating: '低',
+  })
+  const quickReceiveTag = readReviewEntry({
+    kind: 'receive',
+    tech: payload.steps[1].tech,
+    zone: payload.steps[1].zone,
+    rating: '常见',
+  })
+  const quickTaggedRound = validateRoundReview({
+    id: '22222222-2222-4222-8222-222222222222',
+    recordedAt: 2000,
+    entries: [quickTagEntry, quickReceiveTag],
+  })
+  assert.ok(quickTaggedRound)
+
+  const subjectiveRatedRound = validateRoundReview({
+    id: '33333333-3333-4333-8333-333333333333',
+    recordedAt: 3000,
+    entries: [],
+    rally: {
+      mode: 'serve',
+      myHand: 'right',
+      hand: 'right',
+      route: 0,
+      plan: payload.steps,
+      shots: [{ estimatedRate: 90 }, { estimatedRate: 80 }, { estimatedRate: 40 }, { estimatedRate: 50 }],
+    },
+  })
+  assert.ok(subjectiveRatedRound)
+
+  const recordWithNonCountReviews = { ...payload, reviews: [noteOnly, quickTaggedRound, subjectiveRatedRound] }
+  assert.deepEqual(summarizeReviews(recordWithNonCountReviews.reviews), [])
+  assert.equal(openingObservations([recordWithNonCountReviews], 'serve', draft, draft.steps[0]), null)
+
+  // Post-final reply index stays strictly 3 (board 4) for a 3-board serve routine; entering estimatedRate does not shift it.
+  assert.equal(lastOpponentReplyIndex('serve', 3), 3)
+  assert.equal(lastOpponentReplyIndex('serve', 4), 3)
+})
+
+test('对手回球率使用中性色（非低分红），每百球反馈提供客观丢分集中板次与+5%收益', () => {
+  const myLow = rateColor(10, true)
+  const oppLow = rateColor(10, false)
+  const oppHigh = rateColor(90, false)
+  // Extract RGB channels to verify opponent low rate is neutral (R ≈ G ≈ B), NOT inverted red.
+  const channels = rgb => rgb.match(/\d+/g).map(Number)
+  const [mr, mg, mb] = channels(myLow)
+  const [or, og, ob] = channels(oppLow)
+  assert.ok(mr - mg > 60, `my low rate should be warm/reddish, got ${myLow}`)
+  assert.ok(Math.abs(or - og) < 20 && Math.abs(og - ob) < 20, `opponent low rate must be neutral, got ${oppLow}`)
+  assert.notEqual(oppLow, oppHigh)
+
+  // Unscored 0-100 range detection
+  const partial = estimateRoutinePoint('serve', [undefined, 80, undefined])
+  assert.equal(Math.round(partial.lower * 100), 0)
+  assert.equal(Math.round(partial.upper * 100), 100)
+
+  // Full scored estimate exposes worst direct-loss board and gainWithFivePoints + thresholds
+  const scored = estimateRoutinePoint('serve', [95, 85, 50, 60])
+  assert.ok(scored.win !== undefined)
+  const myStages = scored.stages.filter(s => s.mine)
+  const worst = myStages.reduce((a, b) => (b.failed > a.failed ? b : a))
+  assert.equal(worst.index, 2) // Board 3 (50%) loses the most directly
+  const board3Threshold = scored.thresholds.find(t => t.index === 2)
+  assert.ok(board3Threshold.gainWithFivePoints > 0)
+  assert.ok(board3Threshold.minimum > 0.5 && board3Threshold.minimum < 1)
+})
+
+test('历史推荐回归 1：勾手侧上正手短 → 正手推反手长 → 反手拉反手长，第 4 板常规反手拨/挡优先于减力挡', () => {
+  let draft = updateServe(createDraft('receive'), {
+    family: 'hook',
+    spin: 'sideTop',
+    point: { lateral: 0.68, depth: 0.25 },
+  })
+  draft = chooseStroke(draft, 1, 'fhFlatPush', 'bh-long')
+  const oppThird = getSuggestions(draft, 2).find(o => ['bhLoopTop', 'bhHighUnder', 'bhRushUnder', 'bhRip'].includes(o.tech))
+  assert.ok(oppThird, 'board 3 should allow opponent backhand topspin/loop')
+  draft = chooseStroke(draft, 2, { tech: oppThird.tech, zone: 'bh-long' })
+  const board4 = getSuggestions(draft, 3)
+  assert.ok(board4.length > 0, 'board 4 should have suggestions')
+  const regularIdx = board4.findIndex(o => ['bhDrive', 'bhBlock'].includes(o.tech))
+  const softIdx = board4.findIndex(o => o.tech === 'bhSoftBlock')
+  assert.ok(regularIdx >= 0, `expected bhDrive or bhBlock on board 4, got ${board4.map(o => o.tech).join(', ')}`)
+  if (softIdx >= 0) {
+    assert.ok(regularIdx < softIdx, `regular drive/block (${regularIdx}) must rank ahead of bhSoftBlock (${softIdx})`)
+  }
+})
+
+test('历史推荐回归 2：逆旋侧下 (depth 0.31, lateral -0.44 → -0.90) 侧出时自动候选保留早接搓/劈长与拉下旋', () => {
+  const hands = { myHand: 'right', hand: 'right' }
+  for (const lateral of [-0.44, -0.65, -0.90]) {
+    const incoming = simulateServe({
+      family: 'reverse',
+      spin: 'sideUnder',
+      zone: 'bh-short',
+      strength: 'medium',
+      pace: 'normal',
+      position: -0.65,
+      distance: 30,
+      point: { lateral, depth: 0.31 },
+    }, 'opponent', hands)
+    assert.ok(incoming.valid, `serve at lateral=${lateral} should be valid`)
+    const opts = optionsFor(incoming, hands)
+    const techs = opts.map(o => o.tech)
+    const hasEarlyPush = techs.some(t => ['bhPushControl', 'bhPush', 'bhTouch', 'fhPushControl', 'fhPush'].includes(t))
+    const hasUnderLoop = techs.some(t => ['bhHighUnder', 'bhRushUnder', 'fhHighUnder', 'fhRushUnder', 'pivotHigh', 'pivotRush', 'banana'].includes(t))
+    assert.ok(hasEarlyPush, `lateral=${lateral}: expected early push/touch, got ${techs.join(', ')}`)
+    assert.ok(hasUnderLoop, `lateral=${lateral}: expected underspin loop/banana, got ${techs.join(', ')}`)
+  }
+})

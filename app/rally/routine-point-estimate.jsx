@@ -2,11 +2,44 @@ import { useId, useRef, useState } from 'react'
 import { estimateRoutinePoint } from '../../lib/table-tennis/routine-point-estimate.mjs'
 
 const percentage = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
-const counts = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const oneDecimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 const percent = (value) => percentage.format(Math.round(value * 1000 + 1e-9) / 1000)
-const count = (value) => counts.format(value * 100)
-const balls = (value) => value == null ? '—' : count(value) + ' 球'
-const thresholdText = (minimum) => minimum === null ? '仅提高此板仍达不到' : percent(minimum)
+const count = (value) => oneDecimal.format(Math.round(value * 1000 + 1e-9) / 10)
+const balls = (value) => (value == null ? '—' : count(value) + ' 球')
+const thresholdText = (minimum) => (minimum === null ? '仅提高此板仍达不到' : percent(minimum))
+
+export function analyzeTrainingFocus(estimate, shots) {
+  if (!estimate || estimate.win === undefined) return null
+  const myStages = estimate.stages.filter(stage => stage.mine && stage.failed != null)
+  const worstLoss = myStages.reduce((best, stage) => {
+    if (!best || stage.failed > best.failed) return stage
+    return best
+  }, null)
+  const thresholds = estimate.thresholds ?? []
+  const bestGain = thresholds.reduce((best, item) => {
+    if (!best) return item
+    if (item.gainWithFivePoints > best.gainWithFivePoints + 1e-9) return item
+    if (Math.abs(item.gainWithFivePoints - best.gainWithFivePoints) <= 1e-9 && worstLoss && item.index === worstLoss.index) {
+      return item
+    }
+    return best
+  }, null)
+  const nameOf = index => shots?.[index]?.name || '我方击球'
+  return {
+    worstLoss: worstLoss && worstLoss.failed > 0 ? {
+      index: worstLoss.index,
+      name: nameOf(worstLoss.index),
+      failed: worstLoss.failed,
+    } : null,
+    bestGain: bestGain ? {
+      index: bestGain.index,
+      name: nameOf(bestGain.index),
+      gainWithFivePoints: bestGain.gainWithFivePoints,
+      minimum: bestGain.minimum,
+    } : null,
+    win: estimate.win,
+  }
+}
 
 export default function RoutinePointEstimate({ mode, shots, title, onRate, canRate }) {
   const heading = useId()
@@ -17,7 +50,8 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
 
   const { start, lower, upper, missing, stages, win, openRally, openRallyWins } = estimate
   const scored = win !== undefined
-  const hasRatings = shots.slice(start).some(shot => shot.estimatedRate != null)
+  const ratedShots = shots.slice(start).map((shot, offset) => ({ ...shot, index: start + offset })).filter(shot => shot.estimatedRate != null)
+  const hasRatings = ratedShots.length > 0
   const firstMissing = missing[0]
   const lastReply = stages.at(-1).index
   const missingLabel = index => index === lastReply ? '末板后对手回球率' : `第 ${index + 1} 板`
@@ -25,8 +59,17 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   const scope = start ? '以 100 球收到同一种发球起算' : '以我方发出 100 球起算'
   const low = Math.round(lower * 100)
   const high = Math.round(upper * 100)
+  const undeterminedRange = !scored && low === 0 && high === 100
   const range = low === high ? low : `${low}–${high}`
-  const summaryValue = scored ? `约赢 ${Math.round(win * 100)} 球` : hasRatings ? `约赢 ${range} 球` : '待填写'
+  const summaryValue = scored
+    ? `约赢 ${Math.round(win * 100)} 球`
+    : !hasRatings
+      ? '待填写'
+      : undeterminedRange
+        ? '暂不能估计得分'
+        : `约赢 ${range} 球`
+  const focus = analyzeTrainingFocus(estimate, shots)
+
   const rows = stages.map(({ index, mine, rate, arriving, failed, continued }, i) => {
     const next = i === stages.length - 1 ? '进入相持' : mine ? '上台继续' : '接回继续'
     return {
@@ -79,10 +122,50 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   return (
     <section className="notebook-point-estimate" aria-labelledby={heading}>
       <div className="notebook-point-heading">
-        <h4 id={heading}>每 100 球</h4>
+        <h4 id={heading}>每 100 球（主观估计）</h4>
         <output>{summaryValue}</output>
       </div>
-      <p>{scored ? '预计整分胜率 ' + percent(win) : scope}</p>
+      <p>{scored ? '按逐板主观估计推算，预计整分胜率 ' + percent(win) : scope}</p>
+
+      {undeterminedRange && hasRatings && (
+        <ul className="notebook-partial-ratings" aria-label="已填写的单板主观估计">
+          {ratedShots.map(shot => (
+            <li key={shot.index}>
+              <span>第 {shot.index + 1} 板 · {shot.name || (shot.receiver === 'opponent' ? '我方击球' : '对手回球')}</span>
+              <strong>主观估计 {shot.estimatedRate}%</strong>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {focus && (
+        <div className="notebook-training-focus" aria-label="客观训练重点参考">
+          <div className="notebook-focus-item">
+            <span className="notebook-focus-label">失误集中板次</span>
+            {focus.worstLoss ? <>
+              <strong>第 {focus.worstLoss.index + 1} 板 · {focus.worstLoss.name}</strong>
+              <small>直接丢分最多，每 100 球约直接丢 {balls(focus.worstLoss.failed)}</small>
+            </> : <>
+              <strong>我方各板暂无直接丢分</strong>
+              <small>按当前估计，我方各板均为 100%</small>
+            </>}
+          </div>
+          {focus.bestGain && (
+            <div className="notebook-focus-item">
+              <span className="notebook-focus-label">提高 5 个百分点参考</span>
+              <strong>第 {focus.bestGain.index + 1} 板提高 5%，每 100 球约多赢 {balls(focus.bestGain.gainWithFivePoints)}</strong>
+              <small>
+                {focus.win >= 0.5
+                  ? '当前预计已超过每 100 球赢一半'
+                  : focus.bestGain.minimum !== null
+                    ? `该板达到约 ${percent(focus.bestGain.minimum)} 可预计每 100 球赢一半`
+                    : '仅提高这一板仍不足赢一半，需配合其他板次'}
+              </small>
+            </div>
+          )}
+        </div>
+      )}
+
       {missing.length > 0 && (
         <div className="notebook-point-missing">
           <p>待补：{missing.map(missingLabel).join('、')}</p>
@@ -91,6 +174,7 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
           </button>}
         </div>
       )}
+
       <details ref={disclosure}>
         <summary>看得分怎么来</summary>
         <p>{scope}。合法上台后沿所选线路继续。</p>
@@ -121,10 +205,10 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
             <summary>每 100 球赢 50 球所需上台率</summary>
             <p>其他板维持当前水平。</p>
             <dl className="notebook-point-thresholds">
-              {estimate.thresholds.map(({ index, minimum }) => (
+              {estimate.thresholds.map(({ index, minimum, gainWithFivePoints }) => (
                 <div key={index}>
                   <dt>{boardName(index, '我方击球')}</dt>
-                  <dd>{thresholdText(minimum)}</dd>
+                  <dd>{thresholdText(minimum)} <small>（+5% 约多赢 {balls(gainWithFivePoints)}）</small></dd>
                 </div>
               ))}
             </dl>

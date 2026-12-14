@@ -199,15 +199,26 @@ test('无自定义坐标时半台圆点使用原引擎 targetPoint，而非演�
   approx(view.v + leftHand.v, 1)
 })
 
-test('修改早期落点、发球参数或持拍手会截断后续板，原草稿不被修改', () => {
+test('单线微调早期落点保留可行后续板；冲突停在第一处；改发球参数或持拍手会截断后续板，原草稿不被修改', () => {
   const original = finish(opening())
   const before = JSON.stringify(original)
+  const view0 = getLandingView(original, 0)
+  const microServe = moveLanding(original, 0, view0.u + .004, view0.v + .002)
+  assert.equal(microServe.steps.length, 3)
+  assert.equal(microServe.active, 0)
+  assert.equal(getStatus(microServe).complete, true)
   const view = getLandingView(original, 1)
   const moved = moveLanding(original, 1, view.u + .004, view.v + .002)
-  assert.equal(moved.steps.length, 2)
+  assert.equal(moved.steps.length, 3)
   assert.equal(moved.active, 1)
-  assert.equal(getStatus(moved).complete, false)
+  assert.equal(getStatus(moved).complete, true)
   assert.equal(JSON.stringify(original), before)
+  // Conflicting serve landing move (short -> deep backhand long) stops at first conflicting board (board 2).
+  const conflicted = moveLanding(original, 0, .86, .84)
+  assert.equal(getStatus(conflicted).complete, false)
+  assert.equal(getStatus(conflicted).invalidIndex, 1)
+  assert.equal(canVisit(conflicted, 1), true)
+  assert.equal(conflicted.steps.length, 2)
   const stronger = updateServe(original, { strength: 'heavy' })
   assert.equal(stronger.steps.length, 1)
   assert.equal(stronger.active, 0)
@@ -437,10 +448,15 @@ test('短下旋发球接摆短、反手劈长及侧身第五板，可保存和�
   assert.equal(JSON.parse(shared).version, 3)
   assert.deepEqual(fromRoutine(importRoutine(shared)).steps, item.steps)
 
-  const changed = moveLanding(goTo(draft, 1), 1, .7, .65)
-  assert.equal(changed.steps.length, 2)
-  assert.equal(boardCount(changed), 3)
-  assert.equal(getStatus(changed).complete, false)
+  // Micro-adjusting board 2 within valid short touch preserves all 5 boards; moving fhTouch to deep long stops at conflict.
+  const fineTuned = moveLanding(goTo(draft, 1), 1, .7, .65)
+  assert.equal(fineTuned.steps.length, 5)
+  assert.equal(getStatus(fineTuned).complete, true)
+  const conflicted = moveLanding(goTo(draft, 1), 1, .18, .75)
+  assert.equal(conflicted.steps.length, 2)
+  assert.equal(boardCount(conflicted), 3)
+  assert.equal(getStatus(conflicted).complete, false)
+  assert.equal(getStatus(conflicted).invalidIndex, 1)
 })
 
 test('两种模式都按来球续加到八板，可以移除末板', () => {

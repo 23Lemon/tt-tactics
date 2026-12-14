@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { handName, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
+import { routeCountSummary } from "./rally-domain.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 import RoutineCardPreview from "../routine-card.jsx"
@@ -89,17 +90,21 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
 function RouteSummary({ item, onRoute }) {
   const routes = routineRoutes(item.steps)
   const steps = routes.length > 1 ? item.steps.slice(0, 1) : item.steps
+  const countInfo = routeCountSummary(item.steps)
   return <><ol className="routine-route-summary" aria-label="套路线路">{steps.map((step, index) => {
     const actor = shotActor(item.mode, index)
     return <li key={index} className={actor === "me" ? "routine-my-shot" : "routine-opponent-shot"}>
       <span className="routine-step-number">{index + 1}</span><span><strong>{shotName(step, actor, item)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"} · {zoneName(step.zone)}</small></span>
     </li>
-  })}</ol>{routes.length > 1 && <div className="routine-branch-list" aria-label="同一发球的线路">
-    {routes.map((route, index) => {
-      const label = responseRouteLabel(route.slice(1), item)
-      return onRoute ? <button key={index} type="button" onClick={() => onRoute(index)}><span>核验线路 {index + 1}</span><strong>{label}</strong></button> :
-        <p key={index}><span>线路 {index + 1}</span><strong>{label}</strong></p>
-    })}
+  })}</ol>{routes.length > 1 && <div className="routine-branch-section">
+    <p className="routine-muted">{countInfo.label}</p>
+    <div className="routine-branch-list" aria-label="同一发球的线路">
+      {routes.map((route, index) => {
+        const label = responseRouteLabel(route.slice(1), item)
+        return onRoute ? <button key={index} type="button" onClick={() => onRoute(index)}><span>核验线路 {index + 1}</span><strong>{label}</strong></button> :
+          <p key={index}><span>线路 {index + 1}</span><strong>{label}</strong></p>
+      })}
+    </div>
   </div>}</>
 }
 
@@ -108,14 +113,14 @@ function CategoryField({ value, onChange, categories, disabled = false }) {
   return <label className="routine-field"><span>分类</span><input aria-label="分类" value={value} list={id} maxLength={32} disabled={disabled} onChange={event => onChange(event.target.value)} placeholder="未分类 · 可输入新分类"/><datalist id={id}>{categories.map(category => <option key={category} value={category}/>)}</datalist></label>
 }
 
-function titleSuggestion(item) {
+export function titleSuggestion(item) {
   try {
     const first = item.steps[1], last = item.steps.at(-1)
     return `${shotName(first, shotActor(item.mode, 1), item)} · ${zoneName(first.zone)} → ${shotName(last, shotActor(item.mode, item.steps.length - 1), item)}`.slice(0, 60)
   } catch { return "我的发接发套路" }
 }
 
-export function SaveRoutineDialog({ item, categories, close, onSaved }) {
+export function SaveRoutineDialog({ item, categories, accountSync = false, close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [form, setForm] = useState(() => ({ title: item.title || titleSuggestion(item), category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
@@ -135,10 +140,11 @@ export function SaveRoutineDialog({ item, categories, close, onSaved }) {
   return <Modal title="保存套路" close={close} busy={busy}>
     <RouteSummary item={item}/>
     <form className="routine-form" onSubmit={event => { event.preventDefault(); save(!item.id) }}>
-      <label className="routine-field"><span>套路名称</span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy}/></label>
+      <label className="routine-field"><span>套路名称 <small>目录优先展示此名称</small></span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：等搓长反手起板、防摆短"/></label>
       <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
       <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="记录使用条件、衔接和下次要改进的地方"/></label>
+      <p className="routine-muted">{accountSync ? "保存后随当前 ChatGPT 账号同步。" : "保存在当前浏览器本地，换设备可在笔记本导出 JSON 备份。"}</p>
       {error && <p role="alert" className="routine-error">{error}</p>}
       <div className="routine-actions">{item.id && <button type="button" className="routine-button" disabled={busy || !form.title.trim()} onClick={() => save(true)}><Plus size={16}/>另存一条</button>}<button type="submit" className="routine-button routine-primary" disabled={busy || !form.title.trim()}><Bookmark size={16}/>{busy ? "正在保存…" : item.id ? "保存修改" : "保存新套路"}</button></div>
     </form>
@@ -227,7 +233,8 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
     <Modal title={saving ? "保存套路" : "套路笔记本"} close={onClose}>
       <div className="routine-empty">
         <Bookmark size={27}/>
-        <p>登录 ChatGPT 后，可跨设备保存和查看你的套路。</p>
+        <p>当前为未登录状态，分析草稿仅暂存在本机浏览器。登录 ChatGPT 账号后，可保存套路并跨设备同步。</p>
+        <p className="routine-muted">如登录回跳后未自动打开刚才的草稿，可返回本页继续或使用 GitHub Pages 版导出备份。</p>
         {error && <p className="routine-error" role="alert">{error}</p>}
         <a className="routine-button routine-primary" href={signInHref} target="_top" onClick={beforeSignIn}>登录 ChatGPT</a>
       </div>
@@ -235,21 +242,30 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
   )
 }
 
-export default function RoutineManager({ open, signIn, onBeforeSignIn, ...props }) {
+export default function RoutineManager({ open, initialTarget, signIn, onBeforeSignIn, ...props }) {
   if (signIn && !signIn.signedIn) return open ? (
     <SignInRoutineDialog saving={open === "save"} signInHref={signIn.href} onClose={props.onClose} onBeforeSignIn={onBeforeSignIn}/>
   ) : null
-  return <RoutineLibrary open={open} accountSync={Boolean(signIn)} {...props}/>
+  return <RoutineLibrary open={open} initialTarget={initialTarget} accountSync={Boolean(signIn)} {...props}/>
 }
 
-function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
+function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
   const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
   const [records, setRecords] = useState([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [overlay, setOverlay] = useState(null)
-  const [cursor, setCursor] = useState(null)
+  const [cursorState, setCursorState] = useState(null)
+  const [consumedTargetNonce, setConsumedTargetNonce] = useState(null)
+  const targetActive = view === "library" && Boolean(initialTarget?.id) && initialTarget.nonce !== consumedTargetNonce
+  const cursor = targetActive
+    ? { id: initialTarget.id, route: initialTarget.route ?? 0, step: 0, tab: initialTarget.tab ?? "route" }
+    : cursorState
+  function setCursor(next) {
+    if (initialTarget?.nonce) setConsumedTargetNonce(initialTarget.nonce)
+    setCursorState(next)
+  }
   const [swipedId, setSwipedId] = useState(null)
   const directory = useRef(null)
   const listPosition = useRef(null)
@@ -335,18 +351,20 @@ function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave
   const selected = cursor && records.find(item=>item.id===cursor.id)
   function selectItem(item) {
     setSwipedId(null)
-    const dialog=directory.current?.closest("dialog")
-    listPosition.current={ id:item.id, top:dialog?.scrollTop || 0 }
-    setCursor({ id:item.id, route:0, step:0, tab:"route" })
-    requestAnimationFrame(()=>{if(dialog)dialog.scrollTop=0;dialog?.querySelector(".notebook-return")?.focus({preventScroll:true})})
+    const dialog = directory.current?.closest("dialog")
+    const scroller = directory.current?.closest(".notebook-spread") ?? dialog
+    listPosition.current = { id: item.id, top: scroller?.scrollTop || 0 }
+    setCursor({ id: item.id, route: 0, step: 0, tab: "route" })
+    requestAnimationFrame(() => { if (scroller) scroller.scrollTop = 0; dialog?.querySelector(".notebook-return")?.focus({ preventScroll: true }) })
   }
   function backToDirectory() {
     setCursor(null)
-    requestAnimationFrame(()=>{
-      const row=[...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n=>n.dataset.routineId===listPosition.current?.id)
-      row?.focus({preventScroll:true})
-      const dialog=directory.current?.closest("dialog")
-      if(dialog)dialog.scrollTop=listPosition.current?.top || 0
+    requestAnimationFrame(() => {
+      const row = [...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n => n.dataset.routineId === listPosition.current?.id)
+      row?.focus({ preventScroll: true })
+      const dialog = directory.current?.closest("dialog")
+      const scroller = directory.current?.closest(".notebook-spread") ?? dialog
+      if (scroller) scroller.scrollTop = listPosition.current?.top || 0
     })
   }
   if (!view) return null
@@ -355,7 +373,7 @@ function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} accountSync={accountSync} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()
@@ -378,7 +396,7 @@ function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave
     <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
-          {accountSync && <p className="routine-muted">套路和实战记录随当前 ChatGPT 账号同步。</p>}
+          <p className="routine-muted">{accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。"}</p>
           <div className="notebook-directory-tools">
             <label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={e=>{ setSearch(e.target.value); if (selection) setSelection(new Set()) }} placeholder="搜索套路、技术或落点"/></label>
             <button ref={organizeButton} type="button" className="routine-button routine-primary notebook-organize"
@@ -437,7 +455,7 @@ function RoutineLibrary({ open, accountSync, onClose, onOpen, onNew, draftToSave
           })}
           <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
         </section>
-        {selected && <NotebookDetail key={selected.id} item={selected} customTitle={selected.title !== titleSuggestion(selected)} cursor={cursor} setCursor={setCursor}
+        {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
           onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex,step)=>setOverlay({type,item:selected,routeIndex,step})}
           onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>
