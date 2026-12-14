@@ -315,9 +315,6 @@
   max-inline-size: 280px;
   margin-inline: auto;
 }
-.tt-board[data-orientation='vertical'] .tt-frame {
-  padding-block: var(--flight-padding);
-}
 .tt-board[data-orientation='vertical'] .tt-top { justify-content: center; }
 .tt-board[data-orientation='vertical'] .tt-bottom { margin-block: 3px 6px; }
 
