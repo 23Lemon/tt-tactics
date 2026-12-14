@@ -1,5 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import './rally-court.css'
+import { clipRebound, flightInsets, projectWorld } from './court-projection.mjs'
+export { projectWorld }
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
@@ -10,15 +12,6 @@ import { COURT } from '../../lib/table-tennis/physics.mjs'
 const half = COURT.halfLength * 100
 const width = half * 2
 const height = COURT.halfWidth * 200
-// 只压缩台外距离。台面仍按实际比例绘制并参与命中检测。
-const margin = 24
-function fitOutside(value, max) {
-  if (value >= 0 && value <= max) return value
-  const delta = value < 0 ? -value : value - max
-  const room = margin - 3
-  const offset = (room * delta) / (room + delta)
-  return value < 0 ? -offset : max + offset
-}
 const sides = ['me', 'opponent']
 const sideName = { me: '我方', opponent: '对手' }
 const laneName = { fh: '正手', mid: '中路', bh: '反手' }
@@ -31,10 +24,6 @@ function position(shot, hands) {
   const p = pointToHalf(shot.point, shot.receiver, hands)
   return p && [halfStart(shot.receiver) + p.u * half, p.v * height]
 }
-export function projectWorld(p) {
-  return [fitOutside(half + p[1] * 100, width), fitOutside(height / 2 + p[0] * 100, height)]
-}
-
 export function pointAtWorldLanding(p, receiver, hands) {
   const [x, y] = projectWorld(p)
   return halfToPoint((x - halfStart(receiver)) / half, y / height, receiver, hands)
@@ -191,7 +180,7 @@ export function RallyCourt({
   tracks,
   reference,
   showRates = false,
-  rebound,
+  rebound: fullRebound,
   goal,
   label,
   onSelect,
@@ -237,7 +226,11 @@ export function RallyCourt({
       delta = e.shiftKey ? 0.01 : 0.04
     onAim(halfToPoint(clamp(p.u + d[0] * delta), clamp(p.v + d[1] * delta), receiver, hands))
   }
-  const space = flightMargin && full ? margin : 0
+  const space = flightMargin && full
+  const box = space
+    ? flightInsets(editing ? [] : [...(tracks || []), fullRebound, spread], portrait)
+    : { left: 0, top: 0, right: 0, bottom: 0 }
+  const { points: rebound, clipped } = editing && space ? clipRebound(fullRebound, box) : { points: fullRebound }
   const second = rebound?.at(-1)
   const reboundPrev = rebound?.length > 1 ? rebound.at(-2) : null
   const secondOutside = Boolean(second && (second[0] < 0 || second[0] > width || second[1] < 0 || second[1] > height))
@@ -307,11 +300,10 @@ export function RallyCourt({
     if (hasTop && hasBottom) return 'inward'
     return hasBottom ? 'up' : 'down'
   }
-  const padPct = (100 * space) / (courtAspect[0] + 2 * space)
   return (
     <div
       className="tt-board"
-      style={{ '--tt-aspect': courtAspect.join(' / '), '--flight-padding': padPct + '%' }}
+      style={{ '--tt-aspect': courtAspect.join(' / '), '--flight-padding': box.padding }}
       data-rally-court=""
       data-side={side}
       data-receiver={receiver}
@@ -340,7 +332,7 @@ export function RallyCourt({
           >
             <defs>
               <clipPath id={id + 'view'}>
-                <rect x={from - space} y={-space} width={span + 2 * space} height={height + 2 * space} />
+                <rect x={from - box.left} y={-box.top} width={span + box.left + box.right} height={height + box.top + box.bottom} />
               </clipPath>
             </defs>
             <g transform={portrait ? `translate(0 ${span}) rotate(-90)` : undefined}>
@@ -381,7 +373,7 @@ export function RallyCourt({
                     strokeDasharray="3 3"
                   />
                 )}
-                {space > 0 && origin && (
+                {space && origin && (
                   <circle cx={origin[0]} cy={origin[1]} r="2.7" fill="var(--tt-active)" stroke="var(--tt-ink)">
                     <title>发球触球点</title>
                   </circle>
@@ -391,7 +383,7 @@ export function RallyCourt({
                     <title>发球本方第一跳</title>
                   </circle>
                 )}
-                {second && (
+                {second && !clipped && (
                   <circle cx={second[0]} cy={second[1]} r="2.2" fill="var(--tt-ball)" stroke="var(--tt-ink)" strokeWidth="0.9">
                     <title>{secondOutside ? '台外二跳/出边投影' : '二跳台内落点'}</title>
                   </circle>
