@@ -845,7 +845,59 @@
   color: var(--rally-ink);
   font-size: 14px;
 }
+.serve-default { margin-left: 8px; color: var(--rally-accent); }
+.serve-scale { position: relative; display: grid; }
+.serve-scale::before, .serve-tick {
+  content: '';
+  position: absolute;
+  inset-inline: calc(var(--thumb) / 2);
+  top: calc(50% - 2px);
+  height: 4px;
+  pointer-events: none;
+}
+.serve-scale::before {
+  background: linear-gradient(to right, var(--rally-accent) var(--fill), #d6dfd9 var(--fill));
+  border-radius: 2px;
+}
+.serve-tick::after {
+  content: '';
+  position: absolute;
+  left: var(--tick);
+  top: 9px;
+  width: 2px;
+  height: 9px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: #718b7e;
+}
+input[data-near] + .serve-tick::after { background: var(--rally-accent); transform: scale(1.5); }
+.serve-scale input::-webkit-slider-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  background: white;
+  border: 1px solid #bac9bf;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #16392b38;
+}
+.serve-scale input::-moz-range-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  background: white;
+  border: 1px solid #bac9bf;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #16392b38;
+}
 .rally-advanced-fields input[type='range'] {
+  appearance: none;
+  position: relative;
+  background: transparent;
+  touch-action: pan-y;
+  padding: 0;
+  cursor: pointer;
   width: 100%;
   height: 36px;
   margin: 0;

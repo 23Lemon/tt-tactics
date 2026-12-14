@@ -1,3 +1,4 @@
+import { ServeSlider } from './serve-slider.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Route, Check, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
@@ -228,25 +229,6 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, onSe
     setup.face === 'fh' && '正面发球',
     setup.spin !== 'dead' && setup.strength !== 'medium' && `${STRENGTHS[setup.strength]}旋转`,
   ].filter(Boolean).join(' · ')
-  function endPreview(event) {
-    const input = event.currentTarget
-    setPreview(activeInput => activeInput === input ? null : activeInput)
-  }
-  const previewEvents = {
-    onPointerDown: event => {
-      const input = event.currentTarget
-      input.setPointerCapture(event.pointerId)
-      setPreview(input)
-    },
-    onPointerCancel: endPreview,
-    onPointerUp: endPreview,
-    onLostPointerCapture: endPreview,
-    onKeyDown: event => {
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) setPreview(event.currentTarget)
-    },
-    onKeyUp: endPreview,
-    onBlur: endPreview,
-  }
   const group = (key, title, options) => <div className="rally-field" key={key}>
     <button className="rally-field-toggle" type="button" aria-expanded={expanded === key} onClick={() => setPart(expanded === key ? null : key)}>
       <span>{title}</span>
@@ -270,8 +252,13 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, onSe
       </select></label>}
       <label>球速<select aria-label="发球球速" value={setup.pace} onChange={event => onChange({ pace: event.target.value })}>{Object.entries(PACES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
       {setup.spin !== 'dead' && <label>旋转强度<select aria-label="旋转强度" value={setup.strength} onChange={event => onChange({ strength: event.target.value })}>{Object.entries(STRENGTHS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>}
-      <label>横向站位 · {servePositionName(setup.position)}<input {...previewEvents} type="range" aria-label="发球横向站位" min={SERVE_POSITION_LIMITS.min} max={SERVE_POSITION_LIMITS.max} step=".01" value={Math.min(setup.position, SERVE_POSITION_LIMITS.max)} onChange={event => onChange({ position: Number(event.target.value) })} /></label>
-      <label>触球点 · 端线后 {contactSetbackCm(setup.distance)} cm<input {...previewEvents} type="range" aria-label="触球点距端线的水平距离" aria-valuetext={contactSetbackCm(setup.distance) + ' cm'} min={contactSetbackCm(SERVE_DISTANCE.min)} max={contactSetbackCm(SERVE_DISTANCE.max)} step="1" value={contactSetbackCm(setup.distance)} onChange={event => onChange({ distance: storedServeDistance(Number(event.target.value)) })} /></label>
+      <ServeSlider label="发球横向站位" description={`横向站位 · ${servePositionName(setup.position)}`}
+        {...SERVE_POSITION_LIMITS} step={0.01} home={DEFAULT_POSITION} setPreview={setPreview}
+        value={Math.min(setup.position, SERVE_POSITION_LIMITS.max)} onChange={position => onChange({ position })} />
+      <ServeSlider label="触球点距端线的水平距离" description={`触球点 · 端线后 ${contactSetbackCm(setup.distance)} cm`}
+        min={contactSetbackCm(SERVE_DISTANCE.min)} max={contactSetbackCm(SERVE_DISTANCE.max)} step={1}
+        home={contactSetbackCm(SERVE_DISTANCE.default)} setPreview={setPreview}
+        value={contactSetbackCm(setup.distance)} onChange={cm => onChange({ distance: storedServeDistance(cm) })} />
     </div></details>}
   </>
 }
