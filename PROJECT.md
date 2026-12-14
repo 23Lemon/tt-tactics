@@ -52,6 +52,7 @@
 | [app/api/routines/route.ts](app/api/routines/route.ts) · [app/api/preferences/route.ts](app/api/preferences/route.ts) · [app/chatgpt-auth.ts](app/chatgpt-auth.ts) | Site 账号写入、读取、冲突检测和 Sign in with ChatGPT。 |
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |
 | [pages/build.mjs](pages/build.mjs) · [docs/](docs/) | Pages 构建入口、生成后的静态页面和资源，以及手写的模型说明。 |
+| [.githooks/](.githooks/) | 仓库共享的 Git 提交/推送前身份与隐私校验钩子（`pre-commit`、`commit-msg`、`pre-push`）。 |
 
 ## 数据与模型约定
 
@@ -85,7 +86,12 @@
 
 ## 本地开发和发布
 
-每项任务先同步 `main`，从最新 `main` 新建工作分支。完成检查后通过 PR 合入 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。
+每项任务先同步 `main`，从最新 `main` 新建工作分支。完成检查后通过 PR 合入 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。首次克隆或换机开发时，启用仓库身份校验钩子并按 [AGENTS.md](AGENTS.md) 配置 GitHub noreply 提交身份：
+
+```sh
+git config --local core.hooksPath .githooks
+git config --local user.useConfigOnly true
+```
 
 Node.js **22.13 或以上**。在 GitHub checkout 运行以下命令，Pages 默认预览地址为 `http://127.0.0.1:18796`，可通过 `npm run dev:pages -- --port 5174` 改端口。
 
