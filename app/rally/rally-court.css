@@ -227,10 +227,6 @@
 .tt-frame.flight-margin {
   padding: var(--flight-padding);
 }
-.tt-frame.flight-margin-compact {
-  padding-block: 2.2%;
-  padding-inline: 4.5%;
-}
 
 /* Workbench editor court sits cleanly above (mobile) or beside (desktop) the active board panel. */
 .rally-destination {
@@ -320,7 +316,25 @@
   margin-inline: auto;
 }
 .tt-board[data-orientation='vertical'] .tt-frame {
-  padding-block: min(var(--flight-padding), 20px);
+  padding-block: var(--flight-padding);
 }
 .tt-board[data-orientation='vertical'] .tt-top { justify-content: center; }
 .tt-board[data-orientation='vertical'] .tt-bottom { margin-block: 3px 6px; }
+
+.starting-court { width: 100%; }
+.starting-court .rally-court-players { margin-bottom: 14px; }
+.tt-board .tt-top span { display: block; max-width: 49%; text-wrap: balance; }
+.tt-board .tt-top span:last-child { text-align: right; }
+.tt-board .tt-lanes span:nth-child(2) { background: var(--tt-cloth); }
+.tt-board[data-orientation='vertical'] .tt-top span { max-width: 100%; text-align: center; }
+.tt-board[data-orientation='vertical'] .tt-lanes {
+  inset: auto 0 8px;
+  grid-template: auto / repeat(3, 1fr);
+  justify-items: center;
+}
+.tt-board[data-orientation='vertical'] .tt-lanes.opponent { inset: 8px 0 auto; }
+.tt-board[data-orientation='vertical'] .tt-lanes span { transform: none; padding: 2px; }
+.tt-board[data-orientation='vertical'] .tt-lanes.me span[data-inset] { transform: translateY(-24px); }
+.tt-board[data-orientation='vertical'] .tt-lanes.opponent span[data-inset] { transform: translateY(24px); }
+.tt-board[data-orientation='vertical'] .tt-foot { justify-content: center; }
+.tt-board .tt-pin[data-zero='true'] span { --tt-pin-color: #ffba68; }

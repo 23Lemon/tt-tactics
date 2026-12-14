@@ -82,7 +82,7 @@ export async function drawRoutineCard(source, { title, subtitle, shots, showRate
       name: node.querySelector("span").textContent,
       fill: mark.backgroundColor, stroke: mark.borderTopColor, ink: mark.color, outline: mark.outlineColor,
       selected: node.classList.contains("tt-current"), approximate: node.dataset.approx === "true",
-      rate: percent?.textContent, above: percent?.dataset.below !== "true",
+      rate: showRates && percent?.textContent, above: percent?.dataset.below !== "true",
     }
   })
   const image = await courtImage(svg)
@@ -100,15 +100,15 @@ export async function drawRoutineCard(source, { title, subtitle, shots, showRate
   ctx.fillRect(0, 0, width, 104)
   ctx.fillStyle = rule
   ctx.fillRect(0, 103, width, 1)
-  write(ctx, subtitle, padding, 32, 15, muted)
+  write(ctx, subtitle, padding, 32, 15, muted, { max: boardWidth })
   write(ctx, title, padding, 68, 31, ink, { weight: 650, max: boardWidth })
 
-  write(ctx, heads[0], padding, boardY - 13, 14, muted)
-  write(ctx, heads[1], width - padding, boardY - 13, 14, muted, { align: "right" })
+  write(ctx, heads[0], padding, boardY - 13, 14, muted, { max: boardWidth / 2 - 8 })
+  write(ctx, heads[1], width - padding, boardY - 13, 14, muted, { align: "right", max: boardWidth / 2 - 8 })
   ctx.drawImage(image, padding, boardY, boardWidth, boardHeight)
   for (const { left, names } of lanes) {
     names.forEach((name, index) => write(ctx, name, left ? padding + 9 : width - padding - 9,
-      boardY + (index + .5) * boardHeight / 3, 13, "#e0ece4", { align: left ? "left" : "right" }))
+      boardY + (index + .5) * boardHeight / 3 - (index === 1 ? 10 : 0), 13, "#e0ece4", { align: left ? "left" : "right" }))
   }
   for (const pin of pins) {
     if (pin.selected) circle(ctx, pin.x, pin.y, 14, pin.fill, pin.outline)

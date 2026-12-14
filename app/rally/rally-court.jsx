@@ -3,7 +3,7 @@ import './rally-court.css'
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
-import { forehand, handName, playerHand, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { forehand, playerEquipment, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { COURT } from '../../lib/table-tennis/physics.mjs'
 
 // 用厘米绘制一张横向球台。半台只裁切视野。
@@ -219,7 +219,7 @@ export function RallyCourt({
     from = full ? 0 : halfStart(side),
     span = full ? width : half
   const zone = zoneRect(receiver, shot.zone, hands)
-  const accessible = (name) => sideName[name] + handName(playerHand(name, hands))
+  const accessible = (name) => sideName[name] + playerEquipment(hands, name)
   const aimLeft = full && receiver === 'opponent' ? '50%' : '0'
   const aimWidth = full ? '50%' : '100%'
   function pick(e) {
@@ -237,14 +237,13 @@ export function RallyCourt({
       delta = e.shiftKey ? 0.01 : 0.04
     onAim(halfToPoint(clamp(p.u + d[0] * delta), clamp(p.v + d[1] * delta), receiver, hands))
   }
-  const compactMargin = flightMargin === 'compact' && full
-  const space = flightMargin && full ? (compactMargin ? 20 : margin) : 0
+  const space = flightMargin && full ? margin : 0
   const second = rebound?.at(-1)
   const reboundPrev = rebound?.length > 1 ? rebound.at(-2) : null
   const secondOutside = Boolean(second && (second[0] < 0 || second[0] > width || second[1] < 0 || second[1] > height))
   const viewBox = portrait ? `0 0 ${height} ${span}` : `${from} 0 ${span} ${height}`
   const courtAspect = portrait ? [height, span] : [span, height]
-  const sideLabel = name => <span key={name}>{sideName[name]} <small>{handName(playerHand(name, hands))}</small></span>
+  const sideLabel = name => <span key={name}>{sideName[name]} <small>{playerEquipment(hands, name)}</small></span>
   const pins = []
   const selectablePins = new Map()
   const pinMeta = []
@@ -274,6 +273,7 @@ export function RallyCourt({
           top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
           ...(showRates ? { '--tt-pin-color': rateColor(rate, mine) } : {}),
         },
+        'data-zero': showRates && rate === 0 || undefined,
         'data-shot': i,
         'data-approx': Boolean(fallback || s.approx),
         'data-x': p[0],
@@ -307,7 +307,7 @@ export function RallyCourt({
     if (hasTop && hasBottom) return 'inward'
     return hasBottom ? 'up' : 'down'
   }
-  const padPct = compactMargin ? 4.8 : (100 * space) / (courtAspect[0] + 2 * space)
+  const padPct = (100 * space) / (courtAspect[0] + 2 * space)
   return (
     <div
       className="tt-board"
@@ -328,7 +328,7 @@ export function RallyCourt({
           <span>{receiver === 'me' ? '短' : '长'}</span>
         </div>
       )}
-      <div className={space ? `tt-frame flight-margin${compactMargin ? ' flight-margin-compact' : ''}` : 'tt-frame'}>
+      <div className={space ? 'tt-frame flight-margin' : 'tt-frame'}>
         <div className="tt-plane">
           <svg
             className="tt-map"
@@ -393,7 +393,7 @@ export function RallyCourt({
                 )}
                 {second && (
                   <circle cx={second[0]} cy={second[1]} r="2.2" fill="var(--tt-ball)" stroke="var(--tt-ink)" strokeWidth="0.9">
-                    <title>{secondOutside ? '台外二跳/出边投影' : '二跳留台落点'}</title>
+                    <title>{secondOutside ? '台外二跳/出边投影' : '二跳台内落点'}</title>
                   </circle>
                 )}
                 {secondOutside && reboundPrev && (second[0] !== reboundPrev[0] || second[1] !== reboundPrev[1]) && (
@@ -415,10 +415,11 @@ export function RallyCourt({
                 : <WorkbenchNet half={half} height={height} mesh={id + 'workbench-mesh'} illustrated={illustrated}/>}
             </g>
           </svg>
-          {!portrait && !illustrated && !sideControls && sidesWithLabels.map((s) => (
+          {!illustrated && !sideControls && sidesWithLabels.map((s) => (
             <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
               {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l, rowIndex) => (
-                <span key={l} data-dodge={laneDodge(s, rowIndex)}>{laneName[l]}</span>
+                <span key={l} data-dodge={portrait ? undefined : laneDodge(s, rowIndex)}
+                  data-inset={portrait && Boolean(laneDodge(s, rowIndex)) || undefined}>{laneName[l]}</span>
               ))}
             </div>
           ))}

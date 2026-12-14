@@ -479,6 +479,15 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
     }
   }
 
+  if (round && !edit) return <div className="notebook-last-reply">
+    <strong>{isPostFinal ? "对手接回末板" : `第 ${index + 1} 板对手回球率`}（主观估计） {rate == null ? "未评" : rate + "%"}</strong>
+    <button ref={inputRef} className="routine-button" type="button" disabled={disabled || busy} onClick={() => {
+      setFeedback("")
+      setEdit({ previous: rate, value: String(rate ?? ""), next: rate })
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }}>{rate == null ? "填写估率" : "修改估率"}</button>
+    {feedback && <p className="routine-feedback" role="status">{feedback}</p>}
+  </div>
   const field = <label className="notebook-last-reply-field">
     <span>
       <strong>{isPostFinal ? "对手接回末板（主观估计）" : `第 ${index + 1} 板对手回球率（主观估计）`}</strong>
@@ -493,12 +502,12 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
   if (!round) return <div className="notebook-last-reply">{field}</div>
   return <form className="notebook-last-reply" onSubmit={save}>
     {field}
-    {edit && edit.next !== edit.previous && <div className="routine-actions">
+    {edit && <div className="routine-actions">
       <button type="button" className="routine-text-button" disabled={busy} onClick={() => {
         setEdit(null)
         setError("")
       }}>取消</button>
-      <button type="submit" className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存回球率"}</button>
+      <button type="submit" className="routine-button routine-primary" disabled={busy || edit.next === edit.previous}>{busy ? "正在保存…" : "保存回球率"}</button>
     </div>}
     {error && <p className="routine-error" role="alert">{error}</p>}
     {feedback && <p className="routine-feedback" role="status">{feedback}</p>}

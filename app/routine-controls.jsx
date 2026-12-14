@@ -21,9 +21,11 @@ export function Modal({ title, children, close, wide = false, busy }) {
   const element = useRef(null)
   useEffect(() => {
     const dialog = element.current
+    const opener = document.activeElement
     dialog.showModal()
     return () => {
       if (dialog.open) dialog.close()
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
     }
   }, [])
   return <dialog ref={element} className={"modal" + (wide ? " wide" : "")} aria-labelledby="dialog-title"

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
+import { useRoutineStorage } from './routine-storage-context.js'
+import { ArrowLeft, Folder, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
 import { STROKES, commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { lastOpponentReplyIndex, maxObservedShots, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt, routeCountSummary } from './rally-domain.mjs'
@@ -22,6 +23,9 @@ export function NotebookMenu({ label, children }) {
     <details
       className="notebook-more"
       ref={menu}
+      onToggle={event => {
+        if (event.currentTarget.open) menu.current.querySelector('button:enabled')?.focus({ preventScroll: true })
+      }}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !menu.current.open) return
         event.preventDefault()
@@ -33,7 +37,10 @@ export function NotebookMenu({ label, children }) {
       <summary>{label}</summary>
       <div
         onClick={(event) => {
-          if (event.target.closest('button')) menu.current.open = false
+          if (event.target.closest('button')) {
+            menu.current.open = false
+            menu.current.querySelector('summary').focus({ preventScroll: true })
+          }
         }}
       >
         {children}
@@ -125,7 +132,7 @@ function ShotRateSlider({ index, mine, rate, onChange, disabled }) {
   return (
     <div className="notebook-rate-editor" data-actor={mine ? 'me' : 'opponent'}>
       <div className="notebook-rate-heading">
-        <label htmlFor={id}>{label} · <strong>{rate == null ? '未评' : `${rate}%`}</strong></label>
+        <label htmlFor={id}>{label} <strong>{rate == null ? '未评' : `${rate}%`}</strong></label>
         {rate != null && (
           <button
             type="button"
@@ -207,7 +214,7 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
                   </small>
                 </span>
                 {showRates && (
-                  <span className="notebook-rate-value" style={{ '--shot-ink': rateColor(rate, mine) }}>
+                  <span className="notebook-rate-value" data-zero={rate === 0} style={{ '--shot-ink': rateColor(rate, mine) }}>
                     {rating}
                   </span>
                 )}
@@ -222,7 +229,7 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
   )
 }
 
-const bounceLabels = { short: '二跳留台', end: '二跳从底线出台', side: '二跳从侧边出台' }
+const bounceLabels = { short: '二跳台内', end: '二跳从底线出台', side: '二跳从侧边出台' }
 
 function PracticeShotDetails({ draft, active, technique, target, observation, shot, missedPlacement, onChange, disabled }) {
   const recorded = observation?.tech || observation?.bounce || observation?.label?.trim() || shot.point
@@ -327,7 +334,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   const technique = historical ? archivedRally.plan?.[active] : draft?.steps[active]
   const missedPlacement = shot.bounce && (['fhTouch', 'bhTouch'].includes(technique?.tech) && shot.bounce !== 'short'
     ? '计划摆短，实际出台。' : ['fhPush', 'bhPush'].includes(technique?.tech) && shot.bounce === 'short'
-      ? '计划劈长，实际留台。' : '')
+      ? '计划劈长，实际二跳在台内。' : '')
   const countTargets = draft?.steps.map((planned, index) =>
     reviewCountTarget(sessionItem.mode, index, planned, observed[index])) ?? []
 
@@ -346,7 +353,8 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   }
   function focusRate(index) {
     if (index === replyIndex) {
-      revealNotebook(lastReplyField.current)
+      if (lastReplyField.current?.tagName === 'BUTTON') lastReplyField.current.click()
+      requestAnimationFrame(() => revealNotebook(lastReplyField.current))
       return
     }
     if (index >= visibleShots.length) appendObservation()
@@ -514,7 +522,49 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   )
 }
 
-export default function NotebookDetail({ item, cursor, setCursor, onEdit, onAction, onSaved }) {
+function RoutineMetadata({ item, onSaved }) {
+  const { saveRoutine } = useRoutineStorage()
+  const [base, setBase] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (!base) return <button type="button" className="routine-text-button" onClick={() => {
+    setError('')
+    setBase(item)
+  }}>修改名称、状态与笔记</button>
+
+  async function submit(event) {
+    event.preventDefault()
+    if (busy) return
+    const form = new FormData(event.currentTarget)
+    const title = form.get('title').trim()
+    if (!title) return setError('请填写套路名称。')
+    setBusy(true)
+    try {
+      const saved = await saveRoutine({ ...base, title, status: form.get('status'), note: form.get('note') })
+      onSaved(saved)
+      setBase(null)
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <form className="routine-form notebook-metadata" onSubmit={submit}>
+    <label className="routine-field">套路名称<input name="title" defaultValue={base.title} maxLength={60} required disabled={busy}/></label>
+    <label className="routine-field">状态<select name="status" defaultValue={base.status} disabled={busy}>
+      <option value="using">在用</option><option value="practice">想练</option>
+    </select></label>
+    <label className="routine-field">套路笔记<textarea name="note" defaultValue={base.note} rows={3} maxLength={1000} disabled={busy}/></label>
+    {error && <p className="routine-error" role="alert">{error}</p>}
+    <div className="routine-actions">
+      <button type="button" className="routine-button" disabled={busy} onClick={() => setBase(null)}>取消</button>
+      <button className="routine-button routine-primary" disabled={busy}>{busy ? '保存中…' : '保存修改'}</button>
+    </div>
+  </form>
+}
+
+export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved }) {
   const [visited, setVisited] = useState([])
   const [replays, setReplays] = useState({})
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
@@ -550,12 +600,13 @@ export default function NotebookDetail({ item, cursor, setCursor, onEdit, onActi
           </div>
         </div>
       </div>
+      <RoutineMetadata item={item} onSaved={onMetadataSaved}/>
       <div className="notebook-detail-actions">
         <button type="button" className="routine-button routine-primary" onClick={() => onEdit(route, step)}>编辑套路</button>
         <button type="button" className="routine-button" onClick={() => onAction('share', route, step)}><Share2 size={15} aria-hidden="true"/>分享</button>
         <button type="button" className="routine-button" onClick={() => onAction('card', route, step)}><ImageIcon size={15} aria-hidden="true"/>套路卡片</button>
         <NotebookMenu label="更多">
-          <button type="button" onClick={() => onAction('category', route, step)}>调整分类</button>
+          <button type="button" onClick={() => onAction('category', route, step)}><Folder size={15} aria-hidden="true"/>调整分类</button>
           <button type="button" className="notebook-menu-danger" onClick={() => onAction('delete', route, step)}>
             <Trash2 size={15} aria-hidden="true"/>删除套路
           </button>
