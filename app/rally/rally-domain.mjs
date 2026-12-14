@@ -443,6 +443,19 @@ function removeTail(draft, tails, removed, next, active) {
   return selectTail({ ...draft, branchPlan: plan }, tails, next, active)
 }
 
+// Identify each route by the first shot that distinguishes it from its closest peer.
+export function distinguishingShotIndex(tails, index) {
+  const tail = tails[index]
+  let offset = 0
+  tails.forEach((other, i) => {
+    if (i === index) return
+    let shared = 0
+    while (shared < tail.length && shared < other.length && sameShot(tail[shared], other[shared])) shared++
+    offset = Math.max(offset, shared)
+  })
+  return Math.min(offset, tail.length - 1)
+}
+
 // Routes can share all earlier shots while keeping independent final shots.
 export function finalShotRoutes(draft, index = draft.active) {
   if (index < defaultStepCount(draft.mode) - 1 || index !== boardCount(draft) - 1) return []
