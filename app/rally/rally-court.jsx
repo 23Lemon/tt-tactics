@@ -342,12 +342,6 @@ export function RallyCourt({
       {labelSides && (
         <div className="tt-top">{(portrait ? ['opponent'] : full ? sides : [side]).map(sideLabel)}</div>
       )}
-      {(!full || editing) && (
-        <div className="tt-depths" aria-hidden="true">
-          <span>{receiver === 'me' ? '长' : '短'}</span>
-          <span>{receiver === 'me' ? '短' : '长'}</span>
-        </div>
-      )}
       <div className={space ? 'tt-frame flight-margin' : 'tt-frame'}>
         <div className="tt-plane">
           <svg
@@ -436,6 +430,12 @@ export function RallyCourt({
                 : <WorkbenchNet half={half} height={height} mesh={id + 'workbench-mesh'} illustrated={illustrated}/>}
             </g>
           </svg>
+          {(!full || editing) && (
+            <div className="tt-depths" aria-hidden="true">
+              <span className="tt-depth-long">长</span>
+              <span className="tt-depth-short">短</span>
+            </div>
+          )}
           {!illustrated && !sideControls && sidesWithLabels.map((s) => (
             <div className={'tt-lanes ' + s} key={s} aria-hidden="true">
               {(forehand(s, hands) > 0 ? ['bh', 'mid', 'fh'] : ['fh', 'mid', 'bh']).map((l, rowIndex) => (

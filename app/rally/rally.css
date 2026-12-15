@@ -1446,12 +1446,23 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
     padding: 14px 24px 24px;
   }
   .rally-workspace {
+    container-type: inline-size;
     grid-template-columns: minmax(0, 59fr) minmax(0, 41fr);
-    gap: 24px;
+    gap: 10px 24px;
+  }
+  .rally-history-strip,
+  .rally-route-bar {
+    grid-column: 1 / -1;
   }
   .rally-court-column {
     position: sticky;
     top: 16px;
+  }
+  .rally-court-stage {
+    padding-top: 0;
+  }
+  .rally-panel-column {
+    margin-top: var(--court-plane-offset, calc(46px + (100cqi - 24px) * 0.59 * 24 / 332));
   }
   .rally-bottom-bar {
     position: static;

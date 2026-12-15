@@ -532,6 +532,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const [toast, setToast] = useState(null)
   const [records, setRecords] = useState([])
   const fromNotebook = useRef({ serve: false, receive: false })
+  const workspaceRef = useRef(null)
   const panelRef = useRef(null)
   const focusActiveStep = useRef(false)
   const strip = useRef(null)
@@ -546,6 +547,23 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     measure()
     return () => observer.disconnect()
   }, [entry])
+
+  useLayoutEffect(() => {
+    const root = workspaceRef.current
+    if (!root) return
+    const stage = root.querySelector('.rally-court-stage')
+    const plane = stage?.querySelector('.tt-plane')
+    if (!stage || !plane) return
+    function syncCourtOffset() {
+      const offset = Math.max(0, plane.getBoundingClientRect().top - stage.getBoundingClientRect().top)
+      root.style.setProperty('--court-plane-offset', `${offset}px`)
+    }
+    syncCourtOffset()
+    const observer = new ResizeObserver(syncCourtOffset)
+    observer.observe(stage)
+    observer.observe(plane)
+    return () => observer.disconnect()
+  }, [Boolean(entry)])
 
   const draft = entry?.draft ?? drafts[mode]
   const results = useMemo(() => getAnalysis(draft), [draft])
@@ -1065,35 +1083,35 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
           onOpenRoutine={openNotebookAt}
           onStartExample={startExample}
         />
-      </div> : <div className="rally-workspace">
+      </div> : <div className="rally-workspace" ref={workspaceRef}>
+        <nav ref={strip} className="rally-history-strip" aria-label="逐板进度">
+          {Array.from({ length: count }, (_, index) => {
+            const current = index === draft.active
+            const allowed = canVisit(draft, index, results)
+            const hasError = editingStatus.invalidIndex === index
+            return <button key={`${mode}-${index}`} type="button" className="rally-step-pill"
+              aria-current={current ? 'step' : undefined}
+              data-error={hasError ? 'true' : undefined}
+              data-filled={Boolean(editingDraft.steps[index]) || undefined}
+              disabled={!allowed && !current}
+              onClick={() => visitStep(index)}>
+              <span className="rally-number">{index + 1}</span>
+              <span>{boardChipLabel(index)}</span>
+            </button>
+          })}
+        </nav>
+
+        {(showAllRoutes || (canAddRoute && draft.active !== routeActionIndex)) && <section className="rally-route-bar" aria-label="多条线路切换">
+          {showAllRoutes && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute} compact/>}
+          <div className="rally-route-bar-actions">
+            {canAddRoute && draft.active !== routeActionIndex && <AddServeRoute draft={draft} count={count} onAdd={addAlternative}/>}
+            {showAllRoutes && !finalRoutes?.length && !aiming && draft.steps[0] && <button type="button" className="rally-link-button is-muted" onClick={() => {
+              if (!draft.steps[1] || window.confirm(`从这条套路移除线路 ${draft.routeIndex + 1}？`)) update(removeRoute)
+            }}>移除线路</button>}
+          </div>
+        </section>}
+
         <div className="rally-court-column">
-          <nav ref={strip} className="rally-history-strip" aria-label="逐板进度">
-            {Array.from({ length: count }, (_, index) => {
-              const current = index === draft.active
-              const allowed = canVisit(draft, index, results)
-              const hasError = editingStatus.invalidIndex === index
-              return <button key={`${mode}-${index}`} type="button" className="rally-step-pill"
-                aria-current={current ? 'step' : undefined}
-                data-error={hasError ? 'true' : undefined}
-                data-filled={Boolean(editingDraft.steps[index]) || undefined}
-                disabled={!allowed && !current}
-                onClick={() => visitStep(index)}>
-                <span className="rally-number">{index + 1}</span>
-                <span>{boardChipLabel(index)}</span>
-              </button>
-            })}
-          </nav>
-
-          {(showAllRoutes || (canAddRoute && draft.active !== routeActionIndex)) && <section className="rally-route-bar" aria-label="多条线路切换">
-            {showAllRoutes && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute} compact/>}
-            <div className="rally-route-bar-actions">
-              {canAddRoute && draft.active !== routeActionIndex && <AddServeRoute draft={draft} count={count} onAdd={addAlternative}/>}
-              {showAllRoutes && !finalRoutes?.length && !aiming && draft.steps[0] && <button type="button" className="rally-link-button is-muted" onClick={() => {
-                if (!draft.steps[1] || window.confirm(`从这条套路移除线路 ${draft.routeIndex + 1}？`)) update(removeRoute)
-              }}>移除线路</button>}
-            </div>
-          </section>}
-
           <div className="rally-court-stage" data-sticky={shouldStickyCourt} data-adjusting={serveSettingsOpen}>
             <CourtPlayersBar draft={editingDraft} onOpenSettings={() => openPlayers(false)}/>
             <WorkbenchLanding

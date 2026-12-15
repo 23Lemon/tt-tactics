@@ -285,3 +285,21 @@ test('异胶面说明区分倒板与取消倒板，已存套路和实战沿用�
   assert.match(assessRubberFit('bhPushControl', 'me', item).reason, /可倒板改用正手面反胶/)
   assert.match(assessRubberFit('fhPushControl', 'me', item, { face: 'bh' }).reason, /取消倒板，改用正手面反胶/)
 })
+
+test('长短标签锚定球台外边上方且桌面端进度条拉通、右侧卡片对齐绿台顶边', () => {
+  const courtJsx = fs.readFileSync(new URL('./rally-court.jsx', import.meta.url), 'utf8')
+  const courtCss = fs.readFileSync(new URL('./rally-court.css', import.meta.url), 'utf8')
+  const workbenchJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  const rallyCss = fs.readFileSync(new URL('./rally.css', import.meta.url), 'utf8')
+
+  const planeIdx = courtJsx.indexOf('<div className="tt-plane">')
+  const depthsIdx = courtJsx.indexOf('<div className="tt-depths"')
+  assert.ok(planeIdx >= 0 && depthsIdx > planeIdx, '.tt-depths 应位于 .tt-plane 内以对齐绿台坐标')
+  assert.match(courtCss, /\.tt-board\[data-receiver='me'\]\s+\.tt-depth-short\s*\{[^}]*left:\s*75%/)
+  assert.match(courtCss, /\.tt-board\[data-receiver='opponent'\]\s+\.tt-depth-short\s*\{[^}]*left:\s*25%/)
+  assert.match(courtCss, /\.tt-board\s+\.tt-depths\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*\d+px\)/)
+
+  assert.match(workbenchJsx, /--court-plane-offset/)
+  assert.match(rallyCss, /\.rally-history-strip,\s*\.rally-route-bar\s*\{\s*grid-column:\s*1 \/ -1;/)
+  assert.match(rallyCss, /\.rally-panel-column\s*\{\s*margin-top:\s*var\(--court-plane-offset,/)
+})
