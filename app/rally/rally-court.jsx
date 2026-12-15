@@ -202,6 +202,8 @@ export function RallyCourt({
   rebound: fullRebound,
   goal,
   label,
+  footAction,
+  preview = false,
   onSelect,
   onAim,
   labelSides = true,
@@ -333,6 +335,7 @@ export function RallyCourt({
       data-receiver={receiver}
       data-orientation={portrait ? 'vertical' : undefined}
       data-active={active}
+      data-preview={preview || undefined}
       data-presentation={presentation}
       data-guides={guides}
     >
@@ -469,6 +472,7 @@ export function RallyCourt({
       {label && (
         <div className="tt-foot">
           <strong aria-live="polite">{label}</strong>
+          {footAction}
         </div>
       )}
     </div>

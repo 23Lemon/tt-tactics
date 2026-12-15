@@ -143,6 +143,29 @@ export function getAnalysis(draft, adjustment = 'read') {
   return cache.get(adjustment)
 }
 
+// Review only the selected prefix. A suggested opening still has active=0 until applied.
+export function getFlightReview(draft, focus) {
+  const review = { ...draft, active: focus, steps: draft.steps.slice(0, focus + 1) }
+  const original = getAnalysis(review)
+  const baseline = original[focus]
+  if (!focus || !baseline?.valid) return { review, original }
+  const fixed = getAnalysis(review, 'fixed')
+  const trial = fixed[focus]
+  if (!trial?.points?.length || !['in', 'net', 'out', 'floor', 'table'].includes(trial.status)) {
+    return { review, original }
+  }
+  // Compare the two simulated landings, not the user's target. Round to the displayed cm.
+  const shiftCm = trial.valid
+    ? Math.round(Math.hypot(trial.landing[0] - baseline.landing[0], trial.landing[1] - baseline.landing[1]) * 100)
+    : null
+  if (shiftCm === 0 && trial.zone === baseline.zone && trial.short === baseline.short &&
+      trial.exit?.edge === baseline.exit?.edge && trial.contactLane === baseline.contactLane &&
+      Math.round(trial.net?.clearance * 1000) === Math.round(baseline.net?.clearance * 1000)) {
+    return { review, original }
+  }
+  return { review, original, fixed, shiftCm }
+}
+
 export function getSuggestions(draft, index = draft.active, preferences = [], results = getAnalysis(draft), records = [], playerContext) {
   if (index <= 0 || index >= boardCount(draft)) return []
   const incoming = results[index - 1]

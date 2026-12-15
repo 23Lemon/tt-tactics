@@ -49,11 +49,11 @@ function ReviewFields({ shot, values, onChange }) {
   const { kind } = shot
   return <div className="routine-review-fields">
     <div className="routine-segments" role="group" aria-label="记录方式">
-      <button type="button" aria-pressed={values.format === "rating"} onClick={() => onChange("format", "rating")}>定性</button>
+      <button type="button" aria-pressed={values.format === "rating"} onClick={() => onChange("format", "rating")}>记感受</button>
       <button type="button" aria-pressed={values.format === "number"} onClick={() => onChange("format", "number")}>次数</button>
     </div>
     {values.format === "rating" ? <fieldset className="routine-status-field">
-      <legend>{kind === "receive" ? "出现频率（定性，不计入次数）" : "手感评价（定性，不计入次数）"}</legend>
+      <legend>{kind === "receive" ? "出现频率（不计入次数）" : "手感评价（不计入次数）"}</legend>
       <div className="routine-segments">{reviewKinds[kind].ratings.map(rating => <button key={rating} type="button"
         aria-pressed={values.rating === rating} onClick={() => onChange("rating", values.rating === rating ? "" : rating)}>{QUICK_RATING_LABELS[rating] ?? rating}</button>)}</div>
     </fieldset> : <ReviewNumbers kind={kind} values={values} onChange={onChange}/>}
@@ -226,7 +226,7 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
         </div>
 
         <div className="notebook-quicklog-tags">
-          <div className="notebook-quicklog-pills" role="group" aria-label="免键盘定性快记">
+          <div className="notebook-quicklog-pills" role="group" aria-label="选择快记标签">
             {reviewKinds[activeTarget.kind].ratings.map(value => (
               <button
                 key={value}
@@ -243,7 +243,7 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
             保存快记
           </button>
         </div>
-        <small className="notebook-quicklog-hint">预填仅为快捷选择，未点选并保存不计入真实次数；定性快记不影响对手预判次数。</small>
+        <small className="notebook-quicklog-hint">快记标签只记录感受，不计入实战次数，也不影响对手接法的推荐顺序。要统计次数，请在详细记录里填写并保存。</small>
       </div>
     )}
 
@@ -351,23 +351,23 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
   return <form className="routine-form" onSubmit={submit} onChangeCapture={onEdit} noValidate>
     <label className="routine-field notebook-summary"><strong>补充详细小结 <small>选填</small></strong>
       <textarea value={summary} onChange={event => setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
-        disabled={busy} placeholder="结合上方逐板估率或落点补充记录"/>
+        disabled={busy} placeholder="哪一板打得顺？哪个落点还想调整？"/>
     </label>
     <details className="notebook-counts">
-      <summary>补记局数与精确次数 <small>选填 · 计入实际次数</small></summary>
+      <summary>补记局数和实战次数 <small>选填</small></summary>
       <fieldset disabled={busy}>
         <div className="routine-review-numbers">
           <label className="routine-field">这次打了几局<input type="number" inputMode="numeric" min="1" step="1" value={games} onChange={e => setGames(e.target.value)}/></label>
           <label className="routine-field">有机会的局数<input type="number" inputMode="numeric" min="0" step="1" value={opportunity} onChange={e => setOpportunity(e.target.value)}/></label>
         </div>
-          {countTarget && <span className="routine-muted">第 {step + 1} 板实际次数计入 · {reviewShotLabel(countTarget)}</span>}
+          {countTarget && <span className="routine-muted">第 {step + 1} 板按以下动作和落点统计 · {reviewShotLabel(countTarget)}</span>}
           {!countTarget && step > 0 && rallyPlan?.plan[step] &&
             <span className="routine-muted">选择这板的实际动作后可补记次数。</span>}
           {(countTarget || quick) && <ReviewNumbers kind={countTarget?.kind ?? quick.kind} allowZero
             values={quick ?? blank} onChange={changeQuick}/>}
       </fieldset>
     </details>
-    <details className="notebook-counts"><summary>记录其他接法或定性评价</summary>
+    <details className="notebook-counts"><summary>记录其他接法或打球感受</summary>
     <fieldset className="routine-review-pick" disabled={busy}>
       {Object.entries(reviewKinds).map(([value, config]) => <div key={value} className="routine-review-choice">
         <button type="button" className="routine-button" aria-controls={`${panelId}-${value}`} aria-expanded={kind === value}
@@ -400,7 +400,7 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
 function reviewValue(entry) {
   if (entry.rating !== undefined) {
     const text = QUICK_RATING_LABELS[entry.rating] ?? entry.rating
-    return entry.kind === "receive" ? `定性 · ${text}` : `定性 · ${text}`
+    return `评价 · ${text}`
   }
   if (entry.kind === "receive") return `实际 ${entry.count} 次`
   return `实际 ${entry.successes}/${entry.attempts}（${percentFormat.format(entry.successes / entry.attempts)}）`
@@ -480,17 +480,17 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
   }
 
   if (round && !edit) return <div className="notebook-last-reply">
-    <strong>{isPostFinal ? "对手接回末板" : `第 ${index + 1} 板对手回球率`}（主观估计） {rate == null ? "未评" : rate + "%"}</strong>
+    <strong>{isPostFinal ? "对手接回末板" : `第 ${index + 1} 板对手回球率`}（自己估计） {rate == null ? "未评" : rate + "%"}</strong>
     <button ref={inputRef} className="routine-button" type="button" disabled={disabled || busy} onClick={() => {
       setFeedback("")
       setEdit({ previous: rate, value: String(rate ?? ""), next: rate })
       requestAnimationFrame(() => inputRef.current?.focus())
-    }}>{rate == null ? "填写估率" : "修改估率"}</button>
+    }}>{rate == null ? "填写估计值" : "修改估计值"}</button>
     {feedback && <p className="routine-feedback" role="status">{feedback}</p>}
   </div>
   const field = <label className="notebook-last-reply-field">
     <span>
-      <strong>{isPostFinal ? "对手接回末板（主观估计）" : `第 ${index + 1} 板对手回球率（主观估计）`}</strong>
+      <strong>{isPostFinal ? "对手接回末板（自己估计）" : `第 ${index + 1} 板对手回球率（自己估计）`}</strong>
       <small>{isPostFinal ? `第 ${index} 板上台后的对手回球率 · 仅此一处填写` : "填后可推算每 100 球结果"}</small>
     </span>
     <span className="notebook-last-reply-number">
@@ -560,11 +560,11 @@ export function ReviewHistory({ item, activeRoute = 0, recentlySaved, activeRoun
     <h3>全套路实战记录 · {rounds.length} 条{multiRoute ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
     {games > 0 && <p className="routine-muted">全套路覆盖 {games} 局{measured.every(r => r.opportunityGames !== undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
     {multiRoute && branchTotals.length > 0 && <details className="routine-review-totals">
-      <summary>本线路实际次数累计</summary>
+      <summary>这条线路的实战统计</summary>
       <ReviewEntries entries={branchTotals}/>
     </details>}
     {totals.length > 0 && <details className="routine-review-totals">
-      <summary>{multiRoute ? "全套路实际次数累计" : "实际次数累计"} <small>（不含主观估率与定性评价）</small></summary>
+      <summary>{multiRoute ? "整套球的实战统计" : "实战统计"} <small>（不含估计的成功率和评价）</small></summary>
       <ReviewEntries entries={totals}/>
     </details>}
     <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} itemId={item.id} round={round}

@@ -1,13 +1,13 @@
 import { ServeSlider } from './serve-slider.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, Route, Check, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Bookmark, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
 import { Modal, RouteSummary } from '../routine-controls.jsx'
-import { FlightDetails, FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
+import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../use-preferences.js'
 import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRoute, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import RoutineManager from './routine-manager.jsx'
@@ -140,15 +140,15 @@ const STARTER_EXAMPLES = [
   {
     id: 'hook-under-serve',
     mode: 'serve',
-    title: '勾手侧下发正手短 · 练第三板衔接',
-    subtitle: '我发球 · 预设对手搓长后，直接挑选我的第三板',
+    title: '勾手侧下发正手短，准备抢攻',
+    subtitle: '对手搓长了，第三板怎么打？',
     serve: { family: 'hook', spin: 'sideUnder', zone: 'fh-short' },
   },
   {
     id: 'pendulum-under-receive',
     mode: 'receive',
-    title: '顺旋侧下发反手长 · 练接发与第四板',
-    subtitle: '我接发 · 面对底线侧下长球，比较起板与稳搓路线',
+    title: '顺旋侧下发反手长，练接发和第四板',
+    subtitle: '侧下旋长球，拉起来还是搓回去？',
     serve: { family: 'pendulum', spin: 'sideUnder', zone: 'bh-long' },
   },
 ]
@@ -177,7 +177,7 @@ function LandingExtras({ records, draft, onOpenNotebook, onOpenRoutine, onStartE
   }
   return <section className="rally-landing-section" aria-label="示例开局">
     <div className="rally-landing-section-head">
-      <h2>试打示例开局</h2>
+      <h2>试试这两套球</h2>
     </div>
     <div className="rally-example-list">
       {STARTER_EXAMPLES.map(example => (
@@ -214,7 +214,7 @@ function IdeasDialog({ draft, ideas, close, onPick, onTechnique }) {
             <p>{idea.reason}</p>
           </details>
           <button type="button" className="rally-button" onClick={() => onPick(idea.steps)}>查看线路<ArrowRight size={14}/></button>
-        </article>) : <p className="rally-muted">当前条件暂无新组合。</p>}
+        </article>) : <p className="rally-muted">这组设置下没有其他推荐了。</p>}
       </section>)}
     </div>
   </Modal>
@@ -270,7 +270,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
   if (index === 0) {
     const serve = draft.steps[0]
     const outcome = results[0]
-    if (!serve) return <div className="rally-ball-context"><p className="rally-ball-line is-muted">选择发球手法、旋转后，在球台点选落点。</p></div>
+    if (!serve) return null
     const bounce = outcome?.valid ? secondBounceDescription(outcome) : ''
     return <div className="rally-ball-context">
       <p className="rally-ball-line is-current">
@@ -293,7 +293,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
       <p className="rally-ball-line is-incoming">
         <span className="rally-ball-tag">来球</span>
         {incoming?.valid ? <span>
-          {roleName(actorAt(draft, prevIndex))}{previousName}到{roleName(receiverAt(draft, prevIndex))}{zoneName(incoming.zone)}{!previousName.includes(spin) && ' · ' + spin}{incomingBounce ? ` · ${incomingBounce}` : ''}
+          {roleName(actorAt(draft, prevIndex))}{previousName}到{zoneName(incoming.zone)}{!previousName.includes(spin) && <span className="rally-spin"> · {spin}</span>}{incomingBounce && <span className="rally-bounce"> · {incomingBounce}</span>}
         </span> : <span>上一板待调整</span>}
       </p>
       {branchAction}
@@ -301,7 +301,10 @@ function BallContextLines({ draft, results, preview, branchAction }) {
     {curShot && <p className="rally-ball-line is-current" aria-live="polite">
       <span className="rally-ball-tag">{preview ? '预览' : '本板'}</span>
       <span>
-        {roleName(actorAt(draft, index))}{shotName(curShot, actorAt(draft, index), draft)} → {roleName(receiverAt(draft, index))}{zoneName(curShot.zone)}{curResult?.valid ? ` · ${spinDescription(curResult)}${curBounce ? ' · ' + curBounce : ''}` : ''}
+        {roleName(actorAt(draft, index))}{shotName(curShot, actorAt(draft, index), draft)} → {roleName(receiverAt(draft, index))}{zoneName(curShot.zone)}{curResult?.valid && <>
+          <span className="rally-spin"> · {spinDescription(curResult)}</span>
+          {curBounce && <span className="rally-bounce"> · {curBounce}</span>}
+        </>}
       </span>
     </p>}
   </div>
@@ -349,6 +352,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
   const suggestions = useMemo(() => more && expandReceive
     ? optionsFor(incoming, draft, preferences, { expanded: true }) : options,
   [more, expandReceive, incoming, draft, preferences, options])
+  const observations = suggestions[0]?.observationSummary
   const selected = suggestions.find(option => option.tech === shot?.tech)
   const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const candidates = finalRoutes
@@ -361,7 +365,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
     {finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} active={aiming ? null : draft.routeIndex}
       draft={draft} onChoose={onChoose} onRemove={onRemove}/>}
     {finalRoutes && <div className="rally-candidate-heading">
-      <h2 className="rally-route-heading">{finalRoutes.length ? '添加其他线路' : '选择线路'}</h2>
+      <h2 className="rally-route-heading">{finalRoutes.length ? '添加其他线路' : '选择接法'}</h2>
       <span>{aiming ? '可在球台微调落点' : '点技术预览球路'}</span>
     </div>}
     <div className="rally-decisions" role="group" aria-label={`${roleName(actor)}第${draft.active + 1}板接法`}>
@@ -376,24 +380,29 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
             onClick={() => { if (!picking) onChoose(chosen || option) }}>
             <span className="rally-option-copy">
               <span className="rally-option-headline">
-                <strong>{title} <span className="rally-option-target">→ {target}</span></strong>
+                <strong>{title}</strong>
               </span>
               <span className="rally-option-meta">
+                <span>{target}</span>
                 {option.effort && <span className="rally-tag">{option.effort}</span>}
                 {option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
                 {!option.priority && option.tied && <span className="rally-tag">并列可选</span>}
                 {option.conditional && <span className="rally-tag rally-conditional">有条件</span>}
-                {option.observedCount > 0 && <span className="rally-tag">实记 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
+                {option.observedCount > 0 && <span className="rally-tag">实战 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
               </span>
             </span>
             {finalRoutes
-              ? <span className={picking ? 'rally-state-pill is-preview' : 'rally-preview-label'}>{picking ? '预览中' : '预览'}</span>
+              ? <span className={picking ? 'rally-state-pill is-preview' : 'rally-preview-label'}>{picking ? '预览中' : <>预览<ChevronRight size={16} aria-hidden="true"/></>}</span>
               : <span className="rally-selection" aria-hidden="true">{Boolean(chosen) && <Check size={12}/>}</span>}
           </button>
         </div>
       })}
     </div>
-    {finalRoutes && !rows.length && suggestions.length > 0 && <p className="rally-inline-message">建议线路已全部加入，还可自选技术。</p>}
+    {observations?.total > 0 && <details className="rally-disclosure">
+      <summary>这 {observations.total} 次接发怎么统计？</summary>
+      <p>{observations.scopeNote}{observations.attributionNote}{observations.smallSample && observations.sampleSizeNote}</p>
+    </details>}
+    {finalRoutes && !rows.length && suggestions.length > 0 && <p className="rally-inline-message">推荐的线路都加好了，也可以自己选接法。</p>}
     {onRestore ? <div className="rally-inline-message">尚未勾选对手常用解法。<button type="button" className="rally-button" onClick={onRestore}>恢复全选</button></div> : !suggestions.length && <p className="rally-inline-message">{emptySuggestionReason(incoming, draft, preferences)}</p>}
     {shot && !selected && !finalRoutes && <div className="rally-custom-selected"><Check size={14} aria-hidden="true"/><span>已自选：{shotName(shot, actor, draft)} → {zoneName(shot.zone)}</span></div>}
     <div className="rally-choice-tools">
@@ -402,7 +411,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
       {rubberFor(draft, actor, 'fh') !== rubberFor(draft, actor, 'bh') &&
         <button type="button" onClick={() => onCustom(true)}>倒板选技术</button>}
     </div>
-    {more && expandReceive && suggestions.length <= options.length && suggestions.length > 0 && <p className="rally-inline-message">这个落点下暂无其他可行建议。</p>}
+    {more && expandReceive && suggestions.length <= options.length && suggestions.length > 0 && <p className="rally-inline-message">这个落点没有其他推荐接法，换个落点试试。</p>}
     {shot && <details className="rally-disclosure rally-why" onToggle={event => {
       const details = event.currentTarget
       if (!details.open) return
@@ -413,14 +422,14 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
       const delta = Math.min(bounds.top - top - 8, bounds.bottom - bottom + 12)
       if (delta > 0) window.scrollBy({ top: delta, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
     }}>
-      <summary>为什么这样选</summary>
+      <summary>{selected ? '为什么推荐' : '打法说明'}</summary>
       {syncedExplanation ? <dl className="rally-explanation-grid">
-        <div><dt>何时做什么</dt><dd>{syncedExplanation.whenAndWhat}</dd></div>
+        <div><dt>这板怎么打</dt><dd>{syncedExplanation.whenAndWhat}</dd></div>
         <div><dt>落到哪里</dt><dd>{syncedExplanation.where}</dd></div>
-        <div><dt>为什么</dt><dd>{syncedExplanation.why}</dd></div>
+        <div><dt>这样打的理由</dt><dd>{syncedExplanation.why}</dd></div>
         <div><dt>下一板防什么</dt><dd>{syncedExplanation.nextBoardWatch}</dd></div>
       </dl> : <p>{selected?.reason || techniqueDescription(shot.tech)}</p>}
-      {selected?.condition && <p className="rally-explanation-condition">前提条件：{selected.condition}</p>}
+      {selected?.condition && <p className="rally-explanation-condition">{selected.condition}</p>}
       {syncedExplanation?.provisionalNote && <p className="rally-explanation-note">{syncedExplanation.provisionalNote}</p>}
     </details>}
   </>
@@ -439,7 +448,7 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   return <Modal title="自选技术" close={close} wide>
     <div className="rally-custom-form"><input type="search" placeholder="搜索技术，如抢冲、快撕、侧兜" aria-label="搜索技术" value={query} onChange={event => setQuery(event.target.value)} />
       {hasMixedRubbers && <label className="rally-check"><input type="checkbox" checked={twiddle} onChange={event => setTwiddle(event.target.checked)} />倒板用另一面胶皮（正手 {RUBBERS[rubberFor(draft, actor, 'fh')].name} ／ 反手 {RUBBERS[rubberFor(draft, actor, 'bh')].name}）</label>}
-      <label className="rally-check"><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />显示不适用的技术及原因（含胶面未标定／不存在）</label>
+      <label className="rally-check"><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />显示不适用的技术和原因</label>
       <div className="rally-technique-list">{STROKE_GROUPS.map(group => {
         const items = group.strokes.filter(id => (all || (strokeFitsRubber(id, actor, draft, faceFor(id)) && assessments[id].allowed)) && matchesStroke(id, query))
         return items.length ? <section key={group.name}><h3>{group.name}</h3>{items.map(id => {
@@ -447,7 +456,7 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
             ? STROKES[id].rubbers?.map(rubberName).join('/') : ''
           const meta = strokeMeta(id)
           const layers = [meta?.footwork !== 'standard' && meta?.footworkLabel, meta?.timingLabel, meta?.contactLabel].filter(Boolean).join(' · ')
-          return <button key={id} type="button" disabled={!assessments[id].allowed} aria-pressed={tech === id} onClick={() => { setTech(id); setLabel(id === existing?.tech ? existing.label || '' : '') }}><strong>{STROKES[id].name}{surfaces && ' · ' + surfaces}</strong><small>{assessments[id].reason || (layers ? `${layers} — ${techniqueDescription(id)}` : techniqueDescription(id))}</small>{tech === id && <span className="rally-selection rally-technique-selected" aria-hidden="true"/>}</button>
+          return <button key={id} type="button" disabled={!assessments[id].allowed} aria-pressed={tech === id} onClick={() => { setTech(id); setLabel(id === existing?.tech ? existing.label || '' : '') }}><strong>{STROKES[id].name}{surfaces && ' · ' + surfaces}</strong><small>{assessments[id].reason || (layers ? `${layers}。${techniqueDescription(id)}` : techniqueDescription(id))}</small>{tech === id && <span className="rally-selection rally-technique-selected" aria-hidden="true"/>}</button>
         })}</section> : null
       })}</div>
       {tech && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose({ tech, label, face: faceFor(tech) })}>{finalBoard ? '预览球路' : '选用这板'}</button></>}
@@ -522,7 +531,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const [managerTarget, setManagerTarget] = useState(null)
   const [toast, setToast] = useState(null)
   const [records, setRecords] = useState([])
-  const [adjustment, setAdjustment] = useState('read')
   const fromNotebook = useRef({ serve: false, receive: false })
   const panelRef = useRef(null)
   const focusActiveStep = useRef(false)
@@ -676,12 +684,19 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     const nav = strip.current
     const pill = nav?.querySelector('[aria-current="step"]')
     if (!pill) return
-    const bounds = nav.getBoundingClientRect()
-    const active = pill.getBoundingClientRect()
-    if (active.left < bounds.left || active.right > bounds.right) {
-      nav.scrollLeft += active.left - bounds.left - (bounds.width - active.width) / 2
+    function revealStep() {
+      const bounds = nav.getBoundingClientRect()
+      const active = pill.getBoundingClientRect()
+      if (active.left < bounds.left - 1 || active.right > bounds.right + 1) {
+        nav.scrollLeft += active.left - bounds.left - (bounds.width - active.width) / 2
+      }
     }
-    if (focusActiveStep.current && bounds.top < 0) nav.scrollIntoView({ block: 'nearest' })
+    revealStep()
+    const observer = new ResizeObserver(revealStep)
+    observer.observe(nav)
+    observer.observe(pill)
+    if (focusActiveStep.current && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ block: 'nearest' })
+    return () => observer.disconnect()
   }, [editingDraft, entry])
 
   useEffect(() => {
@@ -694,7 +709,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   function update(transform, { keepToast = false, keepUndo = false } = {}) {
     setPendingFinal(null)
     setDrafts(old => ({ ...old, [mode]: transform(old[mode]) }))
-    setAdjustment('read')
     if (!keepToast) setToast(null)
     if (!keepUndo) setUndoSnapshot(null)
   }
@@ -746,6 +760,15 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     }
     update(() => nextDraft)
     if (nextStatus.invalidIndex === index) showToast(nextStatus.error)
+    else if (index === 0 && nextStatus.ready) {
+      try {
+        const key = 'tt-tactics:flight-hint:v1'
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, 'seen')
+          showToast('点「球路详情」，看看这球第二跳落在哪儿。')
+        }
+      } catch { /* A blocked browser store must not interrupt aiming. */ }
+    }
   }
 
   function confirmPreview() {
@@ -763,7 +786,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
           // A custom name or flipped face may edit an existing technique.
           const replacing = finalRoutes.some(item => item.shot.tech === option.tech)
           setPendingFinal({ base: draft, trial, replacing })
-          setAdjustment('read')
           setToast(null)
         }
       } else {
@@ -790,7 +812,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     setEntry(null)
     setDialog(null)
     setServePart(null)
-    setAdjustment('read')
     setStancePreview(null)
     setToast(null)
   }
@@ -824,7 +845,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
         [key, key === mode || actor === 'me' ? setRubber(value, actor, face, id) : value])))
     }
     setServePart(null)
-    setAdjustment('read')
   }
 
   function openPlayers(openRep = false) {
@@ -981,7 +1001,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const focus = focusedStep(editingDraft)
   const courtIndex = draft.active >= 0 ? draft.active : Math.max(0, focus)
   const idea = dialog === 'idea-preview' ? previewIdea : null
-  const ideaResults = idea ? getAnalysis(idea) : null
+  const openFlight = () => setDialog('court')
   const shouldStickyCourt = !keyboardOpen
   const activeStepName = draft.active >= 0 ? titleAt(draft, draft.active) : (draft.saved?.title || '套路总览')
 
@@ -990,7 +1010,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     if (!shot) return '待选'
     const name = shotName(shot, actorAt(editingDraft, index), editingDraft)
     const z = zoneName(shot.zone)
-    return z ? `${name}·${z}` : name
+    return <>{name}{z && <span className="rally-chip-zone">·{z}</span>}</>
   }
 
   const invalidDirectionLabel = editingStatus.invalidIndex >= 0 && editingStatus.invalidIndex !== draft.active
@@ -1017,7 +1037,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
             entry={Boolean(entry)}
             hasSteps={Boolean(draft.steps.length)}
             onIdeas={showIdeas}
-            onCourt={() => { setAdjustment('read'); setDialog('court') }}
+            onCourt={openFlight}
             onPlayers={() => openPlayers(false)}
             onNew={() => showStartingCourt()}
             onAbout={() => setDialog('about')}
@@ -1081,6 +1101,8 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
               index={courtIndex}
               results={editingResults}
               onPoint={point}
+              preview={Boolean(aiming)}
+              onReview={editingDraft.steps.length ? openFlight : undefined}
               showStance={Boolean(stancePreview && draft.active === 0)}
             />
           </div>
@@ -1100,7 +1122,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
             </header>
 
             {draft.active < 0 ? <div className="rally-panel-body">
-              <p className="rally-inline-message">已载入套路，点上方或下方任一板次展开编辑落点与技术。</p>
+              <p className="rally-inline-message">点任意一板，就能修改手法和落点。</p>
               <ol className="rally-overview-list">
                 {draft.steps.map((shot, i) => (
                   <li key={i}>
@@ -1164,19 +1186,14 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
 
           <footer className="rally-page-footer">
             <span>{draft.saved ? `正在编辑：${draft.saved.title}` : `${BOARD_NAMES[count - 1]}板衔接 · ${routeCountSummary(buildRoutineSteps(draft)).label}`}</span>
-            {draft.steps.length > 0 && <button type="button" onClick={() => { setAdjustment('read'); setDialog('court') }}>球路详情</button>}
           </footer>
 
-          <div ref={footer} className="rally-bottom-bar" role="region" aria-label="当前板操作">
+          <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">
             {aiming ? <div className="rally-bottom-bar-inner">
               <button type="button" className="rally-button" onClick={() => { setPendingFinal(null); setToast(null) }}>取消预览</button>
               <button type="button" className="rally-button primary rally-grow" disabled={!editingStatus.complete} onClick={confirmPreview}>
                 {pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
               </button>
-            </div> : draft.active >= 0 && !status.ready ? <div className="rally-bottom-bar-hint">
-              {draft.active === 0
-                ? (!draft.setup.family ? '先在上方选择发球手法' : !draft.setup.spin ? '先在上方选择发球旋转' : '在球台点选发球落点')
-                : (draft.steps[draft.active] ? '当前落点或接法待调整，请重选或微调' : finalBoard ? '点技术预览，确认后加入线路' : '先选一项接法，再点球台微调落点')}
             </div> : draft.active >= 0 && draft.active + 1 < count ? <div className="rally-bottom-bar-inner">
               {status.complete && <button type="button" className="rally-button" onClick={saveRoutes}>保存（{tails.length}）</button>}
               <button className="rally-button primary rally-grow" type="button" onClick={() => visitStep(draft.active + 1)}>
@@ -1243,14 +1260,12 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signIn={signIn} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {
-        try { setPreviewIdea(applySteps(draft, steps)); setAdjustment('read'); setDialog('idea-preview') }
+        try { setPreviewIdea(applySteps(draft, steps)); setDialog('idea-preview') }
         catch (error) { setDialog(null); showToast(error.message) }
       }}/>}
     {idea && <Modal title="线路预览" close={() => setDialog(null)} wide>
       <RouteSummary mode={mode} hands={idea} steps={idea.steps}/>
-      <div className="rally-full-court"><FlightDetails draft={idea} focus={idea.steps.length - 1}
-        results={adjustment === 'fixed' ? getAnalysis(idea, 'fixed') : ideaResults} original={ideaResults.at(-1)}
-        adjustment={adjustment} setAdjustment={setAdjustment}/></div>
+      <div className="rally-full-court"><FlightReview draft={idea} initialFocus={idea.steps.length - 1}/></div>
       <div className="rally-restart-actions">
         <button className="rally-button" type="button" onClick={() => setDialog('ideas')}>返回推荐</button>
         <button className="rally-button primary" type="button" onClick={() => {
@@ -1266,9 +1281,10 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     </Modal>}
     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}>
       <div className="rally-about">
-        <p>按来球旋转、落点、球速和击球条件，比较可行接法与后续衔接。</p>
-        <p>推荐与球路由物理与技术规则计算。具体排序为教学参考，需结合到位情况、器材和熟练度判断。</p>
-        <p>{signIn ? '登录后套路可随 ChatGPT 账号同步；未登录时仅暂存在当前浏览器，也可用 JSON 与 GitHub Pages 版互相导入。' : '套路保存在当前浏览器本地，换设备或清理缓存前可在笔记本导出 JSON 备份。'}</p>
+        <p>系统会根据来球的旋转、落点、速度和你的击球位置，推荐几种接法，并模拟后面的球路。</p>
+        <p>排在前面的接法可以优先试试。实战中怎么选，还得看你能不能跑到位、用什么胶皮，以及哪种技术最熟。</p>
+        <p>球路是模拟结果，推荐顺序也不代表实战胜率。</p>
+        <p>{signIn ? '登录后，套路随 ChatGPT 账号同步。未登录时，草稿只暂存在当前浏览器。可在笔记本导出 JSON 备份，和 GitHub Pages 版互相导入。' : '套路保存在当前浏览器本地，换设备或清理缓存前可在笔记本导出 JSON 备份。'}</p>
         <a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a>
       </div>
     </Modal>}

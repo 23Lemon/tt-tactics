@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Play, Route } from 'lucide-react'
 import { shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import {
   COURT,
@@ -11,7 +12,7 @@ import {
 } from '../../lib/table-tennis/physics.mjs'
 import { comparePlacement } from '../../lib/table-tennis/tactics.mjs'
 import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
-import { actorAt, focusedStep, fromRoutine, getAnalysis, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { actorAt, focusedStep, fromRoutine, getFlightReview, getLandingView, pointToHalf } from './rally-domain.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 
 export function draftShots(draft) {
@@ -59,15 +60,6 @@ export function RallyThumbnail({ ball }) {
   </svg>
 }
 
-const narrowCourtQuery = '(max-width: 560px)'
-const isNarrowCourt = () => window.matchMedia(narrowCourtQuery).matches
-const desktopCourt = () => false
-function watchCourtWidth(notify) {
-  const media = window.matchMedia(narrowCourtQuery)
-  media.addEventListener('change', notify)
-  return () => media.removeEventListener('change', notify)
-}
-
 function CourtStarterButton({ mode, onClick, initial = false }) {
   const mine = mode === 'serve'
   const starter = mine ? '我发球' : '我接发'
@@ -84,7 +76,7 @@ function CourtStarterButton({ mode, onClick, initial = false }) {
 
 export function StartingCourt({ draft, onPick, header }) {
   return <section className="starting-court" aria-label="选发球方开始分析">
-    <p className="starting-court-lead">点半台开始分析</p>
+    <p className="starting-court-lead">谁先发球？</p>
     {header}
     <RallyCourt
       hands={draft}
@@ -100,19 +92,19 @@ export function StartingCourt({ draft, onPick, header }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview }) {
   const shots = draftShots(draft).slice(0, index + 1)
   const shot = shots[index]
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
   const canAim = ready && !showStance
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const label = shot.zone
-    ? [shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
+    ? [preview ? '预览' : shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
     : !draft.setup.family
-    ? '选择发球手法与旋转后点选落点'
+    ? '先选发球和旋转，再点落点'
     : !draft.setup.spin
-    ? '选择旋转后点选落点'
-    : index === 0 ? '点对手半台选发球落点' : `第${index + 1}板 · 待选接法`
+    ? '选好旋转，再点落点'
+    : index === 0 ? `点${shot.receiver === 'opponent' ? '对手' : '我方'}半台选发球落点` : `第${index + 1}板 · 待选接法`
   function aim(point) {
     const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
@@ -128,6 +120,10 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
         rebound={pathOf(results[index]?.follow?.states)}
         bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
         presentation="editor"
+        preview={preview}
+        footAction={onReview && <button type="button" className="rally-flight-open" onClick={onReview}>
+          <Route size={17} aria-hidden="true"/>球路详情
+        </button>}
         stance={showStance}
         overview={draft.active < 0}
         labelSides={false}
@@ -140,25 +136,26 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance })
 }
 
 // Reviewing a different shot must never change the editing step or commit a preview.
-export function FlightReview({ draft }) {
-  const [focus, setFocus] = useState(() => focusedStep(draft))
+export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
+  const [focus, setFocus] = useState(initialFocus)
   const [adjustment, setAdjustment] = useState('read')
-  const review = useMemo(() => ({ ...draft, active: focus, steps: draft.steps.slice(0, focus + 1) }), [draft, focus])
-  const results = getAnalysis(review, adjustment)
+  const { review, original, fixed, shiftCm } = useMemo(() => getFlightReview(draft, focus), [draft, focus])
+  const results = adjustment === 'fixed' && fixed ? fixed : original
   return <>
     {draft.steps.length > 1 && <nav className="rally-review-steps" aria-label="逐板查看球路">
       {draft.steps.map((shot, i) => <button key={i} type="button"
         aria-label={`查看第${i + 1}板：${shotName(shot, actorAt(draft, i), draft)}`}
         aria-current={focus === i ? 'step' : undefined}
-        onClick={() => { setAdjustment('read'); setFocus(i) }}>{i + 1}</button>)}
+        onClick={() => { setAdjustment('read'); setFocus(i) }}>
+          {i + 1}{draft.steps.length <= 4 && <span>{['发球', '接发', '第三板', '第四板'][i]}</span>}
+        </button>)}
     </nav>}
     <FlightDetails key={focus} draft={review} focus={focus} results={results}
-      original={getAnalysis(review)[focus]} adjustment={adjustment} setAdjustment={setAdjustment}/>
+      canCompare={Boolean(fixed)} shiftCm={shiftCm} adjustment={adjustment} setAdjustment={setAdjustment}/>
   </>
 }
 
-export function FlightDetails({ draft, focus, results, original, adjustment, setAdjustment }) {
-  const vertical = useSyncExternalStore(watchCourtWidth, isNarrowCourt, desktopCourt)
+function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment, setAdjustment }) {
   const [frame, setFrame] = useState(null)
   const animation = useRef(null)
   useEffect(() => () => cancelAnimationFrame(animation.current), [])
@@ -182,10 +179,18 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
   const target = chosen?.point && projectWorld(targetPoint(chosen.zone, shots[focus].receiver, draft, chosen.point))
   const deviation = selected && comparePlacement(selected, chosen?.zone, draft)
   const bounceLabel = selected?.valid ? secondBounceDescription(selected) : ''
-  const clearance = selected?.net?.clearance == null ? '' : clearanceDescription(selected)
+  const clearance = selected?.net?.clearance
+  const miss = selected?.issue || {
+    out: '预计出界', net: '预计下网', table: '预计撞台', floor: '预计落地，未上台',
+  }[selected?.status] || '前一板未上台，无法继续模拟'
   const label = selected?.valid
-    ? `第${focus + 1}板 · ${zoneName(selected.zone)}`
-    : selected?.issue || { out: '预计出界', net: '预计下网' }[selected?.status] || '这一板前已失误'
+    ? `第${focus + 1}板 · ${shots[focus].name} → ${zoneName(selected.zone)}`
+    : `第${focus + 1}板 · ${shots[focus].name} · ${miss}`
+  function compare(value) {
+    cancelAnimationFrame(animation.current)
+    setFrame(null)
+    setAdjustment(value)
+  }
   function replay() {
     const points = [...tracks.flatMap((t) => t || []), ...(rebound || [])]
     if (!points.length || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return
@@ -210,47 +215,51 @@ export function FlightDetails({ draft, focus, results, original, adjustment, set
         rebound={rebound}
         playback={frame}
         flightMargin
-        vertical={vertical}
         bounce={serveBounce && projectWorld(serveBounce)}
         target={target}
         spread={selected?.spread?.map(projectWorld)}
         label={label}
       />
       <div className="rally-flight-key">
-        <span>前序球路</span><span>当前板</span><span>落台后延伸</span>
+        {focus > 0 && <span>前几板</span>}<span className="is-current">这一板</span>
+        {rebound && <span className="is-extension">弹起后的球路</span>}
       </div>
-      <button type="button" className="rally-button" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
-        重播球路
+      <button type="button" className="rally-button rally-flight-replay" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
+        <Play size={15} aria-hidden="true"/>回放球路
       </button>
-      {(bounceLabel || clearance) && <dl className="rally-flight-facts">
-        {bounceLabel && <div><dt>第二跳</dt><dd>{bounceLabel.replace(/^二跳/, '')}</dd></div>}
-        {clearance && <div><dt>过网高度</dt><dd>{clearance}</dd></div>}
+      {(bounceLabel || clearance != null) && <dl className="rally-flight-facts">
+        {bounceLabel && <div><dt>第二跳</dt><dd>{bounceLabel.replace(/^二跳/, '')}
+          {selected.exit?.edge === 'side' && (selected.contactLane === 'fh' ? '（正手侧）' : '（反手侧）')}
+        </dd></div>}
+        {clearance != null && <div><dt>过网高度</dt><dd>
+          {selected.net.blocked ? '未过网' : `${(clearance * 100).toFixed(1)} cm · ${clearanceDescription(selected)}`}
+        </dd></div>}
       </dl>}
       {next?.floor && (
-        <p>
-          空心点距台边{' '}
-          {Math.round(100 * Math.hypot(
+        <p className="rally-flight-distance">
+          空心点为落地点，距台边约 {Math.round(100 * Math.hypot(
             Math.max(0, Math.abs(next.point[0]) - COURT.halfWidth),
             Math.max(0, Math.abs(next.point[1]) - COURT.halfLength)
           ))} cm
         </p>
       )}
-      {focus > 0 && original?.valid && (
-        <details>
-          <summary>查看触球对比</summary>
+      {canCompare && (
+        <section className="rally-comparison">
+          <h3>拍形没调对，会怎样？</h3>
           <div className="rally-segments" role="group" aria-label="拍形对比">
-            <button type="button" aria-pressed={adjustment === 'read'} onClick={() => setAdjustment('read')}>
-              正确处理
+            <button type="button" aria-pressed={adjustment === 'read'} onClick={() => compare('read')}>
+              按来球调整拍形
             </button>
-            <button type="button" aria-pressed={adjustment === 'fixed'} onClick={() => setAdjustment('fixed')}>
-              {Math.abs(results[focus - 1]?.side || 0) >= 50 ? '未补侧旋' : '当不转接'}
+            <button type="button" aria-pressed={adjustment === 'fixed'} onClick={() => compare('fixed')}>
+              {Math.abs(results[focus - 1]?.side || 0) >= 50 ? '不补偿侧旋' : '当不转球接'}
             </button>
           </div>
-          <p>
-            {selected?.valid ? spinDescription(selected) : '预计失误'}
-            {deviation ? ' · ' + deviation : ''}
+          <p aria-live="polite">
+            {selected?.valid ? [spinDescription(selected), zoneName(selected.zone), deviation,
+              adjustment === 'fixed' && shiftCm > 0 && `与调整拍形相比，落点相差约 ${shiftCm} cm`,
+            ].filter(Boolean).join(' · ') : miss}
           </p>
-        </details>
+        </section>
       )}
     </section>
   )
