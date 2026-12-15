@@ -128,7 +128,7 @@ const QUICK_RATE_PRESETS = [30, 50, 70, 90]
 
 function ShotRateSlider({ index, mine, rate, onChange, disabled }) {
   const id = useId()
-  const label = mine ? '我方上台率（主观估计）' : '对手回球率（主观估计）'
+  const label = mine ? '我方上台率（自己估计）' : '对手回球率（自己估计）'
   return (
     <div className="notebook-rate-editor" data-actor={mine ? 'me' : 'opponent'}>
       <div className="notebook-rate-heading">
@@ -204,7 +204,7 @@ function StrokeList({ shots, active, onSelect, reference, showRates = false, onR
                 className="notebook-stroke-button"
                 onClick={() => onSelect(i)}
                 aria-pressed={active === i}
-                aria-label={`第${i + 1}板，${title}${showRates ? '，' + (rate == null ? '未评' : `主观估计 ${rate}%`) : ''}`}
+                aria-label={`第${i + 1}板，${title}${showRates ? '，' + (rate == null ? '未评' : `自己估计 ${rate}%`) : ''}`}
               >
                 <span>
                   <strong>{title}</strong>
@@ -432,8 +432,8 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
 
       {!historical && (
         <div className="notebook-section-divider">
-          <h3>详细记录 · 逐板主观估率 / 实测落点 / 精确次数</h3>
-          <small>主观滑块与定性快记均不计入实际次数</small>
+          <h3>逐板记录成功率、实际落点和次数</h3>
+          <small>自己估的成功率、文字小结和快记标签都不计入实战次数。</small>
         </div>
       )}
 
@@ -649,7 +649,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
         />
         {showRates && <div className="notebook-previous-rate">
-          <span>本线路最近一次逐板主观估计</span>
+          <span>最近一次估计的各板成功率</span>
           {latestRound && <button type="button" className="routine-text-button" onClick={() => {
             selectReplay(route, latestRound.id)
             choose('round', route, 0)

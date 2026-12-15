@@ -12,6 +12,7 @@ import {
   createDraft,
   finalShotRoutes,
   getAnalysis,
+  getFlightReview,
   getLandingView,
   getStatus,
   getSuggestions,
@@ -104,6 +105,26 @@ test('分支计数口径为「X 种接发 · Y 条线路」，同发球自定义
   assert.equal(a.title, '等搓长')
   assert.equal(b.title, '防摆短')
   assert.notEqual(a.title, b.title)
+})
+
+test('逐板回看只对所选板模拟误判，推荐开局和预览保留编辑状态', () => {
+  for (const mode of ['serve', 'receive']) {
+    const draft = goTo(completeOpening(mode), 0)
+    const before = structuredClone(draft)
+    const last = draft.steps.length - 1
+    const { review, original, fixed, shiftCm } = getFlightReview(draft, last)
+    assert.equal(review.active, last)
+    assert.equal(original.length, last + 1)
+    assert.ok(fixed)
+    assert.equal(fixed[last].provenance.specified.adjustment, 'fixed')
+    assert.deepEqual(fixed.slice(0, last), original.slice(0, last))
+    assert.equal(fixed[last].valid, shiftCm !== null)
+    const second = getFlightReview(draft, 1)
+    assert.equal(second.original.length, 2)
+    assert.equal(second.fixed[1].provenance.specified.adjustment, 'fixed')
+    assert.equal(getFlightReview(draft, 0).fixed, undefined)
+    assert.deepEqual(draft, before)
+  }
 })
 
 test('球路详情 FlightDetails 的 key 不含 adjustment，切换触球对比不会重挂收起', () => {

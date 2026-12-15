@@ -72,7 +72,7 @@ export default function RoutineImportForm({ busy, setBusy, onImported, previewRo
     {preview?.kind === "single" && previewRoutine(preview.item)}
     {preview?.kind === "backup" && <div className="routine-import-preview" role="status">
       <strong>{preview.count ? `整库备份 · ${preview.count} 条套路` : "这份备份没有套路。"}</strong>
-      {preview.count > 0 && <p className="routine-muted">导入后会追加到当前笔记本。</p>}
+      {preview.count > 0 && <p className="routine-muted">导入后会新增这些套路，原有套路会保留。重复导入会多出一份。</p>}
     </div>}
     {error && <p role="alert" className="routine-error">{error}</p>}
     <div className="routine-actions">

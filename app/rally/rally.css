@@ -17,7 +17,7 @@
   font-weight: 400;
   line-height: 1.5;
   padding-bottom: env(safe-area-inset-bottom);
-  --rally-amber: #b87314;
+  --rally-amber: #85500d;
   --rally-amber-soft: #fdf5e6;
   --rally-warm-bg: #f7efdd;
   --rally-warm-ink: #6e4e1c;
@@ -45,7 +45,7 @@
   border-bottom: 1px solid var(--rally-line);
 }
 .rally-topbar-inner {
-  max-width: 1120px;
+  max-width: 1200px;
   margin: 0 auto;
   min-height: 54px;
   padding: 6px 14px;
@@ -163,7 +163,7 @@
 
 /* Main container */
 .rally-main {
-  max-width: 1120px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 12px 12px calc(var(--bar-height, 76px) + 24px);
 }
@@ -225,7 +225,7 @@
   overflow-wrap: anywhere;
 }
 .rally-recent-open span {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   overflow-wrap: anywhere;
 }
@@ -237,7 +237,7 @@
   border-radius: 7px;
   background: var(--rally-selected);
   color: var(--rally-accent);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .rally-example-row {
@@ -262,7 +262,7 @@
 }
 .rally-example-row span {
   display: block;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   margin-top: 2px;
 }
@@ -285,7 +285,7 @@
   border-radius: 999px;
   background: transparent;
   color: var(--rally-ink);
-  font-size: 12px;
+  font-size: 13px;
   max-width: 49%;
 }
 .rally-player-chip:hover {
@@ -293,7 +293,7 @@
   background: var(--rally-paper);
 }
 .rally-player-chip strong {
-  font-size: 12px;
+  font-size: 13px;
   flex: none;
 }
 .rally-player-chip span {
@@ -339,7 +339,7 @@
   border-radius: 999px;
   background: var(--rally-paper);
   color: var(--rally-ink);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 .rally-step-pill:disabled {
@@ -370,7 +370,7 @@
   border: 1px solid var(--rally-hard);
   background: var(--rally-soft);
   color: var(--rally-ink);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .rally-number.is-active,
@@ -415,7 +415,7 @@
   border-radius: 999px;
   background: var(--rally-paper);
   color: var(--rally-ink);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 .rally-route-pills button[aria-pressed='true'] {
@@ -450,7 +450,7 @@
     max-width: min(100%, 70dvh);
     margin-inline: auto;
   }
-  .rally-court-stage[data-adjusting='true'] .rally-destination { max-width: min(100%, 56dvh); }
+  .rally-court-stage[data-adjusting='true'] .rally-destination { max-width: min(86%, 56dvh); }
   .rally-court-stage[data-sticky='true'] {
     position: sticky;
     top: 0;
@@ -496,7 +496,7 @@
   border-radius: 999px;
   background: var(--rally-soft);
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 .rally-repertoire-chip[data-filtered='true'] {
@@ -525,7 +525,7 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.5;
   color: var(--rally-ink);
 }
@@ -537,7 +537,7 @@
   display: inline-block;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .rally-ball-line.is-incoming .rally-ball-tag {
@@ -568,7 +568,7 @@
   color: var(--rally-ink);
 }
 .rally-field-toggle > span {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   min-width: 56px;
 }
@@ -615,7 +615,10 @@
   gap: 8px;
   border-bottom: 1px solid var(--rally-line);
   padding: 2px 0;
-  transition: background-color 120ms ease;
+  transition: background-color 160ms ease-out;
+}
+@media (hover: hover) {
+  .rally-option-row:hover { background: var(--rally-soft); }
 }
 .rally-option-row[data-current='true'] {
   background: var(--rally-selected);
@@ -654,17 +657,15 @@
   gap: 6px;
 }
 .rally-option-headline strong {
-  font-size: 14px;
+  overflow-wrap: anywhere;
+  font-size: 16px;
   line-height: 1.4;
-}
-.rally-option-target {
-  color: var(--rally-accent);
 }
 .rally-state-pill {
   display: inline-block;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -673,7 +674,7 @@
   color: #fff;
 }
 .rally-state-pill.is-preview {
-  background: var(--rally-amber);
+  background: #865111;
   color: #fff;
 }
 .rally-option-meta {
@@ -681,25 +682,19 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
 }
-.rally-tag {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--rally-soft);
+.rally-tag::before {
+  content: '·';
+  margin-right: 5px;
   color: var(--rally-muted);
-  font-size: 12px;
-  line-height: 1.35;
 }
-.rally-tag.rally-priority {
-  background: var(--rally-selected);
+.rally-priority {
   color: var(--rally-accent);
   font-weight: 600;
 }
-.rally-tag.rally-conditional {
-  background: var(--rally-warm-bg);
+.rally-conditional {
   color: var(--rally-warm-ink);
   font-weight: 600;
 }
@@ -731,8 +726,8 @@
   justify-content: space-between;
   gap: 8px;
 }
-.rally-candidate-heading span { color: var(--rally-muted); font-size: 12px; }
-.rally-preview-label { color: var(--rally-accent); font-size: 13px; font-weight: 600; }
+.rally-candidate-heading span { color: var(--rally-muted); font-size: 13px; }
+.rally-preview-label { display: inline-flex; align-items: center; color: var(--rally-accent); font-size: 13px; font-weight: 600; }
 .rally-selected-routes .rally-option { min-height: 44px; overflow-wrap: anywhere; }
 .rally-route-menu {
   display: grid;
@@ -745,8 +740,11 @@
 }
 .rally-route-actions { margin-top: 16px; justify-content: flex-end; }
 .rally-route-actions button:last-child { color: #a13324; }
-.rally-incoming-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rally-incoming-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .rally-incoming-row .rally-link-button { flex: none; }
+.rally-incoming-row .rally-ball-line { flex: 1 1 225px; }
+.rally-ball-line > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.rally-spin, .rally-bounce { display: inline-block; }
 
 /* Choice tools & disclosure */
 .rally-custom-selected {
@@ -767,7 +765,7 @@
   padding: 4px 0;
 }
 .rally-choice-tools button {
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 0;
   border: 0;
   background: transparent;
@@ -779,7 +777,7 @@
   border-top: 1px solid var(--rally-line);
   margin-top: 4px;
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .rally-disclosure summary {
   display: flex;
@@ -801,7 +799,7 @@
 }
 .rally-serve-settings summary small {
   display: block;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--rally-muted);
 }
@@ -816,7 +814,7 @@
 .rally-advanced-fields label {
   display: grid;
   gap: 5px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
 }
 .rally-advanced-fields select {
@@ -896,7 +894,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-why summary::after {
   content: '▾';
   margin-left: auto;
-  font-size: 12px;
+  font-size: 13px;
 }
 .rally-why[open] summary::after {
   content: '▴';
@@ -911,7 +909,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   gap: 2px;
 }
 .rally-explanation-grid dt {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--rally-muted);
 }
@@ -926,11 +924,11 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   border-radius: 6px;
   background: var(--rally-warm-bg);
   color: var(--rally-warm-ink);
-  font-size: 12px;
+  font-size: 13px;
   margin-bottom: 6px;
 }
 .rally-explanation-note {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   padding-bottom: 6px;
 }
@@ -966,14 +964,14 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 }
 .rally-overview-list button span:last-child {
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
   margin-left: auto;
   text-align: right;
 }
 
 /* Inline messages and errors */
 .rally-inline-message {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   line-height: 1.6;
   padding: 8px 0;
@@ -985,7 +983,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   border: 1px solid var(--rally-danger-line);
   background: var(--rally-danger-bg);
   color: var(--rally-danger);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
 }
 .rally-inline-error-actions {
@@ -1002,7 +1000,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   padding: 4px 0;
   background: transparent;
   color: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   text-decoration: underline;
 }
@@ -1014,17 +1012,8 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   justify-content: space-between;
   gap: 8px;
   padding: 4px 2px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
-}
-.rally-page-footer > button {
-  border: 0;
-  background: transparent;
-  color: var(--rally-accent);
-  font-size: 12px;
-  font-weight: 600;
-  min-height: 36px;
-  padding: 4px 0;
 }
 
 /* Bottom fixed action bar on mobile; docked on desktop */
@@ -1034,29 +1023,16 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   right: 0;
   bottom: 0;
   z-index: 14;
-  background: #ffffffeb;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--rally-paper);
   border-top: 1px solid var(--rally-line);
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
 }
 .rally-bottom-bar-inner {
-  max-width: 1120px;
+  max-width: 1200px;
   margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.rally-bottom-bar-hint {
-  max-width: 1120px;
-  margin: 0 auto;
-  min-height: 42px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--rally-muted);
-  font-size: 14px;
-  text-align: center;
 }
 .rally-grow {
   flex: 1;
@@ -1074,7 +1050,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   background: var(--rally-paper);
   color: var(--rally-ink);
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1101,7 +1077,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   border: 0;
   background: transparent;
   color: var(--rally-accent);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1129,12 +1105,12 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   font-weight: 600;
 }
 .rally-muted {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   line-height: 1.65;
 }
 .rally-error {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-danger);
   line-height: 1.65;
 }
@@ -1181,7 +1157,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   border-radius: 6px;
   background: #ffffff1f;
   color: #fff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1241,7 +1217,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   padding: 2px 3px;
 }
 .rally-technique-list h3 {
-  font-size: 12px;
+  font-size: 13px;
   margin-bottom: 6px;
   color: var(--rally-muted);
 }
@@ -1262,7 +1238,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-technique-list section > button > small {
   display: block;
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.55;
   margin-top: 3px;
 }
@@ -1323,7 +1299,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   color: var(--rally-muted);
 }
 .rally-rubber-fields small {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--rally-muted);
   line-height: 1.5;
 }
@@ -1381,7 +1357,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 }
 .rally-route-choices button > span {
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .rally-route-choices button[data-error='true'] > span {
   color: var(--rally-danger);
@@ -1406,44 +1382,47 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-idea-heading small {
   display: block;
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
   margin-top: 3px;
 }
 .rally-idea details {
   margin-top: 6px;
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .rally-idea summary {
   min-height: 36px;
   align-content: center;
   cursor: pointer;
 }
+.rally-app .modal-content > header h2 { font-size: 18px; }
+.rally-flight-replay {
+  display: flex;
+  margin-inline: auto;
+  color: var(--rally-accent);
+}
 .rally-flight-facts {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 8px 0;
+  gap: 12px;
+  margin: 8px 0 0;
+  border-block: 1px solid var(--rally-line);
+  padding: 10px 0;
+  font-variant-numeric: tabular-nums;
 }
-.rally-flight-facts > div {
-  padding: 7px 10px;
-  background: var(--rally-soft);
-  border: 1px solid var(--rally-line);
-  border-radius: 8px;
-}
-.rally-flight-facts dt {
+.rally-flight-facts > div { flex: 1; }
+.rally-flight-facts dt, .rally-flight-distance {
   color: var(--rally-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .rally-flight-facts dd {
-  margin: 1px 0 0;
-  color: var(--rally-ink);
+  margin: 2px 0 0;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
 }
-.rally-full-court {
-  min-width: 0;
-}
+.rally-comparison { display: grid; gap: 8px; padding-top: 6px; }
+.rally-comparison h3 { font-size: 15px; }
+.rally-comparison button { flex: 1; min-height: 44px; padding-inline: 4px; }
+.rally-full-court { min-width: 0; }
 .rally-about {
   display: grid;
   gap: 12px;
@@ -1458,16 +1437,16 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   font-weight: 600;
 }
 
-/* Desktop widescreen (>= 900px): 58% left court + 42% right board panel */
+/* Desktop widescreen (>= 900px): 59% left court + 41% right board panel */
 @media (min-width: 900px) {
   .rally-topbar-inner {
     padding: 8px 24px;
   }
   .rally-main {
-    padding: 20px 24px 28px;
+    padding: 14px 24px 24px;
   }
   .rally-workspace {
-    grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+    grid-template-columns: minmax(0, 59fr) minmax(0, 41fr);
     gap: 24px;
   }
   .rally-court-column {
@@ -1477,14 +1456,8 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   .rally-bottom-bar {
     position: static;
     background: transparent;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
     border-top: 0;
     padding: 4px 0 0;
-  }
-  .rally-bottom-bar-hint {
-    justify-content: flex-start;
-    text-align: left;
   }
   .rally-toast {
     bottom: 24px;
@@ -1500,7 +1473,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   }
   .rally-library-button {
     padding-inline: 9px;
-    font-size: 12px;
+    font-size: 13px;
   }
   .rally-serve-picker {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1555,8 +1528,29 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-choice-tools { flex-wrap: wrap; }
 .rally-workspace { overflow-anchor: none; }
 .rally-step-pill { max-width: 100%; }
-.rally-step-pill > span:last-child { white-space: normal; text-align: left; }
+.rally-step-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 350px) {
+  .rally-library-button svg { display: none; }
+  .rally-topbar-left, .rally-topbar-right { gap: 4px; }
+}
+@media (max-width: 560px) {
+  .rally-chip-zone {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .rally-history-strip { gap: 4px; }
+  .rally-step-pill { gap: 4px; padding-inline: 5px; }
+  .rally-workspace { gap: 6px; }
+  .rally-panel-header { padding-block: 9px; }
+  .rally-ball-context { padding-block: 7px; }
+  .rally-route-heading { padding-block: 8px 4px; }
+  .rally-option { padding-block: 6px; }
+  .rally-option-copy { gap: 2px; }
+}
 .rally-main:has(.rally-serve-settings[open]) ~ .rally-toast { bottom: auto; top: 8px; }
 @media (max-width: 899px) {
-  .rally-panel-column :is(button, summary, input, select) { scroll-margin-block: 42dvh 90px; }
+  .rally-panel-column :is(button, summary, input, select) { scroll-margin-block: 44dvh calc(var(--bar-height, 76px) + 12px); }
 }

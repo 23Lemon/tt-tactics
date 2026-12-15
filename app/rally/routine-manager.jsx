@@ -142,10 +142,10 @@ export function SaveRoutineDialog({ item, categories, accountSync = false, close
   return <Modal title="保存套路" close={close} busy={busy}>
     <RouteSummary item={item}/>
     <form className="routine-form" onSubmit={event => { event.preventDefault(); save(!item.id) }}>
-      <label className="routine-field"><span>套路名称 <small>目录优先展示此名称</small></span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：等搓长反手起板、防摆短"/></label>
+      <label className="routine-field"><span>套路名称 <small>笔记本会显示这个名字</small></span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：等搓长反手起板、防摆短"/></label>
       <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
-      <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="记录使用条件、衔接和下次要改进的地方"/></label>
+      <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="什么时候用这套球？下次想怎么改？"/></label>
       <p className="routine-muted">{accountSync ? "保存后随当前 ChatGPT 账号同步。" : "保存在当前浏览器本地，换设备可在笔记本导出 JSON 备份。"}</p>
       {error && <p role="alert" className="routine-error">{error}</p>}
       <div className="routine-actions">{item.id && <button type="button" className="routine-button" disabled={busy || !form.title.trim()} onClick={() => save(true)}><Plus size={16}/>另存一条</button>}<button type="submit" className="routine-button routine-primary" disabled={busy || !form.title.trim()}><Bookmark size={16}/>{busy ? "正在保存…" : item.id ? "保存修改" : "保存新套路"}</button></div>
@@ -171,7 +171,7 @@ export function ShareRoutineDialog({ item, close }) {
     <strong className="routine-share-title">{item.title}</strong>
     {item.note && <label className="routine-check"><input type="checkbox" checked={includeNote} onChange={event => setIncludeNote(event.target.checked)}/>附上套路笔记</label>}
     <textarea ref={output} className="routine-json" aria-label="套路 JSON" readOnly value={json} rows={7} spellCheck={false}/>
-    <p className="routine-muted">球友可在原网站或此页面的套路笔记本导入这份 JSON。</p>
+    <p className="routine-muted">球友可以在任一版本的「套路笔记本」里导入这份 JSON。单条分享不包含实战记录。</p>
     <div className="routine-actions">
       <button type="button" className="routine-button routine-primary" onClick={copy}><Copy size={16}/>复制 JSON</button>
       <button type="button" className="routine-button" onClick={download}><Download size={16}/>下载文件</button>
@@ -235,8 +235,8 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
     <Modal title={saving ? "保存套路" : "套路笔记本"} close={onClose}>
       <div className="routine-empty">
         <Bookmark size={27}/>
-        <p>当前为未登录状态，分析草稿仅暂存在本机浏览器。登录 ChatGPT 账号后，可保存套路并跨设备同步。</p>
-        <p className="routine-muted">如登录回跳后未自动打开刚才的草稿，可返回本页继续或使用 GitHub Pages 版导出备份。</p>
+        <p>草稿暂存在当前浏览器。登录 ChatGPT 后，就能保存套路并在其他设备上打开。</p>
+        <p className="routine-muted">请在当前标签页完成登录。如果没有自动打开草稿，可以回到这里继续编辑。</p>
         {error && <p className="routine-error" role="alert">{error}</p>}
         <a className="routine-button routine-primary" href={signInHref} target="_top" onClick={beforeSignIn}>登录 ChatGPT</a>
       </div>
@@ -390,7 +390,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onN
       const items = await listRoutines()
       const date = new Date().toLocaleDateString("sv-SE")
       downloadJson(exportRoutineLibrary(items), `tt-tactics-${date}.json`)
-      setFeedback(`已导出 ${items.length} 条套路（含笔记）。`)
+      setFeedback(`已导出 ${items.length} 条套路，包含笔记和实战记录。`)
     } catch (problem) { setBackupError(problem.message) }
     finally { setExporting(false) }
   }

@@ -6,7 +6,7 @@ const oneDecimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 const percent = (value) => percentage.format(Math.round(value * 1000 + 1e-9) / 1000)
 const count = (value) => oneDecimal.format(Math.round(value * 1000 + 1e-9) / 10)
 const balls = (value) => (value == null ? '—' : count(value) + ' 球')
-const thresholdText = (minimum) => (minimum === null ? '仅提高此板仍达不到' : percent(minimum))
+const thresholdText = (minimum) => (minimum === null ? '只提高这一板还不够' : percent(minimum))
 
 export function analyzeTrainingFocus(estimate, shots) {
   if (!estimate || estimate.win === undefined) return null
@@ -56,7 +56,7 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   const lastReply = stages.at(-1).index
   const missingLabel = index => index === lastReply ? '末板后对手回球率' : `第 ${index + 1} 板`
   const boardName = (index, fallback) => `第 ${index + 1} 板 · ${shots[index]?.name || fallback}`
-  const scope = start ? '以 100 球收到同一种发球起算' : '以我方发出 100 球起算'
+  const scope = start ? '假设对手发了 100 次同样的球' : '假设我方发了 100 次球'
   const low = Math.round(lower * 100)
   const high = Math.round(upper * 100)
   const undeterminedRange = !scored && low === 0 && high === 100
@@ -94,8 +94,8 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
   const terms = scored ? rows.flatMap(({ branches }) => branches
     .filter(({ tone, amount }) => tone === 'win' && amount > 0).map(({ amount }) => count(amount))) : []
   const share = scored ? [
-    `《${title}》 · 每 100 球${summaryValue}（${percent(win)}）`,
-    scope + '。合法上台后沿所选线路继续。',
+    `《${title}》 · 按各板成功率估算，每 100 球${summaryValue}（${percent(win)}）`,
+    scope + '。每一板上台后，都按选好的线路继续计算。',
     ...rows.map(row => row.title + ' · ' +
       row.branches.map(({ label, amount }) => `${label} ${balls(amount)}`).join('，')),
     `得分合计 ${balls(win)}`,
@@ -125,7 +125,7 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
         <h4 id={heading}>每 100 球（主观估计）</h4>
         <output>{summaryValue}</output>
       </div>
-      <p>{scored ? '按逐板主观估计推算，预计整分胜率 ' + percent(win) : scope}</p>
+      <p>{scored ? '按你填写的各板成功率估算，这一分的胜率约为 ' + percent(win) : scope}</p>
 
       {undeterminedRange && hasRatings && (
         <ul className="notebook-partial-ratings" aria-label="已填写的单板主观估计">
@@ -139,27 +139,27 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
       )}
 
       {focus && (
-        <div className="notebook-training-focus" aria-label="客观训练重点参考">
+        <div className="notebook-training-focus" aria-label="根据估计选择训练重点">
           <div className="notebook-focus-item">
-            <span className="notebook-focus-label">失误集中板次</span>
+            <span className="notebook-focus-label">预计丢分最多的一板</span>
             {focus.worstLoss ? <>
               <strong>第 {focus.worstLoss.index + 1} 板 · {focus.worstLoss.name}</strong>
-              <small>直接丢分最多，每 100 球约直接丢 {balls(focus.worstLoss.failed)}</small>
+              <small>每 100 球约在这一板丢 {balls(focus.worstLoss.failed)}</small>
             </> : <>
-              <strong>我方各板暂无直接丢分</strong>
+              <strong>预计我方各板都能上台</strong>
               <small>按当前估计，我方各板均为 100%</small>
             </>}
           </div>
           {focus.bestGain && (
             <div className="notebook-focus-item">
-              <span className="notebook-focus-label">提高 5 个百分点参考</span>
-              <strong>第 {focus.bestGain.index + 1} 板提高 5%，每 100 球约多赢 {balls(focus.bestGain.gainWithFivePoints)}</strong>
+              <span className="notebook-focus-label">练好这一板能多赢几球？</span>
+              <strong>第 {focus.bestGain.index + 1} 板成功率提高 5 个百分点，每 100 球约多赢 {balls(focus.bestGain.gainWithFivePoints)}</strong>
               <small>
                 {focus.win >= 0.5
-                  ? '当前预计已超过每 100 球赢一半'
+                  ? '按目前的估计，每 100 球能赢至少 50 球'
                   : focus.bestGain.minimum !== null
-                    ? `该板达到约 ${percent(focus.bestGain.minimum)} 可预计每 100 球赢一半`
-                    : '仅提高这一板仍不足赢一半，需配合其他板次'}
+                    ? `这板成功率达到约 ${percent(focus.bestGain.minimum)}，预计每 100 球能赢 50 球`
+                    : '只练好这一板，估算胜率还不到 50%，其他几板也得练。'}
               </small>
             </div>
           )}
@@ -177,7 +177,7 @@ export default function RoutinePointEstimate({ mode, shots, title, onRate, canRa
 
       <details ref={disclosure}>
         <summary>看得分怎么来</summary>
-        <p>{scope}。合法上台后沿所选线路继续。</p>
+        <p>{scope}。每一板上台后，都按选好的线路继续计算。</p>
         <ol className="notebook-point-tree" aria-label="每板得分、失分及继续打的球数">
           {rows.map(({ title: stage, arriving, arrivalLabel, branches }, index) => (
             <li key={index}>
