@@ -1,18 +1,18 @@
 # 乒乓球技战术平台开发规则
 
-本文件适用于本仓库。先读 [PROJECT.md](PROJECT.md)，再读与任务相关的源码和测试。涉及球路模型时查 [docs/model-and-design.md](docs/model-and-design.md)。如果旧 README 的页面说明和当前入口不同，以源码和现有部署为准。
+本文件适用于本仓库。先读 [PROJECT.md](PROJECT.md)，再读与任务相关的源码和测试。涉及球路模型时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立后端服务器与部署环境时查 [DEPLOYMENT.md](DEPLOYMENT.md)。如果旧 README 的页面说明和当前入口不同，以源码和现有部署为准。
 
 ## 变更流程
 
 - 本项目的所有更新都必须通过 Pull Request（PR）合入 `main`，包括代码、测试、配置、依赖、文档（含本文件）、数据库迁移和构建产物。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
 - 新任务从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。完成对应检查后，按任务范围提交并推送工作分支，创建以 `main` 为目标的草稿 PR，或更新同一任务已有的 PR。交付时提供 PR 链接。合并须由用户明确授权。
-- GitHub Pages 和 ChatGPT Site 的更新均适用此流程。涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 发布。
-- 本仓库提交须使用公开 GitHub 身份与 noreply 邮箱（维护者统一使用 `23Lemon` 与 `30022861+23Lemon@users.noreply.github.com`），禁止使用本机系统实名、`*.local` 本机邮箱或私人邮箱，也禁止在提交说明、PR 内容或受控文件中写入个人敏感信息。提交前须通过 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验实际生效身份，并保持仓库钩子 `.githooks` 启用，不得使用 `--no-verify` 跳过检查。
+- GitHub Pages、ChatGPT Site 与独立自托管后端（筹备中）的仓库内更新均适用此流程。涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 或 [DEPLOYMENT.md](DEPLOYMENT.md) 发布。
+- 本仓库提交须使用公开 GitHub 身份与 noreply 邮箱（维护者统一使用 `23Lemon` 与 `30022861+23Lemon@users.noreply.github.com`），禁止使用本机系统实名、`*.local` 本机邮箱或私人邮箱，也禁止在提交说明、PR 内容或受控文件中写入个人敏感信息、服务器真实 IP、密码、私钥、Token 或运行时 `.env` 密钥（实际连接信息通过本机 SSH 配置管理）。提交前须通过 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验实际生效身份，并保持仓库钩子 `.githooks` 启用，不得使用 `--no-verify` 跳过检查。
 
 ## 1. 找准要改的入口
 
 - GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动。两站共用 `app/rally/` 的工作台、笔记本和交互。
-- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。
+- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。独立自托管后端规划采用同域名前后端架构（Caddy 反向代理 `/api` 至仅绑定 `127.0.0.1` 的 Docker 容器，配合 Node.js + SQLite + Drizzle ORM），在绑定正式域名并启用 HTTPS 前不对外提供真实用户认证及数据服务，也不影响现有 GitHub Pages 与 ChatGPT Site，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。两站通过各自的适配连接浏览器或账号存储。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 
