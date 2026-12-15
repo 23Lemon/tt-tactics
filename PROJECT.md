@@ -2,7 +2,7 @@
 
 这个工具帮助球友拆解发球与第三板、接发与第四板，把打得出来的线路存成可回看、可分享的套路。推荐服务于实战预判和训练选择。规则排序是教学判断，尚无实战频率或得分率标定。
 
-新对话接手时，从本文件了解产品和代码入口，再读 [AGENTS.md](AGENTS.md) 的开发规则。涉及模型依据时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及实际行为时以当前源码和对应入口为准。
+新对话接手时，从本文件了解产品和代码入口，再读 [AGENTS.md](AGENTS.md) 的开发规则。涉及模型依据时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立后端服务器与部署环境时查 [DEPLOYMENT.md](DEPLOYMENT.md)，涉及实际行为时以当前源码和对应入口为准。
 
 ## 产品流程
 
@@ -34,8 +34,9 @@
 | --- | --- | --- |
 | GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
 | ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。访客从保存窗口登录，返回同一标签页后可继续保存。同模式已有账号草稿时，由用户选择保留账号草稿或采用访客线路。 | [app/page.tsx](app/page.tsx) → [app/site-workbench.jsx](app/site-workbench.jsx) → 同一工作台，通过 [Site 存储适配](app/site-routine-storage.mjs) 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
+| 独立自托管后端（筹备中） | 规划用于独立账号、云端存储与跨设备同步，采用同域名前后端架构（经 `/api` 访问后端，减少跨域）。目前仅完成腾讯云 Lighthouse 第一阶段基础环境初始化，尚未绑定域名、启用 HTTPS 或开发后端业务代码；未配置 HTTPS 前不对外提供真实用户认证及数据服务。 | 环境、目录与后续部署规范见 [DEPLOYMENT.md](DEPLOYMENT.md)（待第二阶段接入 Node.js + SQLite + Drizzle ORM + Docker）。 |
 
-[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是两站的业务源码。Sites 托管仓库接收从已审查提交生成的源码，并保留现有项目的 `.openai/hosting.json`。两站使用各自的存储，跨站搬迁用 JSON。
+[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是两站的业务源码。Sites 托管仓库接收从已审查提交生成的源码，并保留现有项目的 `.openai/hosting.json`。两站使用各自的存储，跨站搬迁用 JSON。独立自托管后端上线后与现有两站保持隔离，不破坏既有入口。
 
 ## 文件地图
 
@@ -56,6 +57,7 @@
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |
 | [pages/build.mjs](pages/build.mjs) · [docs/](docs/) | Pages 构建入口、生成后的静态页面和资源，以及手写的模型说明。 |
 | [.githooks/](.githooks/) | 仓库共享的 Git 提交/推送前身份与隐私校验钩子（`pre-commit`、`commit-msg`、`pre-push`）。 |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 独立后端服务器（腾讯云 Lighthouse）初始化现状、安全与防火墙配置、Caddy 同源反代规划、目录持久化约定及运维交接说明。 |
 
 ## 数据与模型约定
 
@@ -130,6 +132,7 @@ node scripts/prepare-site-release.mjs <完整-GitHub-SHA> <现有-Sites-checkout
 
 以下方向已确定为后续改造目标，**尚未在当前代码中实现**：
 
+- **独立自托管后端与账号同步（筹备中）**：已完成腾讯云 Lighthouse 服务器第一阶段环境初始化（Ubuntu 26.04 + Docker/Compose + Caddy + `/srv/tt-tactics` 目录规划，详见 [DEPLOYMENT.md](DEPLOYMENT.md)）；待绑定正式域名并启用自动 HTTPS 后，按同域名前后端 + `/api` 路径架构开发并部署 Node.js + SQLite + Drizzle ORM 后端服务，不影响现有 GitHub Pages 与 ChatGPT Site。
 - **界面信息透出与独立对手档案**：按需在工作台界面透出可选到位/站位追问、临场时间线、多线路质量对比、漏防代价排行与 `2×2` 备战分支；在数据模型层评估新增独立对手 ID 字段以替代仅按 `category` 分类区分。
 - **未标定技术与真实世界实验标定**：持续评估 `UNVERIFIED_TECHNIQUES`（挑拉、紧凑起板、扣杀、放高球、中远台救球）与防弧细化的标定需求；基于球馆实测与教练盲评校准碰撞/摩擦系数、挥拍净空包络、业余选手到位速度分布及临界球/高吊前冲的比赛选择边界。
 - **发球触球高度与三维扩展（待讨论）**：后续可考虑在「发球设置」开放球心距台面高度，以及三维球台呈现；现有二维落点、二跳出边和连续轨迹仍是当前工作流。
