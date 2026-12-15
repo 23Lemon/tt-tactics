@@ -252,14 +252,6 @@
   width: 100%;
   min-width: 0;
 }
-.rally-destination .tt-depths {
-  width: 50%;
-  height: 18px;
-  margin-bottom: 2px;
-}
-.rally-destination[data-receiver='opponent'] .tt-depths {
-  margin-left: auto;
-}
 .rally-destination .tt-foot {
   color: var(--rally-muted);
   min-height: 24px;
@@ -331,13 +323,44 @@
 }
 
 .tt-board .tt-depths {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  text-align: center;
-  margin-bottom: 3px;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 5px);
+  width: 100%;
+  height: 18px;
+  pointer-events: none;
   font-size: 13px;
+  line-height: 18px;
   font-weight: 600;
   color: var(--rally-muted);
+}
+.tt-board[data-side='full'] .tt-depths {
+  width: 50%;
+}
+.tt-board[data-side='full'][data-receiver='opponent'] .tt-depths {
+  left: 50%;
+}
+.tt-board .tt-depths span {
+  position: absolute;
+  bottom: 0;
+  white-space: nowrap;
+}
+.tt-board[data-receiver='me'] .tt-depth-long {
+  left: 9px;
+}
+.tt-board[data-receiver='me'] .tt-depth-short {
+  left: 75%;
+  transform: translateX(-50%);
+}
+.tt-board[data-receiver='opponent'] .tt-depth-short {
+  left: 25%;
+  transform: translateX(-50%);
+}
+.tt-board[data-receiver='opponent'] .tt-depth-long {
+  right: 9px;
+}
+.tt-board:not([data-side='full']):has(.tt-depths) .tt-frame {
+  padding-top: 23px;
 }
 
 .tt-board .tt-pin-percent {
