@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { importRoutine } from '../../lib/table-tennis/sharing.mjs'
-import { createDraft, updateServe, chooseStroke, getSuggestions, stepCount, appendStep, buildSteps, addRoute } from './rally-domain.mjs'
+import { createDraft, updateServe, chooseStroke, getSuggestions, stepCount, appendStep, buildSteps, addRoute, fromRoutine } from './rally-domain.mjs'
 import { simulatorLink, isViewerReply, viewerMessage, viewerOrigin, viewerUrl } from './simulator-link.mjs'
 
 function line(mode, hand) {
@@ -40,7 +40,6 @@ test('只分享当前线路，排除个人叫法、笔记和库信息', () => {
   assert.ok(!simulatorLink(d).includes('private'))
 })
 
-
 test('嵌入地址不含线路，消息同时限定来源、窗口和协议', () => {
   assert.equal(viewerUrl, 'https://pinggo.willer.tech/tts/lab/?embed=1')
   const source = {}
@@ -50,4 +49,22 @@ test('嵌入地址不含线路，消息同时限定来源、窗口和协议', ()
   assert.ok(!isViewerReply({ ...ready, origin: 'https://example.org' }, source))
   assert.ok(!isViewerReply({ ...ready, data: { type: 'READY' } }, source))
   assert.ok(!isViewerReply({ ...ready, data: viewerMessage('LOAD_ROUTINE') }, source))
+})
+
+test('笔记本回放只发送选中线路，保留精确落点且不带实战记录', () => {
+  const steps = buildSteps(line('serve', 'right'))
+  const other = steps.slice(1).map(s => ({ ...s }))
+  other[0].point = { lateral: -.5, depth: .84 }
+  other[0].zone = 'bh-long'
+  const item = {
+    mode: 'serve', myHand: 'right', hand: 'right', status: 'practice',
+    steps: [{ ...steps[0], alternatives: [other] }, ...steps.slice(1)],
+    title: 'private', note: 'private', reviews: [{ summary: 'private' }],
+  }
+  const before = structuredClone(item)
+  const draft = fromRoutine(item, 1)
+  assert.deepEqual(read(fromRoutine(item, 0)).steps, steps)
+  assert.deepEqual(read(draft).steps, [steps[0], ...other])
+  assert.ok(!simulatorLink(draft).includes('private'))
+  assert.deepEqual(item, before)
 })

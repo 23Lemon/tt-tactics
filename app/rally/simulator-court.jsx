@@ -5,6 +5,7 @@ import { simulatorLink, simulatorPayload, viewerMessage, isViewerReply, viewerOr
 function Replay({ link, payload, replayRef }) {
   const iframe = useRef(null)
   const dialog = useRef(null)
+  const pendingStep = useRef(null)
   const [status, setStatus] = useState('loading')
   const [expanded, setExpanded] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -15,8 +16,9 @@ function Replay({ link, payload, replayRef }) {
 
   useImperativeHandle(replayRef, () => ({
     select(index) {
-      if (status !== 'ready') return
-      send('SELECT_STROKE', { index })
+      if (status === 'ready') send('SELECT_STROKE', { index })
+      else pendingStep.current = index
+      dialog.current?.scrollIntoView({ block: 'nearest' })
     },
   }), [status])
 
@@ -24,6 +26,7 @@ function Replay({ link, payload, replayRef }) {
     const frame = iframe.current
     const box = dialog.current
     if (!box.open) box.show()
+    if (box.closest('.notebook-plan')) box.scrollIntoView({ block: 'nearest' })
     let loaded = false
     const connect = () => {
       loaded = false
@@ -41,6 +44,10 @@ function Replay({ link, payload, replayRef }) {
         case 'LOADED':
           loaded = true
           window.clearTimeout(timer)
+          if (pendingStep.current != null) {
+            send('SELECT_STROKE', { index: pendingStep.current })
+            pendingStep.current = null
+          }
           setStatus('ready')
           break
         case 'ERROR':
@@ -76,7 +83,7 @@ function Replay({ link, payload, replayRef }) {
   }, [expanded, status])
 
   return <dialog className="rally-replay" ref={dialog} aria-label="当前线路的 3D 演示"
-    onCancel={event => { event.preventDefault(); setExpanded(false) }}>
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); setExpanded(false) }}>
     <div className="rally-replay-top">
       <button type="button" className="rally-link-button" disabled={status !== 'ready'}
         onClick={() => setExpanded(!expanded)}>
