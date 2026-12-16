@@ -13,8 +13,16 @@ export function isTransientNetworkError(error) {
   return false
 }
 
+const REAUTH_ONLY_ERROR_CODES = new Set([
+  "INVALID_PASSWORD",
+  "INVALID_TOTP",
+  "TOTP_REPLAYED",
+  "INVALID_RECOVERY_CODE",
+])
+
 export function isAuthFailureError(error) {
   if (!error) return false
+  if (REAUTH_ONLY_ERROR_CODES.has(error.code)) return false
   return error.status === 401 || error.code === "ACCOUNT_MISMATCH" || error.code === "SESSION_DISPOSED"
 }
 
@@ -134,8 +142,23 @@ export function createCloudStorage({
       if (response.status === 409 && isAccountPreference(payload?.current)) {
         error.current = payload.current
       }
-      if (response.status === 401 || payload?.code === "ACCOUNT_MISMATCH") {
-        notifyAuthMismatch({ status: response.status, code: payload?.code ?? "UNAUTHORIZED", expectedAccount })
+      if (
+        (response.status === 401 && !REAUTH_ONLY_ERROR_CODES.has(payload?.code)) ||
+        payload?.code === "ACCOUNT_MISMATCH"
+      ) {
+        const deletedAccountConfirmed = Boolean(
+          payload?.code === "ACCOUNT_DELETED" &&
+            payload?.deletedAccountMatchesExpected === true &&
+            typeof payload?.deletedAccountId === "string" &&
+            payload.deletedAccountId.trim() === expectedAccount,
+        )
+        notifyAuthMismatch({
+          status: response.status,
+          code: payload?.code ?? "UNAUTHORIZED",
+          expectedAccount,
+          deletedAccountConfirmed,
+          deletedAccountId: deletedAccountConfirmed ? expectedAccount : null,
+        })
       }
       throw error
     }
@@ -203,6 +226,75 @@ export function createCloudStorage({
       "/api/routines",
     )
     notify()
+  }
+
+  async function listTrashedRoutines() {
+    const response = await requestJson("GET", undefined, "/api/routines/trash")
+    if (!Array.isArray(response.items)) throw new Error("回收站数据不完整，请重新读取。")
+    return {
+      items: response.items,
+      retentionMs: Number.isSafeInteger(response.retentionMs) ? response.retentionMs : 30 * 24 * 60 * 60 * 1000,
+    }
+  }
+
+  async function restoreTrashedRoutine(item) {
+    const response = await requestJson(
+      "POST",
+      {
+        id: item.id,
+        ...(Number.isSafeInteger(item.revision) ? { revision: item.revision } : {}),
+      },
+      "/api/routines/trash/restore",
+    )
+    if (!response.item) throw new Error("未收到恢复结果，请重试。")
+    notify()
+    return response.item
+  }
+
+  async function permanentlyDeleteTrashedRoutine(item) {
+    const response = await requestJson(
+      "DELETE",
+      {
+        id: item.id,
+        revision: item.revision,
+        reviewRevision: await reviewRevision(item.reviews ?? []),
+      },
+      "/api/routines/trash",
+    )
+    return response
+  }
+
+  async function emptyTrash() {
+    return requestJson("POST", {}, "/api/routines/trash/empty")
+  }
+
+  async function exportAccountArchive() {
+    return requestJson("GET", undefined, "/api/account/export")
+  }
+
+  async function getAccountDeletionStatus() {
+    const response = await requestJson("GET", undefined, "/api/account/deletion")
+    return response.deletion ?? { status: "active" }
+  }
+
+  async function requestAccountDeletion({ currentPassword, confirmEmail, totpCode, recoveryCode, reason = "" }) {
+    const response = await requestJson(
+      "POST",
+      {
+        currentPassword,
+        confirmEmail,
+        ...(totpCode ? { totpCode } : {}),
+        ...(recoveryCode ? { recoveryCode } : {}),
+        ...(reason ? { reason } : {}),
+      },
+      "/api/account/deletion/request",
+    )
+    return response.deletion
+  }
+
+  async function cancelAccountDeletion() {
+    const response = await requestJson("POST", {}, "/api/account/deletion/cancel")
+    return response.deletion ?? { status: "active" }
   }
 
   async function importRoutineLibraryDetailed(backup, importId) {
@@ -285,6 +377,14 @@ export function createCloudStorage({
     updateRoundLastReply,
     setRoutineCategories,
     deleteRoutine,
+    listTrashedRoutines,
+    restoreTrashedRoutine,
+    permanentlyDeleteTrashedRoutine,
+    emptyTrash,
+    exportAccountArchive,
+    getAccountDeletionStatus,
+    requestAccountDeletion,
+    cancelAccountDeletion,
     restoreRoutineLibrary,
     importRoutineLibraryDetailed,
     subscribeRoutines,

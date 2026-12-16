@@ -7,13 +7,17 @@ import { createApp } from "../src/app.mjs"
 import {
   DEFAULT_ADMIN_SESSION_TTL_SECONDS,
   DEFAULT_BUSY_TIMEOUT_MS,
+  DEFAULT_CLEANUP_INTERVAL_MS,
   DEFAULT_DB_PATH,
+  DEFAULT_DELETION_GRACE_SECONDS,
   DEFAULT_EMAIL_VERIFICATION_TTL_SECONDS,
   DEFAULT_HOST,
   DEFAULT_PASSWORD_RESET_TTL_SECONDS,
   DEFAULT_PORT,
+  DEFAULT_REVOCATION_LEDGER_PATH,
   DEFAULT_SESSION_EXPIRES_IN_SECONDS,
   DEFAULT_SESSION_UPDATE_AGE_SECONDS,
+  DEFAULT_TRASH_RETENTION_SECONDS,
   resolveAuthConfig,
   resolveServerConfig,
 } from "../src/config.mjs"
@@ -27,6 +31,10 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
     port: DEFAULT_PORT,
     dbPath: DEFAULT_DB_PATH,
     busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS,
+    revocationLedgerPath: DEFAULT_REVOCATION_LEDGER_PATH,
+    trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
+    accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
+    cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
   })
   assert.deepEqual(
     resolveServerConfig({
@@ -40,6 +48,10 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
       port: 0,
       dbPath: path.resolve("./data/custom.sqlite"),
       busyTimeoutMs: 2500,
+      revocationLedgerPath: path.resolve("./data/custom.revocations.sqlite"),
+      trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
+      accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
+      cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
     },
   )
   assert.deepEqual(resolveServerConfig({ HOST: "::1", PORT: "3100" }), {
@@ -47,6 +59,10 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
     port: 3100,
     dbPath: DEFAULT_DB_PATH,
     busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS,
+    revocationLedgerPath: DEFAULT_REVOCATION_LEDGER_PATH,
+    trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
+    accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
+    cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
   })
 
   assert.throws(() => resolveServerConfig({ HOST: "0.0.0.0" }), /loopback/i)
@@ -55,6 +71,11 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
   assert.throws(() => resolveServerConfig({ PORT: "abc" }), /integer between 0 and 65535/i)
   assert.throws(() => resolveServerConfig({ DB_PATH: ":memory:" }), /file path/i)
   assert.throws(() => resolveServerConfig({ DB_BUSY_TIMEOUT_MS: "50" }), /busy timeout/i)
+  assert.throws(() => resolveServerConfig({ REVOCATION_LEDGER_PATH: ":memory:" }), /persistent file path/i)
+  assert.throws(
+    () => resolveServerConfig({ DB_PATH: "./data/same.sqlite", REVOCATION_LEDGER_PATH: "./data/same.sqlite" }),
+    /independent/i,
+  )
 })
 
 test("resolveAuthConfig has no hardcoded secret default, refuses production and non-loopback origins", () => {
@@ -215,6 +236,44 @@ test("startServer listens on loopback, serves /api/health, denies business route
     assert.deepEqual(await missingRes.json(), { error: "Not Found" })
   } finally {
     await running.close()
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test("startServer fails closed BEFORE binding when independent revocation ledger is missing or corrupted", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-server-ledger-gate-"))
+  const dbPath = path.join(tempDir, "runtime.sqlite")
+  const missingLedgerPath = path.join(tempDir, "missing-ledger.sqlite")
+  const corruptLedgerPath = path.join(tempDir, "corrupt-ledger.sqlite")
+  fs.writeFileSync(corruptLedgerPath, "corrupted-revocation-ledger-payload")
+  const secret = "b6-test-strong-secret-0123456789abcdef0123456789"
+  try {
+    await assert.rejects(
+      () =>
+        startServer({
+          host: "127.0.0.1",
+          port: 0,
+          dbPath,
+          authSecret: secret,
+          revocationLedgerPath: missingLedgerPath,
+          requireExistingRevocationLedger: true,
+        }),
+      (err) => err?.code === "LEDGER_MISSING",
+    )
+
+    await assert.rejects(
+      () =>
+        startServer({
+          host: "127.0.0.1",
+          port: 0,
+          dbPath,
+          authSecret: secret,
+          revocationLedgerPath: corruptLedgerPath,
+          requireExistingRevocationLedger: true,
+        }),
+      (err) => err?.code === "LEDGER_CORRUPTED",
+    )
+  } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
 })

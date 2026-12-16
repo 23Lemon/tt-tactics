@@ -165,12 +165,13 @@ export function clearPendingServerSignOut(expectedAccountId = null, storage = gl
  */
 export async function reconcilePendingServerSignOut({
   authClient,
+  expectedAccountId = null,
   storage = globalThis.localStorage,
 } = {}) {
   const pending = readPendingServerSignOut(storage)
   if (!pending) return { hadPending: false, session: null }
 
-  const live = await authClient.getSession()
+  const live = await authClient.getSession(expectedAccountId ? { expectedAccountId } : undefined)
   if (live.status === "unavailable") {
     // Still offline: stay in guest mode without restoring the logged-out account.
     return {

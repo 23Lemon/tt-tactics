@@ -16,10 +16,14 @@ export const routines = sqliteTable(
     status: text("status", { enum: ["using", "practice"] }).notNull(),
     revision: integer("revision").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    deletedAt: integer("deleted_at"),
+    purgeAfter: integer("purge_after"),
   },
   (table) => [
     primaryKey({ columns: [table.owner, table.id] }),
     index("routines_owner_updated").on(table.owner, table.updatedAt),
+    index("routines_owner_deleted_idx").on(table.owner, table.deletedAt),
+    index("routines_purge_after_idx").on(table.purgeAfter),
   ],
 )
 
@@ -213,6 +217,30 @@ export const securityEvents = sqliteTable(
   (table) => [index("security_events_user_type_idx").on(table.userId, table.eventType, table.createdAt)],
 )
 
+export const accountDeletions = sqliteTable(
+  "account_deletions",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["pending"] }).notNull().default("pending"),
+    requestedAt: integer("requested_at").notNull(),
+    scheduledPurgeAt: integer("scheduled_purge_at").notNull(),
+    exportDownloadedAt: integer("export_downloaded_at"),
+    reason: text("reason").notNull().default(""),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [index("account_deletions_purge_idx").on(table.scheduledPurgeAt)],
+)
+
+export const ledgerSyncState = sqliteTable("ledger_sync_state", {
+  singleton: integer("singleton").primaryKey(),
+  ledgerId: text("ledger_id").notNull(),
+  lastAppliedSeq: integer("last_applied_seq").notNull().default(0),
+  lastAppliedMac: text("last_applied_mac").notNull(),
+  replayedAt: integer("replayed_at").notNull(),
+})
+
 export const schema = {
   routines,
   playerPreferences,
@@ -228,4 +256,6 @@ export const schema = {
   adminRecoveryCodes,
   adminSessions,
   securityEvents,
+  accountDeletions,
+  ledgerSyncState,
 }

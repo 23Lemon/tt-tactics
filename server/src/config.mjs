@@ -9,8 +9,12 @@ export const DEFAULT_SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
 export const DEFAULT_PASSWORD_RESET_TTL_SECONDS = 15 * 60
 export const DEFAULT_EMAIL_VERIFICATION_TTL_SECONDS = 30 * 60
 export const DEFAULT_ADMIN_SESSION_TTL_SECONDS = 15 * 60
+export const DEFAULT_TRASH_RETENTION_SECONDS = 30 * 24 * 60 * 60
+export const DEFAULT_DELETION_GRACE_SECONDS = 7 * 24 * 60 * 60
+export const DEFAULT_CLEANUP_INTERVAL_MS = 15 * 60 * 1000
 export const SERVER_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)))
 export const DEFAULT_DB_PATH = path.join(SERVER_ROOT, "data", "tt-tactics.sqlite")
+export const DEFAULT_REVOCATION_LEDGER_PATH = path.join(SERVER_ROOT, "data", "revocation-ledger.sqlite")
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"])
 const LOOPBACK_URL_HOSTNAMES = new Set(["127.0.0.1", "::1", "[::1]", "localhost"])
@@ -65,6 +69,11 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
       passwordResetTtlSeconds: DEFAULT_PASSWORD_RESET_TTL_SECONDS,
       emailVerificationTtlSeconds: DEFAULT_EMAIL_VERIFICATION_TTL_SECONDS,
       adminSessionTtlSeconds: DEFAULT_ADMIN_SESSION_TTL_SECONDS,
+      trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
+      accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
+      cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
+      revocationLedgerPath: null,
+      requireExistingRevocationLedger: false,
     }
   }
 
@@ -125,6 +134,34 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     DEFAULT_ADMIN_SESSION_TTL_SECONDS,
     { min: 60, max: 1800, label: "ADMIN_SESSION_TTL_SECONDS" },
   )
+  const trashRetentionSeconds = parseBoundedInt(
+    env.TRASH_RETENTION_SECONDS,
+    DEFAULT_TRASH_RETENTION_SECONDS,
+    { min: 60, max: 365 * 24 * 60 * 60, label: "TRASH_RETENTION_SECONDS" },
+  )
+  const accountDeletionGraceSeconds = parseBoundedInt(
+    env.ACCOUNT_DELETION_GRACE_SECONDS,
+    DEFAULT_DELETION_GRACE_SECONDS,
+    { min: 60, max: 90 * 24 * 60 * 60, label: "ACCOUNT_DELETION_GRACE_SECONDS" },
+  )
+  const cleanupIntervalMs = parseBoundedInt(
+    env.CLEANUP_INTERVAL_MS,
+    DEFAULT_CLEANUP_INTERVAL_MS,
+    { min: 0, max: 24 * 60 * 60 * 1000, label: "CLEANUP_INTERVAL_MS" },
+  )
+
+  let revocationLedgerPath = null
+  const rawLedgerPath = env.REVOCATION_LEDGER_PATH
+  if (rawLedgerPath !== undefined && String(rawLedgerPath).trim() !== "") {
+    const trimmedLedger = String(rawLedgerPath).trim()
+    if (trimmedLedger === ":memory:") {
+      throw new Error("REVOCATION_LEDGER_PATH must be a persistent file path.")
+    }
+    revocationLedgerPath = path.resolve(trimmedLedger)
+  }
+
+  const requireExistingRevocationLedger =
+    String(env.REVOCATION_LEDGER_REQUIRE_EXISTING ?? "").trim().toLowerCase() === "true"
 
   return {
     enabled: true,
@@ -137,6 +174,11 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     passwordResetTtlSeconds,
     emailVerificationTtlSeconds,
     adminSessionTtlSeconds,
+    trashRetentionSeconds,
+    accountDeletionGraceSeconds,
+    cleanupIntervalMs,
+    revocationLedgerPath,
+    requireExistingRevocationLedger,
   }
 }
 
@@ -184,5 +226,46 @@ export function resolveServerConfig(env = process.env) {
     busyTimeoutMs = parsedTimeout
   }
 
-  return { host, port, dbPath, busyTimeoutMs }
+  const trashRetentionSeconds = parseBoundedInt(
+    env.TRASH_RETENTION_SECONDS,
+    DEFAULT_TRASH_RETENTION_SECONDS,
+    { min: 60, max: 365 * 24 * 60 * 60, label: "TRASH_RETENTION_SECONDS" },
+  )
+  const accountDeletionGraceSeconds = parseBoundedInt(
+    env.ACCOUNT_DELETION_GRACE_SECONDS,
+    DEFAULT_DELETION_GRACE_SECONDS,
+    { min: 60, max: 90 * 24 * 60 * 60, label: "ACCOUNT_DELETION_GRACE_SECONDS" },
+  )
+  const cleanupIntervalMs = parseBoundedInt(
+    env.CLEANUP_INTERVAL_MS,
+    DEFAULT_CLEANUP_INTERVAL_MS,
+    { min: 0, max: 24 * 60 * 60 * 1000, label: "CLEANUP_INTERVAL_MS" },
+  )
+
+  let revocationLedgerPath = DEFAULT_REVOCATION_LEDGER_PATH
+  const rawLedgerPath = env.REVOCATION_LEDGER_PATH
+  if (rawLedgerPath !== undefined && String(rawLedgerPath).trim() !== "") {
+    const trimmedLedger = String(rawLedgerPath).trim()
+    if (trimmedLedger === ":memory:") {
+      throw new Error("REVOCATION_LEDGER_PATH must be a persistent file path.")
+    }
+    revocationLedgerPath = path.resolve(trimmedLedger)
+  } else if (rawDbPath !== undefined && String(rawDbPath).trim() !== "") {
+    const parsedDb = path.parse(dbPath)
+    revocationLedgerPath = path.join(parsedDb.dir, `${parsedDb.name}.revocations.sqlite`)
+  }
+  if (path.resolve(revocationLedgerPath) === path.resolve(dbPath)) {
+    throw new Error("REVOCATION_LEDGER_PATH must be independent from DB_PATH.")
+  }
+
+  return {
+    host,
+    port,
+    dbPath,
+    busyTimeoutMs,
+    revocationLedgerPath,
+    trashRetentionSeconds,
+    accountDeletionGraceSeconds,
+    cleanupIntervalMs,
+  }
 }

@@ -4,15 +4,20 @@ import { createAuthService } from "./auth.mjs"
 import {
   hasClientOwnerField,
   isValidUuid,
+  validateAccountDeletionCancelPayload,
+  validateAccountDeletionRequestPayload,
   validateCategoriesPayload,
   validateDeleteRoutinePayload,
   validateImportRequestPayload,
+  validatePermanentDeleteRoutinePayload,
   validatePreferencesPayload,
+  validateRestoreRoutinePayload,
   validateRoundLastReplyUpdatePayload,
   validateRoundReviewPayload,
   validateRoundSummaryUpdatePayload,
   validateRoutinePayload,
 } from "./contracts.mjs"
+import { RevocationLedgerError } from "./revocation-ledger.mjs"
 import { createSyncStore } from "./sync-store.mjs"
 
 const DEFAULT_MAX_BODY_BYTES = 64_000
@@ -302,13 +307,20 @@ function resolveAuthRateLimitRule(pathname, method) {
 }
 
 function isAllowedBetterAuthPassthrough(pathname, method) {
-  if (pathname === "/api/auth/get-session" && method === "GET") return true
   if (pathname === "/api/auth/list-sessions" && method === "GET") return true
-  if (pathname === "/api/auth/request-password-reset" && method === "POST") return true
-  if (pathname === "/api/auth/reset-password" && method === "POST") return true
   if (pathname.startsWith("/api/auth/reset-password/") && method === "GET") return true
-  if (pathname === "/api/auth/send-verification-email" && method === "POST") return true
   return false
+}
+
+function ledgerUnavailableResponse(c) {
+  applyPrivateHeaders(c)
+  return c.json(
+    {
+      error: "独立撤销记录不可用，为保障凭据安全已拒绝本次操作。",
+      code: "REVOCATION_LEDGER_UNAVAILABLE",
+    },
+    503,
+  )
 }
 
 export function createApp({
@@ -320,9 +332,17 @@ export function createApp({
   rateLimits = {},
   now = () => Date.now(),
   onAuthLog = null,
+  trashRetentionMs = undefined,
 } = {}) {
   const app = new Hono()
-  const store = db ? createSyncStore(db, { now }) : null
+  const resolvedTrashRetentionMs =
+    trashRetentionMs ??
+    (auth?.config?.trashRetentionSeconds
+      ? auth.config.trashRetentionSeconds * 1000
+      : authConfig?.trashRetentionSeconds
+        ? authConfig.trashRetentionSeconds * 1000
+        : undefined)
+  const store = db ? createSyncStore(db, { now, trashRetentionMs: resolvedTrashRetentionMs }) : null
   const authService =
     auth ??
     (db && authConfig?.enabled
@@ -348,9 +368,20 @@ export function createApp({
     if (!authService) {
       return { ok: false, status: 503, error: "认证服务未配置，默认拒绝访问。" }
     }
-    const resolved = await authService.resolveSession(c.req.raw.headers)
+    const expectedAccountId = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+    const resolved = await authService.resolveSession(c.req.raw.headers, { expectedAccountId })
     if (resolved.headers) {
       appendResponseCookies(c, resolved.headers)
+    }
+    if (resolved.accountDeleted) {
+      return {
+        ok: false,
+        status: 401,
+        code: "ACCOUNT_DELETED",
+        error: "该账号已注销并彻底清理，无法继续访问。",
+        deletedAccountMatchesExpected: Boolean(resolved.deletedAccountMatchesExpected),
+        deletedAccountId: resolved.deletedAccountMatchesExpected ? resolved.deletedAccountId : null,
+      }
     }
     if (!resolved.session || !resolved.user) {
       return { ok: false, status: 401, error: "请先登录后再访问此接口。" }
@@ -458,7 +489,55 @@ export function createApp({
       }
     }
 
-    // Sign-in with repeated-failure security alert tracking
+    // Get session with live independent revocation ledger & 7-day deletion boundary enforcement
+    if (pathname === "/api/auth/get-session" && method === "GET") {
+      const expectedAccountId = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const resolved = await authService.resolveSession(c.req.raw.headers, { expectedAccountId })
+      if (resolved.headers) {
+        appendResponseCookies(c, resolved.headers)
+      }
+      if (resolved.accountDeleted) {
+        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        return c.json(
+          {
+            session: null,
+            user: null,
+            accountDeleted: true,
+            deletedAccountMatchesExpected: Boolean(resolved.deletedAccountMatchesExpected),
+            deletedAccountId: resolved.deletedAccountMatchesExpected ? resolved.deletedAccountId : null,
+          },
+          200,
+        )
+      }
+      if (!resolved.session || !resolved.user) {
+        return c.json(null, 200)
+      }
+      const deletionStatus = await authService.accountDeletion.getDeletionStatus(resolved.user.id)
+      if (deletionStatus.status === "purged") {
+        const matched = Boolean(expectedAccountId && expectedAccountId === resolved.user.id)
+        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        return c.json(
+          {
+            session: null,
+            user: null,
+            accountDeleted: true,
+            deletedAccountMatchesExpected: matched,
+            deletedAccountId: matched ? expectedAccountId : null,
+          },
+          200,
+        )
+      }
+      return c.json(
+        {
+          session: resolved.session,
+          user: resolved.user,
+          accountDeletion: deletionStatus.status === "pending" ? deletionStatus : null,
+        },
+        200,
+      )
+    }
+
+    // Sign-in with ledger / deletion check & repeated-failure security alert tracking
     if (pathname === "/api/auth/sign-in/email" && method === "POST") {
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
@@ -466,6 +545,11 @@ export function createApp({
         rejectOwnerFields: true,
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
+
+      const allowed = await authService.checkAccountAllowedByEmail(body.data.email)
+      if (!allowed.ok) {
+        return c.json({ error: allowed.error, code: allowed.code }, allowed.status)
+      }
 
       const response = await authService.auth.handler(
         buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
@@ -478,7 +562,66 @@ export function createApp({
       return wrapBetterAuthResponse(response)
     }
 
-    // Email verification & two-step change-email completion (single-use + alerts)
+    // Request password reset / resend verification: block tombstoned or expired-deletion accounts silently
+    if (
+      (pathname === "/api/auth/request-password-reset" ||
+        pathname === "/api/auth/send-verification-email") &&
+      method === "POST"
+    ) {
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+
+      const check = await authService.checkUserAllowedByEmailForReset(body.data.email)
+      if (check.blocked) {
+        return c.json({ status: true }, 200)
+      }
+
+      const response = await authService.auth.handler(
+        buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
+      )
+      return wrapBetterAuthResponse(response)
+    }
+
+    // Password reset: record consumed token + old password + session revocations in ledger FIRST
+    if (pathname === "/api/auth/reset-password" && method === "POST") {
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+
+      const rawToken = typeof body.data.token === "string" ? body.data.token.trim() : (c.req.query("token") ?? "").trim()
+      const newPassword = typeof body.data.newPassword === "string" ? body.data.newPassword : ""
+      if (!rawToken) {
+        return c.json({ error: "缺少密码重置令牌。", code: "INVALID_TOKEN" }, 400)
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return c.json({ error: "新密码长度须为 8 至 128 个字符。", code: "INVALID_PASSWORD" }, 400)
+      }
+
+      let prepared
+      try {
+        prepared = await authService.preparePasswordResetRevocation(rawToken)
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
+      if (!prepared.ok) {
+        return c.json({ error: prepared.error, code: prepared.code }, prepared.status)
+      }
+
+      const response = await authService.auth.handler(
+        buildForwardedJsonRequest(c.req.raw, { ...body.data, token: rawToken, newPassword }, { expectedOrigin }),
+      )
+      return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
+    }
+
+    // Email verification & two-step change-email completion (single-use + ledger + alerts)
     if (pathname === "/api/auth/verify-email" && method === "GET") {
       const token = c.req.query("token") ?? ""
       if (!token) {
@@ -489,6 +632,20 @@ export function createApp({
       }
 
       const jwtPayload = await authService.inspectVerificationJwt(token)
+      if (jwtPayload?.userId) {
+        const expired = await authService.accountDeletion.enforceIfExpired(jwtPayload.userId)
+        if (expired.expired || authService.ledger.isAccountDeleted(jwtPayload.userId)) {
+          return c.json({ error: "该账号已注销，验证链接已失效。", code: "ACCOUNT_DELETED" }, 400)
+        }
+      }
+      // Fail closed before mutating Main DB if independent revocation ledger is closed/corrupted.
+      try {
+        authService.ledger.getHead()
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
+
       const isChangeComplete = jwtPayload?.requestType === "change-email-verification"
       const currentSession = isChangeComplete
         ? await authService.resolveSession(c.req.raw.headers)
@@ -501,10 +658,17 @@ export function createApp({
       if (response.status >= 200 && response.status < 400 && !hasRedirectError) {
         const expMs =
           typeof jwtPayload?.exp === "number" ? jwtPayload.exp * 1000 : now() + 30 * 60 * 1000
-        const consumed = authService.consumeToken(token, {
-          purpose: String(jwtPayload?.requestType ?? "verify-email"),
-          expiresAt: expMs,
-        })
+        let consumed
+        try {
+          consumed = authService.consumeToken(token, {
+            userId: String(jwtPayload?.userId ?? ""),
+            purpose: String(jwtPayload?.requestType ?? "verify-email"),
+            expiresAt: expMs,
+          })
+        } catch (error) {
+          if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+          throw error
+        }
         if (!consumed) {
           return c.json({ error: "验证链接已使用或无效。", code: "TOKEN_ALREADY_USED" }, 400)
         }
@@ -514,8 +678,16 @@ export function createApp({
             currentSession?.user?.id === jwtPayload.userId && currentSession?.session?.id
               ? currentSession.session.id
               : ""
-          authService.revokeOtherSessions(jwtPayload.userId, keepSessionId)
-          authService.adminAuth.revokeAdminSessionsForUser(jwtPayload.userId)
+          try {
+            authService.recordEmailChangeCompletion({
+              userId: jwtPayload.userId,
+              oldEmail: jwtPayload.email,
+              keepSessionId,
+            })
+          } catch (error) {
+            if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+            throw error
+          }
           authService.recordSecurityEvent(jwtPayload.userId, "email_changed")
 
           await authService.mailer.send({
@@ -580,7 +752,7 @@ export function createApp({
       return wrapBetterAuthResponse(response)
     }
 
-    // Change password with security alert
+    // Change password with ledger-first old-password revocation & security alert
     if (pathname === "/api/auth/change-password" && method === "POST") {
       const authState = await resolveVerifiedAuthSession(c)
       if (!authState.ok) {
@@ -597,11 +769,35 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
+      const { currentPassword, newPassword, revokeOtherSessions } = body.data
+      if (typeof currentPassword !== "string" || !currentPassword) {
+        return c.json({ error: "修改密码前须验证当前密码。", code: "CURRENT_PASSWORD_REQUIRED" }, 400)
+      }
+      if (typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 128) {
+        return c.json({ error: "新密码长度须为 8 至 128 个字符。", code: "INVALID_PASSWORD" }, 400)
+      }
+      const validPassword = await authService.verifyUserPassword(authState.user.id, currentPassword)
+      if (!validPassword) {
+        authService.recordSecurityEvent(authState.user.id, "change_password_failed")
+        return c.json({ error: "当前密码错误。", code: "INVALID_PASSWORD" }, 401)
+      }
+
+      try {
+        authService.recordPasswordChangeInLedger({
+          userId: authState.user.id,
+          revokeOtherSessions: Boolean(revokeOtherSessions),
+          currentSessionId: authState.session.id,
+        })
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
+
       const response = await authService.auth.handler(
         buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
       )
       if (response.ok) {
-        authService.adminAuth.revokeAdminSessionsForUser(authState.user.id)
+        authService.adminAuth.revokeAdminSessionsForUser(authState.user.id, { recordInLedger: false })
         authService.recordSecurityEvent(authState.user.id, "password_changed")
         await authService.mailer.send({
           type: "security-alert",
@@ -672,10 +868,16 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
-      const result = authService.revokeSingleSession(authState.user.id, {
-        token: body.data.token,
-        sessionId: body.data.sessionId,
-      })
+      let result
+      try {
+        result = authService.revokeSingleSession(authState.user.id, {
+          token: body.data.token,
+          sessionId: body.data.sessionId,
+        })
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
       if (result.revoked && result.revokedSessionId === authState.session.id) {
         c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
       }
@@ -691,7 +893,13 @@ export function createApp({
           authState.status,
         )
       }
-      const revokedCount = authService.revokeOtherSessions(authState.user.id, authState.session.id)
+      let revokedCount
+      try {
+        revokedCount = authService.revokeOtherSessions(authState.user.id, authState.session.id)
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
       return c.json({ status: true, revokedCount }, 200)
     }
 
@@ -704,11 +912,15 @@ export function createApp({
           authState.status,
         )
       }
-      authService.adminAuth.revokeAdminSessionsForUser(authState.user.id)
-      const response = await authService.auth.handler(
-        buildForwardedRequest(c.req.raw, { expectedOrigin }),
-      )
-      return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
+      let revokedCount
+      try {
+        revokedCount = authService.revokeAllSessions(authState.user.id)
+      } catch (error) {
+        if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+        throw error
+      }
+      c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+      return c.json({ status: true, revokedCount }, 200)
     }
 
     // Sign out current device and revoke bound short admin session.
@@ -726,8 +938,13 @@ export function createApp({
           409,
         )
       }
-      if (current?.session?.id) {
-        authService.adminAuth.revokeAdminSessionsForAuthSession(current.session.id)
+      if (current?.session?.id && current?.user?.id) {
+        try {
+          authService.recordSignOutInLedger(current.user.id, current.session.id)
+        } catch (error) {
+          if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+          throw error
+        }
       }
       const response = await authService.auth.handler(
         buildForwardedRequest(c.req.raw, { expectedOrigin }),
@@ -947,7 +1164,12 @@ export function createApp({
     if (!adminUser.ok) return adminUser.response
 
     const adminToken = parseCookieValue(c.req.header("Cookie") ?? "", ADMIN_SESSION_COOKIE_NAME)
-    authService.adminAuth.revokeAdminSessionByToken(adminToken)
+    try {
+      authService.adminAuth.revokeAdminSessionByToken(adminToken, { userId: adminUser.user.id })
+    } catch (error) {
+      if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+      throw error
+    }
     c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
     return c.json({ status: true }, 200)
   })
@@ -998,7 +1220,16 @@ export function createApp({
     const authState = await resolveVerifiedAuthSession(c)
     if (!authState.ok) {
       return c.json(
-        { error: authState.error, ...(authState.code ? { code: authState.code } : {}) },
+        {
+          error: authState.error,
+          ...(authState.code ? { code: authState.code } : {}),
+          ...(authState.code === "ACCOUNT_DELETED"
+            ? {
+                deletedAccountMatchesExpected: Boolean(authState.deletedAccountMatchesExpected),
+                deletedAccountId: authState.deletedAccountMatchesExpected ? authState.deletedAccountId : null,
+              }
+            : {}),
+        },
         authState.status,
       )
     }
@@ -1018,12 +1249,21 @@ export function createApp({
     }
 
     c.set("owner", authState.user.id)
+    c.set("authUser", authState.user)
+    c.set("authSession", authState.session)
     await next()
   }
 
   app.use("/api/routines", requireAuthenticatedUser)
   app.use("/api/routines/import", requireAuthenticatedUser)
+  app.use("/api/routines/trash", requireAuthenticatedUser)
+  app.use("/api/routines/trash/restore", requireAuthenticatedUser)
+  app.use("/api/routines/trash/empty", requireAuthenticatedUser)
   app.use("/api/preferences", requireAuthenticatedUser)
+  app.use("/api/account/export", requireAuthenticatedUser)
+  app.use("/api/account/deletion", requireAuthenticatedUser)
+  app.use("/api/account/deletion/request", requireAuthenticatedUser)
+  app.use("/api/account/deletion/cancel", requireAuthenticatedUser)
 
   const businessBodyOptions = {
     expectedOrigin,
@@ -1046,7 +1286,9 @@ export function createApp({
 
     const owner = c.get("owner")
     const result = store.createRoutine(owner, validation.value)
-    if (result.error) return c.json({ error: result.error }, result.status)
+    if (result.error) {
+      return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+    }
     return c.json({ item: result.item }, result.status)
   })
 
@@ -1171,12 +1413,228 @@ export function createApp({
     return c.json(result.value, result.status)
   })
 
+  // Batch 6: 30-day routine trash routes
+  app.get("/api/routines/trash", (c) => {
+    const owner = c.get("owner")
+    const items = store.listTrashedRoutines(owner)
+    return c.json({ items, retentionMs: store.trashRetentionMs }, 200)
+  })
+
+  app.post("/api/routines/trash/restore", async (c) => {
+    const body = await readJsonObject(c, 16_000, businessBodyOptions)
+    if (!body.ok) return c.json({ error: body.error }, body.status)
+
+    const validation = validateRestoreRoutinePayload(body.data)
+    if (!validation.ok) return c.json({ error: validation.error, code: validation.code }, 400)
+
+    const owner = c.get("owner")
+    const result = store.restoreTrashedRoutine(owner, validation.value)
+    if (result.error) {
+      return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+    }
+    return c.json({ item: result.item }, result.status)
+  })
+
+  app.delete("/api/routines/trash", async (c) => {
+    const body = await readJsonObject(c, 16_000, businessBodyOptions)
+    if (!body.ok) return c.json({ error: body.error }, body.status)
+
+    const validation = validatePermanentDeleteRoutinePayload(body.data)
+    if (!validation.ok) return c.json({ error: validation.error, code: validation.code }, 400)
+
+    const owner = c.get("owner")
+    const result = store.permanentlyDeleteTrashedRoutine(owner, validation.value)
+    if (result.error) {
+      return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+    }
+    return c.json({ id: result.id, permanentlyDeleted: true }, result.status)
+  })
+
+  app.post("/api/routines/trash/empty", async (c) => {
+    const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: Boolean(authService) })
+    if (!originCheck.ok) return c.json({ error: originCheck.error }, originCheck.status)
+
+    const owner = c.get("owner")
+    const result = store.emptyTrash(owner)
+    return c.json({ purgedCount: result.purgedCount }, result.status)
+  })
+
+  // Batch 6: Full account JSON export & 7-day grace-period account deletion routes
+  app.get("/api/account/export", async (c) => {
+    if (!authService) {
+      return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
+    }
+    const authUser = c.get("authUser")
+    if (!authUser) {
+      return c.json({ error: "请使用真实已验证账号访问账号导出接口。" }, 403)
+    }
+    const statusCheck = await authService.accountDeletion.getDeletionStatus(authUser.id)
+    if (statusCheck.status === "purged") {
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const matched = Boolean(expectedAccount && expectedAccount === authUser.id)
+      return c.json(
+        {
+          error: "该账号已注销并彻底清理。",
+          code: "ACCOUNT_DELETED",
+          deletedAccountMatchesExpected: matched,
+          deletedAccountId: matched ? authUser.id : null,
+        },
+        401,
+      )
+    }
+
+    const exported = authService.accountDeletion.buildFullAccountExport({
+      user: authUser,
+      store,
+    })
+    return c.json(exported, 200)
+  })
+
+  app.get("/api/account/deletion", async (c) => {
+    if (!authService) {
+      return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
+    }
+    const authUser = c.get("authUser")
+    if (!authUser) {
+      return c.json({ error: "请使用真实已验证账号查询注销状态。" }, 403)
+    }
+    const deletion = await authService.accountDeletion.getDeletionStatus(authUser.id)
+    if (deletion.status === "purged") {
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const matched = Boolean(expectedAccount && expectedAccount === authUser.id)
+      return c.json(
+        {
+          error: "该账号已注销并彻底清理。",
+          code: "ACCOUNT_DELETED",
+          deletedAccountMatchesExpected: matched,
+          deletedAccountId: matched ? authUser.id : null,
+        },
+        401,
+      )
+    }
+    return c.json({ deletion }, 200)
+  })
+
+  app.post("/api/account/deletion/request", async (c) => {
+    if (!authService) {
+      return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
+    }
+    const rateLimited = applyRateLimit(c, "accountSecurity")
+    if (rateLimited) return rateLimited
+
+    const authUser = c.get("authUser")
+    const authSession = c.get("authSession")
+    if (!authUser || !authSession) {
+      return c.json({ error: "请先登录后再发起注销申请。" }, 401)
+    }
+
+    const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+      expectedOrigin,
+      requireOriginOnCookie: true,
+      rejectOwnerFields: true,
+    })
+    if (!body.ok) return c.json({ error: body.error }, body.status)
+
+    const validation = validateAccountDeletionRequestPayload(body.data)
+    if (!validation.ok) return c.json({ error: validation.error, code: validation.code }, 400)
+
+    if (validation.value.confirmEmail !== String(authUser.email ?? "").trim().toLowerCase()) {
+      return c.json({ error: "输入的确认邮箱与当前账号邮箱不一致。", code: "CONFIRM_EMAIL_MISMATCH" }, 400)
+    }
+
+    const validPassword = await authService.verifyUserPassword(authUser.id, validation.value.currentPassword)
+    if (!validPassword) {
+      authService.recordSecurityEvent(authUser.id, "account_deletion_password_failed")
+      return c.json({ error: "当前密码错误，身份重验失败。", code: "INVALID_PASSWORD" }, 401)
+    }
+
+    // If configured admin has TOTP enabled, also require TOTP/recovery code for deletion re-auth.
+    const adminMfaStatus = authService.adminAuth.getMfaStatus(authUser.id)
+    if (adminMfaStatus.isAdmin && adminMfaStatus.enabled) {
+      const elevated = await authService.adminAuth.verifyAdminElevation({
+        userId: authUser.id,
+        email: authUser.email,
+        authSessionId: authSession.id,
+        totpCode: validation.value.totpCode,
+        recoveryCode: validation.value.recoveryCode,
+      })
+      if (!elevated.ok) {
+        return c.json({ error: elevated.error, code: elevated.code }, elevated.status)
+      }
+    }
+
+    const currentSessionStoredToken = authService.getSessionStoredToken(authSession.id)
+    const result = await authService.accountDeletion.requestDeletion({
+      user: authUser,
+      currentSessionId: authSession.id,
+      currentSessionStoredToken,
+      reason: validation.value.reason,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+
+    c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+    return c.json(
+      {
+        deletion: result.deletion,
+        alreadyPending: result.alreadyPending,
+      },
+      result.status,
+    )
+  })
+
+  app.post("/api/account/deletion/cancel", async (c) => {
+    if (!authService) {
+      return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
+    }
+    const rateLimited = applyRateLimit(c, "accountSecurity")
+    if (rateLimited) return rateLimited
+
+    const authUser = c.get("authUser")
+    if (!authUser) {
+      return c.json({ error: "请先登录后再撤销注销。" }, 401)
+    }
+
+    const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: true })
+    if (!originCheck.ok) return c.json({ error: originCheck.error }, originCheck.status)
+
+    const contentType = c.req.header("Content-Type") ?? ""
+    if (contentType.toLowerCase().startsWith("application/json")) {
+      const body = await readJsonObject(c, 4_096, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      const validation = validateAccountDeletionCancelPayload(body.data)
+      if (!validation.ok) return c.json({ error: validation.error, code: validation.code }, 400)
+    }
+
+    const result = await authService.accountDeletion.cancelDeletion({ user: authUser })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json({ deletion: result.deletion }, result.status)
+  })
+
+  app.runMaintenance = async () => {
+    const trash = store ? store.cleanupExpiredTrash() : { purgedCount: 0, checkedAt: now() }
+    const deletions = authService
+      ? await authService.accountDeletion.cleanupExpiredDeletions()
+      : { purgedCount: 0, failedCount: 0, checkedAt: now() }
+    return { trash, deletions }
+  }
+
   app.notFound((c) => {
     applyPublicHeaders(c)
     return c.json({ error: "Not Found" }, 404)
   })
 
-  app.onError((_error, c) => {
+  app.onError((error, c) => {
+    if (error instanceof RevocationLedgerError) {
+      return ledgerUnavailableResponse(c)
+    }
     applyPublicHeaders(c)
     return c.json({ error: "Internal Server Error" }, 500)
   })

@@ -1,9 +1,18 @@
 import { serve } from "@hono/node-server"
+import { eq } from "drizzle-orm"
+import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 import { createApp } from "./app.mjs"
 import { createAuthService } from "./auth.mjs"
 import { resolveAuthConfig, resolveServerConfig } from "./config.mjs"
 import { openDatabase } from "./db/client.mjs"
+import { ledgerSyncState } from "./db/schema.mjs"
+import {
+  RevocationLedgerError,
+  deriveSiblingLedgerPath,
+  openRevocationLedger,
+  verifyAndReplayRevocationLedger,
+} from "./revocation-ledger.mjs"
 
 export function startServer(options = {}) {
   const env = {
@@ -15,6 +24,23 @@ export function startServer(options = {}) {
       options.busyTimeoutMs !== undefined
         ? String(options.busyTimeoutMs)
         : process.env.DB_BUSY_TIMEOUT_MS,
+    REVOCATION_LEDGER_PATH: options.revocationLedgerPath ?? process.env.REVOCATION_LEDGER_PATH,
+    REVOCATION_LEDGER_REQUIRE_EXISTING:
+      options.requireExistingRevocationLedger !== undefined
+        ? String(Boolean(options.requireExistingRevocationLedger))
+        : process.env.REVOCATION_LEDGER_REQUIRE_EXISTING,
+    TRASH_RETENTION_SECONDS:
+      options.trashRetentionSeconds !== undefined
+        ? String(options.trashRetentionSeconds)
+        : process.env.TRASH_RETENTION_SECONDS,
+    ACCOUNT_DELETION_GRACE_SECONDS:
+      options.accountDeletionGraceSeconds !== undefined
+        ? String(options.accountDeletionGraceSeconds)
+        : process.env.ACCOUNT_DELETION_GRACE_SECONDS,
+    CLEANUP_INTERVAL_MS:
+      options.cleanupIntervalMs !== undefined
+        ? String(options.cleanupIntervalMs)
+        : process.env.CLEANUP_INTERVAL_MS,
     AUTH_SECRET: options.authSecret ?? process.env.AUTH_SECRET,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
     APP_ORIGIN: options.appOrigin ?? process.env.APP_ORIGIN,
@@ -45,8 +71,17 @@ export function startServer(options = {}) {
         ? String(options.adminSessionTtlSeconds)
         : process.env.ADMIN_SESSION_TTL_SECONDS,
   }
-  const { host, port, dbPath, busyTimeoutMs } = resolveServerConfig(env)
+  const {
+    host,
+    port,
+    dbPath,
+    busyTimeoutMs,
+    revocationLedgerPath,
+    trashRetentionSeconds,
+    cleanupIntervalMs,
+  } = resolveServerConfig(env)
   const initialAuthConfig = options.authConfig ?? resolveAuthConfig(env, { host, port })
+  const nowFn = options.now ?? (() => Date.now())
 
   let ownedDatabase = null
   const db =
@@ -56,8 +91,75 @@ export function startServer(options = {}) {
       return ownedDatabase.db
     })()
 
+  // Fail-closed pre-bind gate: when auth is enabled, verify & replay the independent
+  // revocation ledger BEFORE binding any socket or opening service access!
+  let ownedLedger = null
+  let preVerifiedLedger = options.revocationLedger ?? null
+  let initialReplayState = null
+
+  if (!options.auth && !options.app && initialAuthConfig?.enabled) {
+    try {
+      if (!preVerifiedLedger) {
+        const effectiveDbPath =
+          ownedDatabase?.dbPath ??
+          (typeof db?.$client?.name === "string" && db.$client.name && db.$client.name !== ":memory:"
+            ? db.$client.name
+            : dbPath)
+        const ledgerTarget =
+          initialAuthConfig.revocationLedgerPath ??
+          (options.db && !options.dbPath && !process.env.DB_PATH && !process.env.REVOCATION_LEDGER_PATH
+            ? deriveSiblingLedgerPath(effectiveDbPath)
+            : revocationLedgerPath)
+        const existingSync = db
+          .select({ ledgerId: ledgerSyncState.ledgerId })
+          .from(ledgerSyncState)
+          .where(eq(ledgerSyncState.singleton, 1))
+          .get()
+        const mustExist =
+          Boolean(initialAuthConfig.requireExistingRevocationLedger) || Boolean(existingSync)
+        if (mustExist && !fs.existsSync(ledgerTarget)) {
+          throw new RevocationLedgerError(
+            "LEDGER_MISSING",
+            "未找到独立持久撤销记录文件，恢复后校验阻断启动，拒绝开放访问。",
+          )
+        }
+        ownedLedger = openRevocationLedger({
+          ledgerPath: ledgerTarget,
+          dbPath: effectiveDbPath,
+          secret: initialAuthConfig.secret,
+          busyTimeoutMs,
+          requireExisting: mustExist,
+          now: nowFn,
+        })
+        preVerifiedLedger = ownedLedger
+      }
+      initialReplayState = verifyAndReplayRevocationLedger({
+        db,
+        ledger: preVerifiedLedger,
+        now: nowFn,
+      })
+    } catch (error) {
+      ownedLedger?.close()
+      ownedDatabase?.close()
+      return Promise.reject(error)
+    }
+  }
+
   let activeApp = options.app ?? null
   let activeAuthService = options.auth ?? null
+  let cleanupTimer = null
+
+  const stopResources = () => {
+    if (cleanupTimer !== null) {
+      clearInterval(cleanupTimer)
+      cleanupTimer = null
+    }
+    if (!options.auth) {
+      activeAuthService?.close?.()
+    }
+    ownedLedger?.close()
+    ownedDatabase?.close()
+  }
 
   return new Promise((resolve, reject) => {
     const server = serve(
@@ -74,7 +176,7 @@ export function startServer(options = {}) {
         hostname: host,
         port,
       },
-      (info) => {
+      async (info) => {
         try {
           if (!activeApp) {
             let finalAuthConfig = initialAuthConfig
@@ -97,23 +199,39 @@ export function startServer(options = {}) {
                 authConfig: finalAuthConfig,
                 mailer: options.mailer,
                 rateLimits: options.rateLimits,
-                now: options.now,
+                now: nowFn,
                 onLog: options.onAuthLog,
+                revocationLedger: preVerifiedLedger,
+                skipInitialReplay: Boolean(initialReplayState),
               })
             }
 
-            activeApp = createApp({
+            const builtApp = createApp({
               db,
               auth: activeAuthService,
               getAuthenticatedUser: options.getAuthenticatedUser,
-              now: options.now,
+              now: nowFn,
+              trashRetentionMs: trashRetentionSeconds * 1000,
             })
+
+            // Run initial expired trash & expired deletion maintenance BEFORE opening traffic.
+            await builtApp.runMaintenance()
+            activeApp = builtApp
+
+            if (cleanupIntervalMs > 0) {
+              cleanupTimer = setInterval(() => {
+                void activeApp?.runMaintenance?.().catch(() => {})
+              }, cleanupIntervalMs)
+              if (typeof cleanupTimer.unref === "function") {
+                cleanupTimer.unref()
+              }
+            }
           }
 
           const close = () =>
             new Promise((done, fail) => {
               server.close((error) => {
-                ownedDatabase?.close()
+                stopResources()
                 if (error) fail(error)
                 else done()
               })
@@ -125,12 +243,15 @@ export function startServer(options = {}) {
             port: info.port,
             origin: formatListenUrl(host, info.port),
             dbPath: ownedDatabase?.dbPath ?? null,
+            revocationLedgerPath: preVerifiedLedger?.ledgerPath ?? activeAuthService?.ledger?.ledgerPath ?? null,
+            replayState: initialReplayState ?? activeAuthService?.replayState ?? null,
             authService: activeAuthService,
+            runMaintenance: () => activeApp.runMaintenance(),
             close,
           })
         } catch (error) {
           server.close(() => {
-            ownedDatabase?.close()
+            stopResources()
             reject(error)
           })
         }
@@ -138,7 +259,7 @@ export function startServer(options = {}) {
     )
 
     server.once("error", (error) => {
-      ownedDatabase?.close()
+      stopResources()
       reject(error)
     })
   })
