@@ -1,15 +1,20 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
 import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from "../../lib/table-tennis/round-review.mjs"
 import { exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
-import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
+import {
+  QUEUE_STATUS,
+  computeQueueRoundFingerprint,
+  createIndexedDbAccountBackend,
+  isQueueItemFrozenForEdit,
+} from "./account-cache.mjs"
 import { clearLastAccount } from "./account-session-store.mjs"
 import { createCloudStorage, isAuthFailureError, isTransientNetworkError } from "./cloud-storage.mjs"
-import { deriveDeterministicUuid } from "./guest-store.mjs"
+import { canonicalStringify, deriveDeterministicUuid, sha256Hex } from "./guest-store.mjs"
 import { clearWebDrafts, inspectWebDrafts } from "./scoped-drafts.mjs"
 
 const DEFAULT_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000]
 const DEFAULT_MAX_AUTO_ATTEMPTS = 5
-const FLUSH_LOCK_TTL_MS = 45_000
+const ACCOUNT_LOCK_TTL_MS = 45_000
 const SOURCE_DELETED_IMPORT_NS = "tt-tactics:web:source-deleted-restore:v1"
 
 function queueIdForRound(roundId) {
@@ -141,8 +146,52 @@ function summarizeQueue(items, { isOffline, lastSyncedAt, lastError } = {}) {
   }
 }
 
+async function computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo) {
+  return sha256Hex(
+    canonicalStringify({
+      routines: cachedRoutines.map((r) => ({
+        id: r.id,
+        revision: r.revision ?? 0,
+        updatedAt: r.updatedAt ?? 0,
+        reviewIds: (r.reviews ?? []).map((rev) => rev.id),
+      })),
+      queue: queueItems.map((q) => ({
+        queueId: q.queueId,
+        routineId: q.routineId,
+        roundId: q.roundId,
+        status: q.status,
+        round: q.round,
+        hasSnapshot: Boolean(q.routineSnapshot),
+      })),
+      rawDrafts: draftsInfo.rawDrafts,
+      unreadableCount: draftsInfo.unreadableCount,
+    }),
+  )
+}
+
+function buildExportBlockers({ orphanWithoutSnapshotCount, draftsInfo }) {
+  const blockers = []
+  if (draftsInfo.storageError) {
+    blockers.push(`无法读取本机草稿存储（${draftsInfo.storageError}），无法确认草稿完整性。`)
+  } else if (draftsInfo.unreadableCount > 0) {
+    blockers.push(`存在 ${draftsInfo.unreadableCount} 份无法解析的本机草稿，无法自动纳入备份。`)
+  }
+  if (orphanWithoutSnapshotCount > 0) {
+    blockers.push(
+      `存在 ${orphanWithoutSnapshotCount} 条缺少原套路快照的待传实战，无法纳入标准 v1–v7 套路库备份；请先在同步队列中单独导出实战记录或处理后再退出。`,
+    )
+  }
+  if (draftsInfo.incompleteCount > 0) {
+    blockers.push(
+      `存在 ${draftsInfo.incompleteCount} 份尚未选完线路的未保存草稿，无法纳入标准 v1–v7 套路库备份；请先补全并保存，或确认无需保留后选择「放弃本机未同步变更并退出」。`,
+    )
+  }
+  return blockers
+}
+
 export function createOfflineAccountStorage({
   accountId,
+  sessionExpiresAt = null,
   cloudStorage = null,
   accountBackend = null,
   fetchImpl = (...args) => globalThis.fetch(...args),
@@ -166,8 +215,8 @@ export function createOfflineAccountStorage({
   const expectedAccount = accountId.trim()
   const changeEvent = `tt-tactics:web:offline-account:${expectedAccount}:changed`
   const channelName = `tt-tactics:web:offline-account:${expectedAccount}`
-  const flushLockName = `tt-tactics:web:queue-flush:${expectedAccount}`
-  const flushLockKey = `tt-tactics:web:queue-flush-lock:v1:${expectedAccount}`
+  const accountLockName = `tt-tactics:web:account-op:${expectedAccount}`
+  const accountLockKey = `tt-tactics:web:account-op-lock:v1:${expectedAccount}`
 
   const backend = accountBackend ?? createIndexedDbAccountBackend({ accountId: expectedAccount })
   const cloud =
@@ -181,6 +230,10 @@ export function createOfflineAccountStorage({
     })
 
   let disposed = false
+  let knownSessionExpiresAt =
+    typeof sessionExpiresAt === "number" && Number.isFinite(sessionExpiresAt) && sessionExpiresAt > 0
+      ? sessionExpiresAt
+      : null
   let authMismatchHandler = onAuthMismatch
   let syncStateHandler = onSyncStateChange
   let isOffline = !isNavigatorOnline()
@@ -206,6 +259,17 @@ export function createOfflineAccountStorage({
       ...info,
       expectedAccount,
     })
+  }
+
+  function assertSessionNotKnownExpired() {
+    assertActive()
+    if (knownSessionExpiresAt !== null && now() >= knownSessionExpiresAt) {
+      const error = new Error("当前账号登录会话已过期，本机离线缓存已锁定，请重新登录原账号。")
+      error.status = 401
+      error.code = "SESSION_EXPIRED_LOCAL"
+      handleAuthFailure({ status: 401, code: "SESSION_EXPIRED_LOCAL" })
+      throw error
+    }
   }
 
   cloud.setAuthMismatchHandler?.((info) => {
@@ -278,12 +342,12 @@ export function createOfflineAccountStorage({
     }, delay)
   }
 
-  async function withFlushLock(task) {
+  async function withAccountExclusiveLock(task) {
     const locks = getLocks()
     if (locks && typeof locks.request === "function") {
       let acquired = false
       let result = null
-      await locks.request(flushLockName, { ifAvailable: true }, async (lock) => {
+      await locks.request(accountLockName, { ifAvailable: true }, async (lock) => {
         if (!lock) return
         acquired = true
         result = await task()
@@ -295,15 +359,15 @@ export function createOfflineAccountStorage({
     const token = createRoutineId()
     const currentNow = now()
     try {
-      const existingRaw = storage?.getItem(flushLockKey)
+      const existingRaw = storage?.getItem(accountLockKey)
       if (existingRaw) {
         const existing = JSON.parse(existingRaw)
         if (existing?.expiresAt > currentNow) {
           return { acquired: false, result: null }
         }
       }
-      storage?.setItem(flushLockKey, JSON.stringify({ token, expiresAt: currentNow + FLUSH_LOCK_TTL_MS }))
-      const confirmed = JSON.parse(storage?.getItem(flushLockKey) ?? "null")
+      storage?.setItem(accountLockKey, JSON.stringify({ token, expiresAt: currentNow + ACCOUNT_LOCK_TTL_MS }))
+      const confirmed = JSON.parse(storage?.getItem(accountLockKey) ?? "null")
       if (storage && confirmed?.token !== token) {
         return { acquired: false, result: null }
       }
@@ -314,153 +378,167 @@ export function createOfflineAccountStorage({
       return { acquired: true, result }
     } finally {
       try {
-        const current = JSON.parse(storage?.getItem(flushLockKey) ?? "null")
-        if (current?.token === token) storage?.removeItem(flushLockKey)
+        const current = JSON.parse(storage?.getItem(accountLockKey) ?? "null")
+        if (current?.token === token) storage?.removeItem(accountLockKey)
       } catch { /* Ignore cleanup failure. */ }
     }
   }
 
-  async function runSingleFlushPass({ manual = false, resumeAuthPaused = false } = {}) {
+  async function runFlushPassUnlocked({ manual = false, resumeAuthPaused = false } = {}) {
+    assertSessionNotKnownExpired()
+    await backend.resetStaleSyncingItems(now())
+    if (resumeAuthPaused) {
+      await backend.resumeAuthPausedItems(now())
+    }
+
+    const items = await backend.listQueue()
     assertActive()
-    const lockOutcome = await withFlushLock(async () => {
-      assertActive()
-      await backend.resetStaleSyncingItems(now())
-      if (resumeAuthPaused) {
-        await backend.resumeAuthPausedItems(now())
+
+    const currentNow = now()
+    let uploadedCount = 0
+    let failedCount = 0
+    let sourceDeletedCount = 0
+    let authBlocked = false
+    let transientError = false
+
+    for (const item of items) {
+      assertSessionNotKnownExpired()
+      if (item.accountId !== expectedAccount) {
+        const error = new Error("队列记录归属账号不匹配，已阻止跨账号提交。")
+        error.status = 409
+        error.code = "ACCOUNT_MISMATCH"
+        throw error
       }
 
-      const items = await backend.listQueue()
-      assertActive()
+      if (item.status === QUEUE_STATUS.SOURCE_DELETED) continue
+      if (item.status === QUEUE_STATUS.AUTH_PAUSED && !resumeAuthPaused) continue
+      if (item.status === QUEUE_STATUS.FAILED && !manual) continue
+      if (item.status === QUEUE_STATUS.RETRYING && !manual && item.nextRetryAt > currentNow) continue
 
-      const currentNow = now()
-      let uploadedCount = 0
-      let failedCount = 0
-      let sourceDeletedCount = 0
-      let authBlocked = false
-      let transientError = false
+      // Atomically freeze this entry in IndexedDB BEFORE sending HTTP request so neither
+      // this tab nor any sibling tab can silently mutate its payload while in-flight or after lost response.
+      const frozen = await backend.markQueueItemSubmitting(item.queueId, now())
+      if (!frozen) continue
+      const sentRound = structuredClone(frozen.round)
+      const sentFingerprint = computeQueueRoundFingerprint(sentRound)
+      await emitSyncState()
 
-      for (const item of items) {
+      try {
+        suppressImmediateCloudAuthCallback = true
+        const reviews = await cloud.saveRoundReview(frozen.routineId, sentRound)
+        suppressImmediateCloudAuthCallback = false
         assertActive()
-        if (item.accountId !== expectedAccount) {
-          const error = new Error("队列记录归属账号不匹配，已阻止跨账号提交。")
-          error.status = 409
-          error.code = "ACCOUNT_MISMATCH"
-          throw error
+        isOffline = false
+        lastError = null
+
+        // Compare-and-delete: NEVER unconditionally delete if local stored payload somehow diverged!
+        const completion = await backend.completeQueueItemIfUnchanged(frozen.queueId, sentFingerprint, now())
+        if (completion.diverged) {
+          failedCount += 1
+          lastError = completion.current?.lastError || "补传确认期间本机内容发生变更，已保留队列项。"
+        } else {
+          await backend.updateRoutineReviews(frozen.routineId, reviews)
+          uploadedCount += 1
+        }
+      } catch (error) {
+        suppressImmediateCloudAuthCallback = false
+        if (disposed || error?.code === "SESSION_DISPOSED") {
+          return { uploadedCount, failedCount, sourceDeletedCount, authBlocked: true, transientError: false }
         }
 
-        if (item.status === QUEUE_STATUS.SOURCE_DELETED) continue
-        if (item.status === QUEUE_STATUS.AUTH_PAUSED && !resumeAuthPaused) continue
-        if (item.status === QUEUE_STATUS.FAILED && !manual) continue
-        if (item.status === QUEUE_STATUS.RETRYING && !manual && item.nextRetryAt > currentNow) continue
-
-        await backend.updateQueueItem(item.queueId, (current) => ({
-          ...current,
-          status: QUEUE_STATUS.SYNCING,
-          updatedAt: now(),
-        }))
-        await emitSyncState()
-
-        try {
-          suppressImmediateCloudAuthCallback = true
-          const reviews = await cloud.saveRoundReview(item.routineId, item.round)
-          suppressImmediateCloudAuthCallback = false
-          assertActive()
-          isOffline = false
-          lastError = null
-          await backend.deleteQueueItem(item.queueId)
-          await backend.updateRoutineReviews(item.routineId, reviews)
-          uploadedCount += 1
-        } catch (error) {
-          suppressImmediateCloudAuthCallback = false
-          if (disposed || error?.code === "SESSION_DISPOSED") {
-            return { uploadedCount, failedCount, sourceDeletedCount, authBlocked: true, transientError: false }
-          }
-
-          if (isAuthFailureError(error)) {
-            authBlocked = true
-            lastError = error.message
-            await backend.updateQueueItem(item.queueId, (current) => ({
-              ...current,
-              status: QUEUE_STATUS.AUTH_PAUSED,
-              lastError: error.message,
-              lastStatus: error.status ?? 401,
-              updatedAt: now(),
-            }))
-            await emitSyncState()
-            handleAuthFailure({ status: error.status ?? 401, code: error.code ?? "UNAUTHORIZED" })
-            break
-          }
-
-          if (isSourceDeletedError(error)) {
-            sourceDeletedCount += 1
-            await backend.updateQueueItem(item.queueId, (current) => ({
-              ...current,
-              status: QUEUE_STATUS.SOURCE_DELETED,
-              lastError: "远端源套路已删除，请选择恢复另存为新套路或导出 JSON 备份。",
-              lastStatus: 404,
-              updatedAt: now(),
-            }))
-            continue
-          }
-
-          if (isTransientNetworkError(error)) {
-            transientError = true
-            if (error.code === "NETWORK_ERROR" || error.status === 0 || error.status === 502 || error.status === 504) {
-              isOffline = true
-            }
-            const nextAttempts = (item.attempts ?? 0) + 1
-            const exhausted = nextAttempts >= maxAutoAttempts
-            const delayIndex = Math.min(nextAttempts - 1, retryDelaysMs.length - 1)
-            const retryDelay = retryDelaysMs[Math.max(0, delayIndex)] ?? 5_000
-            const nextStatus = exhausted ? QUEUE_STATUS.FAILED : QUEUE_STATUS.RETRYING
-            if (exhausted) failedCount += 1
-            lastError = error.message
-            await backend.updateQueueItem(item.queueId, (current) => ({
-              ...current,
-              attempts: nextAttempts,
-              status: nextStatus,
-              nextRetryAt: exhausted ? 0 : now() + retryDelay,
-              lastError: error.message,
-              lastStatus: error.status ?? 0,
-              updatedAt: now(),
-            }))
-            // If network is down, stop hammering remaining items in this pass.
-            if (isOffline) break
-            continue
-          }
-
-          // Non-transient 400 / validation failure
-          failedCount += 1
+        if (isAuthFailureError(error) || error?.code === "SESSION_EXPIRED_LOCAL") {
+          authBlocked = true
           lastError = error.message
-          await backend.updateQueueItem(item.queueId, (current) => ({
+          await backend.updateQueueItem(frozen.queueId, (current) => ({
             ...current,
-            attempts: (current.attempts ?? 0) + 1,
-            status: QUEUE_STATUS.FAILED,
-            nextRetryAt: 0,
+            status: QUEUE_STATUS.AUTH_PAUSED,
+            submittedOnce: true,
             lastError: error.message,
-            lastStatus: error.status ?? 400,
+            lastStatus: error.status ?? 401,
             updatedAt: now(),
           }))
+          await emitSyncState()
+          handleAuthFailure({ status: error.status ?? 401, code: error.code ?? "UNAUTHORIZED" })
+          break
         }
-      }
 
-      const remaining = await backend.listQueue()
-      scheduleNextRetry(remaining)
-      await emitSyncState()
-      if (uploadedCount > 0 || sourceDeletedCount > 0) {
-        notifyLocalChange()
-      }
+        if (isSourceDeletedError(error)) {
+          sourceDeletedCount += 1
+          await backend.updateQueueItem(frozen.queueId, (current) => ({
+            ...current,
+            status: QUEUE_STATUS.SOURCE_DELETED,
+            submittedOnce: true,
+            lastError: "远端源套路已删除，请选择恢复另存为新套路或导出 JSON 备份。",
+            lastStatus: 404,
+            updatedAt: now(),
+          }))
+          continue
+        }
 
-      return {
-        uploadedCount,
-        failedCount,
-        sourceDeletedCount,
-        remainingCount: remaining.length,
-        authBlocked,
-        transientError,
-      }
-    })
+        if (isTransientNetworkError(error)) {
+          transientError = true
+          if (error.code === "NETWORK_ERROR" || error.status === 0 || error.status === 502 || error.status === 504) {
+            isOffline = true
+          }
+          const nextAttempts = (frozen.attempts ?? 0) + 1
+          const exhausted = nextAttempts >= maxAutoAttempts
+          const delayIndex = Math.min(nextAttempts - 1, retryDelaysMs.length - 1)
+          const retryDelay = retryDelaysMs[Math.max(0, delayIndex)] ?? 5_000
+          const nextStatus = exhausted ? QUEUE_STATUS.FAILED : QUEUE_STATUS.RETRYING
+          if (exhausted) failedCount += 1
+          lastError = error.message
+          await backend.updateQueueItem(frozen.queueId, (current) => ({
+            ...current,
+            attempts: nextAttempts,
+            submittedOnce: true,
+            status: nextStatus,
+            nextRetryAt: exhausted ? 0 : now() + retryDelay,
+            lastError: error.message,
+            lastStatus: error.status ?? 0,
+            updatedAt: now(),
+          }))
+          if (isOffline) break
+          continue
+        }
 
+        failedCount += 1
+        lastError = error.message
+        await backend.updateQueueItem(frozen.queueId, (current) => ({
+          ...current,
+          attempts: (current.attempts ?? 0) + 1,
+          submittedOnce: true,
+          status: QUEUE_STATUS.FAILED,
+          nextRetryAt: 0,
+          lastError: error.message,
+          lastStatus: error.status ?? 400,
+          updatedAt: now(),
+        }))
+      }
+    }
+
+    const remaining = await backend.listQueue()
+    scheduleNextRetry(remaining)
+    await emitSyncState()
+    if (uploadedCount > 0 || sourceDeletedCount > 0) {
+      notifyLocalChange()
+    }
+
+    return {
+      uploadedCount,
+      failedCount,
+      sourceDeletedCount,
+      remainingCount: remaining.length,
+      authBlocked,
+      transientError,
+    }
+  }
+
+  async function runSingleFlushPass({ manual = false, resumeAuthPaused = false, alreadyHoldingLock = false } = {}) {
+    assertSessionNotKnownExpired()
+    if (alreadyHoldingLock) {
+      return runFlushPassUnlocked({ manual, resumeAuthPaused })
+    }
+    const lockOutcome = await withAccountExclusiveLock(() => runFlushPassUnlocked({ manual, resumeAuthPaused }))
     if (!lockOutcome.acquired) {
       const remaining = await backend.listQueue().catch(() => [])
       return {
@@ -473,11 +551,10 @@ export function createOfflineAccountStorage({
         transientError: false,
       }
     }
-
     return lockOutcome.result
   }
 
-  async function flushQueue({ manual = false, resumeAuthPaused = false } = {}) {
+  async function flushQueue({ manual = false, resumeAuthPaused = false, alreadyHoldingLock = false } = {}) {
     if (disposed) {
       return {
         disposed: true,
@@ -488,6 +565,10 @@ export function createOfflineAccountStorage({
         authBlocked: true,
         transientError: false,
       }
+    }
+
+    if (alreadyHoldingLock) {
+      return runSingleFlushPass({ manual, resumeAuthPaused, alreadyHoldingLock: true })
     }
 
     if (activeFlushPromise) {
@@ -519,7 +600,7 @@ export function createOfflineAccountStorage({
   }
 
   async function listRoutines() {
-    assertActive()
+    assertSessionNotKnownExpired()
     try {
       const items = await cloud.listRoutines()
       assertActive()
@@ -533,10 +614,11 @@ export function createOfflineAccountStorage({
       await emitSyncState()
       return overlayQueueOnRoutines(items, queueItems)
     } catch (error) {
-      if (disposed || error?.code === "SESSION_DISPOSED") throw error
+      if (disposed || error?.code === "SESSION_DISPOSED" || error?.code === "SESSION_EXPIRED_LOCAL") throw error
       if (isAuthFailureError(error)) throw error
       if (!isTransientNetworkError(error)) throw error
 
+      assertSessionNotKnownExpired()
       isOffline = true
       lastError = error.message
       const [cached, queueItems] = await Promise.all([backend.readRoutines(), backend.listQueue()])
@@ -547,7 +629,7 @@ export function createOfflineAccountStorage({
   }
 
   async function saveRoutine(value, opts = {}) {
-    assertActive()
+    assertSessionNotKnownExpired()
     try {
       const saved = await cloud.saveRoutine(value, opts)
       assertActive()
@@ -559,7 +641,7 @@ export function createOfflineAccountStorage({
       await emitSyncState()
       return saved
     } catch (error) {
-      if (disposed || error?.code === "SESSION_DISPOSED") throw error
+      if (disposed || error?.code === "SESSION_DISPOSED" || error?.code === "SESSION_EXPIRED_LOCAL") throw error
       if (isAuthFailureError(error)) throw error
       if (isTransientNetworkError(error)) {
         isOffline = true
@@ -580,7 +662,7 @@ export function createOfflineAccountStorage({
   }
 
   async function saveRoundReview(routineId, roundInput) {
-    assertActive()
+    assertSessionNotKnownExpired()
     const round = validateRoundReview(roundInput)
     if (!round) {
       throw new Error("请检查本局复盘内容。")
@@ -605,6 +687,8 @@ export function createOfflineAccountStorage({
         round,
         routineSnapshot,
         status: QUEUE_STATUS.PENDING,
+        submittedOnce: false,
+        submittedFingerprint: null,
         attempts: 0,
         nextRetryAt: 0,
         createdAt: timestamp,
@@ -631,7 +715,6 @@ export function createOfflineAccountStorage({
       await emitSyncState()
     }
 
-    // Re-read merged reviews for the routine (either freshly synced to cache, or cached + queued overlay)
     const [latestRoutines, latestQueue] = await Promise.all([backend.readRoutines(), backend.listQueue()])
     assertActive()
     const latestRoutine = latestRoutines.find((item) => item.id === routineId)
@@ -641,26 +724,46 @@ export function createOfflineAccountStorage({
     return mergeReviewsById(latestRoutine?.reviews ?? targetRoutine?.reviews ?? [], pendingForRoutine)
   }
 
-  async function updateRoundSummary(routineId, roundId, previous, summary) {
-    assertActive()
+  /**
+   * Atomically edit a locally queued round ONLY if it has NEVER been submitted to the server
+   * (strictly serialized against markQueueItemSubmitting across all tabs via IndexedDB readwrite tx).
+   */
+  async function editUnsubmittedQueuedRound(routineId, roundId, transformRound) {
     const queueId = queueIdForRound(roundId)
-    const queued = await backend.getQueueItem(queueId)
-    assertActive()
-    if (queued) {
-      const updatedList = changeRoundSummary([queued.round], roundId, previous, summary)
-      const updatedRound = updatedList[0]
-      await backend.updateQueueItem(queueId, (current) => ({
+    let matchedQueued = false
+    await backend.updateQueueItem(queueId, (current) => {
+      matchedQueued = true
+      if (isQueueItemFrozenForEdit(current)) {
+        const error = new Error(
+          "该条实战已发起上传或正在补传，为防止与云端已提交版本冲突或丢失修改，请等待同步完成后再编辑小结或回球率。",
+        )
+        error.status = 409
+        error.code = "QUEUED_ROUND_SUBMITTED"
+        throw error
+      }
+      const updatedRound = transformRound(current.round)
+      return {
         ...current,
         round: updatedRound,
         updatedAt: now(),
-      }))
-      notifyLocalChange()
-      await emitSyncState()
-      const [latestRoutines, latestQueue] = await Promise.all([backend.readRoutines(), backend.listQueue()])
-      const base = latestRoutines.find((item) => item.id === routineId)?.reviews ?? []
-      const pendingForRoutine = latestQueue.filter((entry) => entry.routineId === routineId).map((entry) => entry.round)
-      return mergeReviewsById(base, pendingForRoutine)
-    }
+      }
+    })
+    if (!matchedQueued) return null
+    notifyLocalChange()
+    await emitSyncState()
+    const [latestRoutines, latestQueue] = await Promise.all([backend.readRoutines(), backend.listQueue()])
+    const base = latestRoutines.find((item) => item.id === routineId)?.reviews ?? []
+    const pendingForRoutine = latestQueue.filter((entry) => entry.routineId === routineId).map((entry) => entry.round)
+    return mergeReviewsById(base, pendingForRoutine)
+  }
+
+  async function updateRoundSummary(routineId, roundId, previous, summary) {
+    assertSessionNotKnownExpired()
+    const localUpdated = await editUnsubmittedQueuedRound(routineId, roundId, (round) => {
+      const nextList = changeRoundSummary([round], roundId, previous, summary)
+      return nextList[0]
+    })
+    if (localUpdated !== null) return localUpdated
 
     try {
       const reviews = await cloud.updateRoundSummary(routineId, roundId, previous, summary)
@@ -679,25 +782,12 @@ export function createOfflineAccountStorage({
   }
 
   async function updateRoundLastReply(routineId, roundId, index, previous, rate) {
-    assertActive()
-    const queueId = queueIdForRound(roundId)
-    const queued = await backend.getQueueItem(queueId)
-    assertActive()
-    if (queued) {
-      const updatedList = changeRoundLastReply([queued.round], roundId, index, previous, rate)
-      const updatedRound = updatedList[0]
-      await backend.updateQueueItem(queueId, (current) => ({
-        ...current,
-        round: updatedRound,
-        updatedAt: now(),
-      }))
-      notifyLocalChange()
-      await emitSyncState()
-      const [latestRoutines, latestQueue] = await Promise.all([backend.readRoutines(), backend.listQueue()])
-      const base = latestRoutines.find((item) => item.id === routineId)?.reviews ?? []
-      const pendingForRoutine = latestQueue.filter((entry) => entry.routineId === routineId).map((entry) => entry.round)
-      return mergeReviewsById(base, pendingForRoutine)
-    }
+    assertSessionNotKnownExpired()
+    const localUpdated = await editUnsubmittedQueuedRound(routineId, roundId, (round) => {
+      const nextList = changeRoundLastReply([round], roundId, index, previous, rate)
+      return nextList[0]
+    })
+    if (localUpdated !== null) return localUpdated
 
     try {
       const reviews = await cloud.updateRoundLastReply(routineId, roundId, index, previous, rate)
@@ -716,7 +806,7 @@ export function createOfflineAccountStorage({
   }
 
   async function setRoutineCategories(items, category) {
-    assertActive()
+    assertSessionNotKnownExpired()
     try {
       await cloud.setRoutineCategories(items, category)
       assertActive()
@@ -733,7 +823,7 @@ export function createOfflineAccountStorage({
   }
 
   async function deleteRoutine(item) {
-    assertActive()
+    assertSessionNotKnownExpired()
     try {
       await cloud.deleteRoutine(item)
       assertActive()
@@ -751,7 +841,7 @@ export function createOfflineAccountStorage({
   }
 
   async function importRoutineLibraryDetailed(backup, importId) {
-    assertActive()
+    assertSessionNotKnownExpired()
     try {
       const result = await cloud.importRoutineLibraryDetailed(backup, importId)
       assertActive()
@@ -775,7 +865,7 @@ export function createOfflineAccountStorage({
 
   const preferencesAdapter = {
     async load() {
-      assertActive()
+      assertSessionNotKnownExpired()
       try {
         const data = await cloud.preferencesAdapter.load()
         assertActive()
@@ -783,10 +873,11 @@ export function createOfflineAccountStorage({
         await backend.writeMeta("preferences", { ...data, cachedAt: now() })
         return data
       } catch (error) {
-        if (disposed || error?.code === "SESSION_DISPOSED") throw error
+        if (disposed || error?.code === "SESSION_DISPOSED" || error?.code === "SESSION_EXPIRED_LOCAL") throw error
         if (isAuthFailureError(error)) throw error
         if (!isTransientNetworkError(error)) throw error
 
+        assertSessionNotKnownExpired()
         isOffline = true
         const cached = await backend.readMeta("preferences").catch(() => null)
         assertActive()
@@ -804,7 +895,7 @@ export function createOfflineAccountStorage({
       }
     },
     async write(base, groups) {
-      assertActive()
+      assertSessionNotKnownExpired()
       try {
         const data = await cloud.preferencesAdapter.write(base, groups)
         assertActive()
@@ -821,12 +912,8 @@ export function createOfflineAccountStorage({
     },
   }
 
-  /**
-   * Source-deleted recovery: restore snapshot routine + all queued source_deleted rounds
-   * as a new cloud routine in one atomic, deterministic-importId idempotent transaction.
-   */
   async function restoreDeletedRoutineAsNew(routineId) {
-    assertActive()
+    assertSessionNotKnownExpired()
     const items = (await backend.listQueue()).filter(
       (entry) => entry.routineId === routineId && entry.status === QUEUE_STATUS.SOURCE_DELETED,
     )
@@ -949,28 +1036,76 @@ export function createOfflineAccountStorage({
     })
   }
 
+  /**
+   * Fail-closed inspection of all local account data (routines cache, offline queue, drafts)
+   * with a deterministic snapshotHash for logout verification across tabs.
+   * NEVER swallows IndexedDB read failures!
+   */
   async function inspectUnsyncedChanges() {
-    const syncStatus = await getSyncStatus()
+    const [cachedRoutines, queueItems] = await Promise.all([
+      backend.readRoutines(),
+      backend.listQueue(),
+    ])
+    const syncMeta = await backend.readMeta("syncState").catch(() => null)
     const draftsInfo = inspectWebDrafts(expectedAccount, getLocalStorage())
-    const cachedRoutines = await backend.readRoutines().catch(() => [])
+    const syncStatus = summarizeQueue(queueItems, {
+      isOffline,
+      lastSyncedAt: syncMeta?.lastSyncedAt ?? lastSyncedAt,
+      lastError,
+    })
+
+    const cachedIds = new Set(cachedRoutines.map((r) => r.id))
+    let orphanWithoutSnapshotCount = 0
+    for (const entry of queueItems) {
+      if (!cachedIds.has(entry.routineId) && !entry.routineSnapshot) {
+        orphanWithoutSnapshotCount += 1
+      }
+    }
+
+    const exportBlockers = buildExportBlockers({ orphanWithoutSnapshotCount, draftsInfo })
+    const snapshotHash = await computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo)
+
     return {
       ...syncStatus,
       cachedRoutineCount: cachedRoutines.length,
       draftsInfo,
+      orphanWithoutSnapshotCount,
+      exportBlockers,
+      canExportCompletely: exportBlockers.length === 0,
       hasUnsynced: syncStatus.totalCount > 0 || draftsInfo.hasUnsaved,
+      snapshotHash,
     }
   }
 
   /**
-   * Build a complete v1-v7 JSON library backup from this account's local cache,
-   * all queued offline reviews (including source-deleted snapshots), and any complete unsaved drafts.
+   * Fail-closed complete local export builder:
+   * - Propagates IndexedDB read errors instead of silently exporting empty data.
+   * - Refuses to pretend export is complete when snapshot-less orphan queue items,
+   *   incomplete partial drafts, or unreadable drafts exist!
    */
   async function buildFullLocalExportJson() {
-    const [cachedRoutines, queueItems] = await Promise.all([
-      backend.readRoutines().catch(() => []),
-      backend.listQueue().catch(() => []),
-    ])
+    let cachedRoutines
+    let queueItems
+    try {
+      ;[cachedRoutines, queueItems] = await Promise.all([
+        backend.readRoutines(),
+        backend.listQueue(),
+      ])
+    } catch (cause) {
+      const error = new Error("无法完整读取本机账号缓存或待传队列，已中止导出并保留本机数据。")
+      error.code = "EXPORT_READ_FAILED"
+      error.cause = cause
+      throw error
+    }
+
     const draftsInfo = inspectWebDrafts(expectedAccount, getLocalStorage())
+    if (draftsInfo.storageError || draftsInfo.unreadableCount > 0) {
+      const error = new Error(
+        "检测到无法读取或损坏的本机草稿，无法确认完整导出。已保留本机数据，请先检查或确认无需保留后再选择「放弃本机未同步变更并退出」。",
+      )
+      error.code = "INCOMPLETE_EXPORT_DRAFT"
+      throw error
+    }
 
     const byId = new Map()
     for (const item of cachedRoutines) {
@@ -978,6 +1113,7 @@ export function createOfflineAccountStorage({
     }
 
     const orphanSnapshots = new Map()
+    let orphanWithoutSnapshotCount = 0
     for (const entry of queueItems) {
       const existing = byId.get(entry.routineId)
       if (existing) {
@@ -986,7 +1122,27 @@ export function createOfflineAccountStorage({
         const snap = orphanSnapshots.get(entry.routineId) ?? structuredClone(entry.routineSnapshot)
         snap.reviews = mergeReviewsById(snap.reviews, [entry.round])
         orphanSnapshots.set(entry.routineId, snap)
+      } else {
+        orphanWithoutSnapshotCount += 1
       }
+    }
+
+    if (orphanWithoutSnapshotCount > 0) {
+      const error = new Error(
+        `存在 ${orphanWithoutSnapshotCount} 条缺少原套路快照的待传实战，无法纳入标准 v1–v7 套路库备份。已保留本机数据，请先在「同步队列」中单独导出实战记录或处理后再退出。`,
+      )
+      error.code = "INCOMPLETE_EXPORT_ORPHAN"
+      error.orphanWithoutSnapshotCount = orphanWithoutSnapshotCount
+      throw error
+    }
+
+    if (draftsInfo.incompleteCount > 0) {
+      const error = new Error(
+        `存在 ${draftsInfo.incompleteCount} 份尚未选完线路的未保存草稿，标准 v1–v7 JSON 备份无法承载未完成草稿。为防止误删，已保留本机数据；请先补全保存，或确认无需保留后选择「放弃本机未同步变更并退出」。`,
+      )
+      error.code = "INCOMPLETE_EXPORT_DRAFT"
+      error.incompleteDraftCount = draftsInfo.incompleteCount
+      throw error
     }
 
     const routinesForExport = [
@@ -994,6 +1150,7 @@ export function createOfflineAccountStorage({
       ...orphanSnapshots.values(),
       ...draftsInfo.completeRoutines,
     ]
+    const snapshotHash = await computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo)
     const date = new Date(now()).toLocaleDateString("sv-SE")
     const json = routinesForExport.length
       ? exportRoutineLibrary(routinesForExport)
@@ -1003,7 +1160,8 @@ export function createOfflineAccountStorage({
       filename: `tt-tactics-account-backup-${date}.json`,
       routineCount: routinesForExport.length,
       queuedReviewCount: queueItems.length,
-      incompleteDraftCount: draftsInfo.incompleteCount,
+      incompleteDraftCount: 0,
+      snapshotHash,
       json,
     }
   }
@@ -1042,11 +1200,6 @@ export function createOfflineAccountStorage({
     cloud.dispose?.()
   }
 
-  /**
-   * Thoroughly purge this account's local cache, offline queue, preferences cache,
-   * account-scoped drafts, and active last-account pointer.
-   * Disposes first so no in-flight response can repopulate the database.
-   */
   async function purgeLocalAccountData() {
     dispose()
     const storage = getLocalStorage()
@@ -1072,7 +1225,7 @@ export function createOfflineAccountStorage({
     const onOnline = () => {
       if (!disposed) {
         isOffline = false
-        void flushQueue({ manual: false }).then(() => listener())
+        void flushQueue({ manual: false }).then(() => listener()).catch(() => {})
       }
     }
     win?.addEventListener?.(changeEvent, wrapped)
@@ -1120,10 +1273,14 @@ export function createOfflineAccountStorage({
     buildRecoveryBackupJson,
     discardQueueItems,
     discardDeletedRoutineGroup,
+    withAccountExclusiveLock,
     purgeLocalAccountData,
     pauseQueueForAuthExpiry,
     dispose,
     isDisposed: () => disposed,
+    setSessionExpiresAt(ms) {
+      knownSessionExpiresAt = typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : null
+    },
     notify: notifyLocalChange,
     setAuthMismatchHandler(handler) {
       authMismatchHandler = typeof handler === "function" ? handler : () => {}

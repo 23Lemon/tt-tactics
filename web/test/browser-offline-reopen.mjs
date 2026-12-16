@@ -552,13 +552,165 @@ async function runBrowserOfflineIntegration() {
     )
     console.log("✔ 6. Session expiry isolated Account A queue from Account B and auto-resumed upon Account A re-login")
 
-    // 8. Active logout of Account A thoroughly clears Account A's IndexedDB database and drafts
+    // 7. BLOCKER 3 BROWSER REGRESSION: Known-expired sessionExpiresAt locks offline reopen AND deferred sign-out never revokes Account B!
+    const lastMetaCheck = await cdp.eval(`(() => {
+      const raw = localStorage.getItem("tt-tactics:web:last-account:v1") || "";
+      const parsed = JSON.parse(raw);
+      return { hasExpiry: typeof parsed.sessionExpiresAt === "number" && parsed.sessionExpiresAt > Date.now(), hasTokenKey: raw.includes("token") };
+    })()`)
+    assert.equal(lastMetaCheck.hasExpiry, true, "last-account must persist numeric future sessionExpiresAt")
+    assert.equal(lastMetaCheck.hasTokenKey, false, "last-account must NEVER persist session tokens")
+
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]'))`), { label: "r1 visible for offline expiry lock" })
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("编辑套路")`), { label: "r1 detail for offline expiry lock" })
+    await cdp.eval(`[...document.querySelectorAll('.notebook-tabs button')].find(b => b.textContent.includes('实战')).click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[aria-label="记一句实战小结"]'))`), { label: "r1 practice tab for offline expiry lock" })
+    await cdp.eval(`(() => {
+      const input = document.querySelector('input[aria-label="记一句实战小结"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "离线到期锁定实战");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`)
+    await cdp.eval(`document.querySelector('form.notebook-quicklog-note button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("离线到期锁定实战")`), { label: "offline expiry review queued" })
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+
+    // Advance sessionExpiresAt into the past (simulating clock passing session.expiresAt while offline!) and reload STILL OFFLINE
+    await cdp.eval(`(() => {
+      const last = JSON.parse(localStorage.getItem("tt-tactics:web:last-account:v1"));
+      last.sessionExpiresAt = Date.now() - 60_000;
+      localStorage.setItem("tt-tactics:web:last-account:v1", JSON.stringify(last));
+    })()`)
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false" && document.querySelector(".web-sync-strip")?.textContent?.includes("会话已过期") && document.querySelector(".web-sync-strip")?.textContent?.includes("1 条待传实战已锁定保留")`),
+      { label: "known-expired offline session locked out and kept pending review" },
+    )
+    // Verify Notebook cannot read Account A's cached routines while locked out offline
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector("dialog.notebook-dialog"))`), { label: "locked offline notebook open" })
+    assert.equal(await cdp.eval(`document.querySelector("dialog.notebook-dialog").innerText.includes("主战一三板")`), false, "Expired offline session MUST NOT expose Account A cached routines")
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+
+    // Revoke Account A's session on server as well (matching real expiry), then reconnect -> Account B signs in + stale pending-signout for A -> reload online -> Account B MUST NOT be logged out!
+    authService.revokeOtherSessions(accountA, "")
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "Account A modal for logout" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for B deferred check" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-b@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!456");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.textContent?.includes("浏览器乙")`), { label: "Account B signed in for deferred test" })
+
+    // Inject stale deferred offline sign-out for Account A and reload -> Account B MUST remain authenticated!
+    await cdp.eval(`localStorage.setItem("tt-tactics:web:pending-signout:v1", JSON.stringify({ accountId: "${accountA}", at: Date.now() }))`)
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.textContent?.includes("浏览器乙") && localStorage.getItem("tt-tactics:web:pending-signout:v1") === null`),
+      { label: "deferred sign-out for A preserved Account B session" },
+    )
+
+    // Sign out B cleanly, re-login A -> verify A's locked offline review auto-flushes!
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "B modal before A re-login" })
     await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("退出登录（切回游客）")).click()`)
-    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "Logout modal ready for A" })
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "B logout modal ready" })
     await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
-    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "Account A logged out" })
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "B signed out" })
+
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A after expiry lock" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`(async () => {
+          const res = await fetch("/api/routines", { credentials: "same-origin" });
+          if (!res.ok) return false;
+          const data = await res.json();
+          const item = data.items.find(i => i.id === "${r1Id}");
+          return item?.reviews?.some(r => r.summary === "离线到期锁定实战") || false;
+        })()`),
+      { label: "Account A re-login flushed offline-expired review" },
+    )
+    console.log("✔ 7. Known-expired offline session locked reads, deferred sign-out preserved Account B, and Account A re-login resumed queue")
+
+    // 8. BLOCKER 1 BROWSER REGRESSION: Cross-tab addition aborts no-changes default DISCARD + Two-step EXPORT requires download & explicit checkbox confirmation before cleanup!
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "Account A modal for guarded logout" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("退出登录（切回游客）")).click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "Logout modal ready (no-changes default DISCARD)" })
+
+    // Simulate another tab inserting a complete unsaved draft for Account A while LogoutModal is open!
+    const completeDraftJson = JSON.stringify({
+      draft: {
+        mode: "serve",
+        myHand: "right",
+        hand: "right",
+        rubbers: { me: { fh: "inverted", bh: "inverted" }, opponent: { fh: "inverted", bh: "inverted" } },
+        setup: { family: "hook", spin: "sideUnder", strength: "medium", speed: "medium", stance: 0, distance: 30, zone: "fh-short" },
+        steps: r1Payload.steps,
+        otherRoutes: [],
+        active: 2,
+        routeIndex: 0,
+      },
+      updatedAt: Date.now(),
+    })
+    await cdp.eval(`localStorage.setItem("tt-tactics:draft:v1:web:user:${accountA}:serve", ${JSON.stringify(completeDraftJson)})`)
+
+    // Clicking submit on default DISCARD MUST abort with LOCAL_STATE_CHANGED and NOT delete Account A's data!
+    await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`document.body.innerText.includes("检测到本机账号数据刚刚发生变动") && document.querySelector(".web-account-button")?.dataset.signedIn === "true"`),
+      { label: "cross-tab draft addition aborted DISCARD logout" },
+    )
+
+    // Switch to EXPORT mode -> verify submit is disabled before Step 1 download -> click Step 1 -> verify DB still exists -> check Step 2 checkbox -> complete logout!
+    await cdp.eval(`document.querySelector('input[name="logout-mode"][value="export_then_logout"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("第一步：下载 JSON 备份文件")`), { label: "two-step export UI visible" })
+    assert.equal(await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').disabled`), true, "Export logout submit MUST be disabled before download + confirmation")
+
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("第一步：下载 JSON 备份文件")).click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector(".web-confirm-check input"))`), { label: "step 2 confirmation checkbox visible" })
+    // After download ONLY, Account A MUST still be signed in AND submit still disabled until checkbox is checked!
+    assert.equal(await cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn`), "true")
+    assert.equal(await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').disabled`), true, "Export logout submit MUST stay disabled until user checks confirmation")
+
+    await cdp.eval(`document.querySelector(".web-confirm-check input").click()`)
+    await waitFor(() => cdp.eval(`!document.querySelector('form.web-modal-body button[type="submit"]').disabled`), { label: "export submit enabled after confirmation" })
+    await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "Account A logged out after two-step export confirmation" })
 
     const cleanupCheck = await cdp.eval(`(async () => {
       const dbName = "tt-tactics:web:account:" + encodeURIComponent("${accountA}") + ":v1";
@@ -573,7 +725,7 @@ async function runBrowserOfflineIntegration() {
     assert.equal(cleanupCheck.lastAcc, null)
     assert.equal(cleanupCheck.draftServe, null)
     assert.equal(cleanupCheck.draftReceive, null)
-    console.log("✔ 7. Active logout thoroughly purged Account A IndexedDB cache, queue, drafts, and session metadata")
+    console.log("✔ 8. Cross-tab addition blocked DISCARD logout, two-step EXPORT required download + explicit confirmation, and final logout purged Account A completely")
     console.log("ALL REAL BROWSER OFFLINE REOPEN INTEGRATION CHECKS PASSED!")
   } finally {
     await chrome.close()

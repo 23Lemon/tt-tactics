@@ -25,25 +25,56 @@ export function createWebDraftStorage(accountId, getStorage = () => window.local
 
 /**
  * Inspect unsaved drafts strictly within the specified accountId (or guest when null).
- * Returns complete valid routines (exportable in v1-v7 JSON) and incomplete draft count.
+ * Fail-closed: reports unreadable/corrupted draft entries and storage read errors explicitly
+ * instead of silently dropping them, and captures rawDrafts for snapshot integrity binding.
  */
 export function inspectWebDrafts(accountId, storage = globalThis.localStorage) {
   const scope = resolveWebDraftScope(accountId)
   const modes = []
   const drafts = {}
+  const rawDrafts = {}
   const completeRoutines = []
   let incompleteCount = 0
+  let unreadableCount = 0
+  let storageError = null
 
   for (const mode of draftModes) {
+    let raw = null
     try {
-      const raw = storage?.getItem(draftStorageKey(scope, mode))
-      if (!raw) continue
-      const parsed = JSON.parse(raw)
-      const draft = parsed?.draft
-      if (!draft || draft.mode !== mode || !hasUnsavedWork(draft)) continue
-      modes.push(mode)
-      drafts[mode] = draft
+      if (!storage || typeof storage.getItem !== "function") {
+        throw new Error("本机草稿存储不可用。")
+      }
+      raw = storage.getItem(draftStorageKey(scope, mode))
+    } catch (error) {
+      storageError = error instanceof Error ? error.message : "无法读取本机草稿存储。"
+      unreadableCount += 1
+      continue
+    }
 
+    if (raw === null || raw === undefined || raw === "") continue
+    rawDrafts[mode] = raw
+
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      modes.push(mode)
+      unreadableCount += 1
+      continue
+    }
+
+    const draft = parsed?.draft
+    if (!draft || draft.mode !== mode) {
+      modes.push(mode)
+      unreadableCount += 1
+      continue
+    }
+    if (!hasUnsavedWork(draft)) continue
+
+    modes.push(mode)
+    drafts[mode] = draft
+
+    try {
       const status = getStatus(draft)
       if (status?.complete) {
         const steps = validateSteps(mode, buildRoutineSteps(draft))
@@ -63,18 +94,21 @@ export function inspectWebDrafts(accountId, storage = globalThis.localStorage) {
           continue
         }
       }
-      incompleteCount += 1
-    } catch { /* Ignore corrupted draft entries. */ }
+    } catch { /* Treat failed validation as incomplete draft so fail-closed export catches it. */ }
+    incompleteCount += 1
   }
 
   return {
     scope,
-    hasUnsaved: modes.length > 0,
+    hasUnsaved: modes.length > 0 || unreadableCount > 0,
     count: modes.length,
     modes,
     drafts,
+    rawDrafts,
     completeRoutines,
     incompleteCount,
+    unreadableCount,
+    storageError,
   }
 }
 

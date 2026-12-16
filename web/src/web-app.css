@@ -224,6 +224,24 @@
   color: var(--rally-danger, #a83b32);
 }
 
+.web-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rally-ink);
+  cursor: pointer;
+}
+
+.web-confirm-check input {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--rally-accent);
+}
+
 .web-account-label {
   overflow: hidden;
   text-overflow: ellipsis;

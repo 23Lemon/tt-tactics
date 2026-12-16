@@ -711,9 +711,21 @@ export function createApp({
       return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
     }
 
-    // Sign out current device and revoke bound short admin session
+    // Sign out current device and revoke bound short admin session.
+    // When X-TT-Expected-Account is supplied (e.g. deferred offline logout or cross-tab logout),
+    // refuse with 409 ACCOUNT_MISMATCH if a different account is currently signed in!
     if (pathname === "/api/auth/sign-out" && method === "POST") {
       const current = await authService.resolveSession(c.req.raw.headers)
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+      if (expectedAccount && current?.user?.id && current.user.id !== expectedAccount) {
+        return c.json(
+          {
+            error: "当前登录账号已切换，已阻止注销新账号会话。",
+            code: "ACCOUNT_MISMATCH",
+          },
+          409,
+        )
+      }
       if (current?.session?.id) {
         authService.adminAuth.revokeAdminSessionsForAuthSession(current.session.id)
       }

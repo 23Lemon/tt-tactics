@@ -1,3 +1,5 @@
+import { canonicalStringify } from "./guest-store.mjs"
+
 export const ACCOUNT_ROUTINES_STORE = "routines"
 export const ACCOUNT_QUEUE_STORE = "queue"
 export const ACCOUNT_META_STORE = "meta"
@@ -17,6 +19,20 @@ export function accountDbName(accountId) {
     throw new Error("accountDbName requires a non-empty accountId.")
   }
   return `tt-tactics:web:account:${encodeURIComponent(accountId.trim())}:v1`
+}
+
+export function computeQueueRoundFingerprint(round) {
+  if (!round || typeof round !== "object") return ""
+  return canonicalStringify(round)
+}
+
+export function isQueueItemFrozenForEdit(entry) {
+  if (!entry || typeof entry !== "object") return false
+  return (
+    entry.status === QUEUE_STATUS.SYNCING ||
+    entry.submittedOnce === true ||
+    (Number.isFinite(entry.attempts) && entry.attempts > 0)
+  )
 }
 
 function sortRoutines(items) {
@@ -245,6 +261,76 @@ export function createIndexedDbAccountBackend({
       })
     },
 
+    /**
+     * Atomically freeze a queue entry BEFORE network transmission so neither this tab
+     * nor any sibling tab can silently edit its round payload while in-flight or after
+     * a server-committed lost response.
+     */
+    markQueueItemSubmitting(queueId, nowMs) {
+      return runTransaction(ACCOUNT_QUEUE_STORE, "readwrite", ({ queue }, { setResult, fail }) => {
+        const req = queue.get(queueId)
+        req.onsuccess = () => {
+          try {
+            const existing = req.result ?? null
+            if (!existing) {
+              setResult(null)
+              return
+            }
+            validateQueueOwnership(expectedAccount, existing)
+            const fingerprint = computeQueueRoundFingerprint(existing.round)
+            const next = {
+              ...existing,
+              status: QUEUE_STATUS.SYNCING,
+              submittedOnce: true,
+              submittedFingerprint: existing.submittedFingerprint || fingerprint,
+              updatedAt: nowMs,
+            }
+            queue.put(next)
+            setResult(next)
+          } catch (error) {
+            fail(error)
+          }
+        }
+      })
+    },
+
+    /**
+     * Atomically delete a queue entry ONLY IF its stored round payload still exactly
+     * matches the fingerprint that was confirmed by the server. Never silently drops edits.
+     */
+    completeQueueItemIfUnchanged(queueId, expectedFingerprint, nowMs) {
+      return runTransaction(ACCOUNT_QUEUE_STORE, "readwrite", ({ queue }, { setResult, fail }) => {
+        const req = queue.get(queueId)
+        req.onsuccess = () => {
+          try {
+            const existing = req.result ?? null
+            if (!existing) {
+              setResult({ deleted: false, missing: true, diverged: false, current: null })
+              return
+            }
+            validateQueueOwnership(expectedAccount, existing)
+            const currentFingerprint = computeQueueRoundFingerprint(existing.round)
+            if (currentFingerprint === expectedFingerprint) {
+              queue.delete(queueId)
+              setResult({ deleted: true, missing: false, diverged: false, current: null })
+              return
+            }
+            const next = {
+              ...existing,
+              status: QUEUE_STATUS.FAILED,
+              nextRetryAt: 0,
+              lastError: "补传确认期间本机实战内容与已提交版本不一致，已保留队列项以防丢失修改。",
+              updatedAt: nowMs,
+            }
+            queue.put(next)
+            setResult({ deleted: false, missing: false, diverged: true, current: next })
+          } catch (error) {
+            fail(error)
+          }
+        }
+      })
+    },
+
     deleteQueueItem(queueId) {
       return runTransaction(ACCOUNT_QUEUE_STORE, "readwrite", ({ queue }, { setResult }) => {
         queue.delete(queueId)
@@ -261,7 +347,8 @@ export function createIndexedDbAccountBackend({
             for (const entry of req.result ?? []) {
               validateQueueOwnership(expectedAccount, entry)
               if (entry.status === QUEUE_STATUS.SYNCING) {
-                queue.put({ ...entry, status: QUEUE_STATUS.PENDING, updatedAt: nowMs })
+                // Preserve submittedOnce / submittedFingerprint across crash/reload!
+                queue.put({ ...entry, status: QUEUE_STATUS.PENDING, submittedOnce: true, updatedAt: nowMs })
                 count += 1
               }
             }
@@ -301,7 +388,6 @@ export function createIndexedDbAccountBackend({
     },
 
     async purgeAccountDatabase() {
-      // First clear all stores so even if deleteDatabase is briefly blocked, zero rows remain.
       try {
         await runTransaction(
           [ACCOUNT_ROUTINES_STORE, ACCOUNT_QUEUE_STORE, ACCOUNT_META_STORE],
@@ -434,6 +520,44 @@ export function createMemoryAccountBackendFactory() {
           bucket.queue.set(queueId, structuredClone(next))
           return structuredClone(next)
         },
+        async markQueueItemSubmitting(queueId, nowMs) {
+          const bucket = getBucket(dbName)
+          const existing = bucket.queue.has(queueId) ? structuredClone(bucket.queue.get(queueId)) : null
+          if (!existing) return null
+          validateQueueOwnership(expectedAccount, existing)
+          const fingerprint = computeQueueRoundFingerprint(existing.round)
+          const next = {
+            ...existing,
+            status: QUEUE_STATUS.SYNCING,
+            submittedOnce: true,
+            submittedFingerprint: existing.submittedFingerprint || fingerprint,
+            updatedAt: nowMs,
+          }
+          bucket.queue.set(queueId, structuredClone(next))
+          return structuredClone(next)
+        },
+        async completeQueueItemIfUnchanged(queueId, expectedFingerprint, nowMs) {
+          const bucket = getBucket(dbName)
+          const existing = bucket.queue.has(queueId) ? structuredClone(bucket.queue.get(queueId)) : null
+          if (!existing) {
+            return { deleted: false, missing: true, diverged: false, current: null }
+          }
+          validateQueueOwnership(expectedAccount, existing)
+          const currentFingerprint = computeQueueRoundFingerprint(existing.round)
+          if (currentFingerprint === expectedFingerprint) {
+            bucket.queue.delete(queueId)
+            return { deleted: true, missing: false, diverged: false, current: null }
+          }
+          const next = {
+            ...existing,
+            status: QUEUE_STATUS.FAILED,
+            nextRetryAt: 0,
+            lastError: "补传确认期间本机实战内容与已提交版本不一致，已保留队列项以防丢失修改。",
+            updatedAt: nowMs,
+          }
+          bucket.queue.set(queueId, structuredClone(next))
+          return { deleted: false, missing: false, diverged: true, current: structuredClone(next) }
+        },
         async deleteQueueItem(queueId) {
           const bucket = getBucket(dbName)
           bucket.queue.delete(queueId)
@@ -445,7 +569,7 @@ export function createMemoryAccountBackendFactory() {
           for (const [id, entry] of bucket.queue.entries()) {
             validateQueueOwnership(expectedAccount, entry)
             if (entry.status === QUEUE_STATUS.SYNCING) {
-              bucket.queue.set(id, { ...entry, status: QUEUE_STATUS.PENDING, updatedAt: nowMs })
+              bucket.queue.set(id, { ...entry, status: QUEUE_STATUS.PENDING, submittedOnce: true, updatedAt: nowMs })
               count += 1
             }
           }

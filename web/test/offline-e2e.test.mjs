@@ -12,10 +12,16 @@ import { resolveAuthConfig } from "../../server/src/config.mjs"
 import { openDatabase } from "../../server/src/db/client.mjs"
 import { createLocalMockMailer } from "../../server/src/mailer.mjs"
 import { createMemoryAccountBackendFactory } from "../src/account-cache.mjs"
-import { readLastAccount, writeActiveAccount } from "../src/account-session-store.mjs"
+import {
+  readLastAccount,
+  readPendingServerSignOut,
+  reconcilePendingServerSignOut,
+  setPendingServerSignOut,
+  writeActiveAccount,
+} from "../src/account-session-store.mjs"
 import { createAuthClient } from "../src/auth-client.mjs"
 import { EXPECTED_ACCOUNT_HEADER, createCloudStorage } from "../src/cloud-storage.mjs"
-import { LOGOUT_MODES, executeProtectedLogout } from "../src/logout-guard.mjs"
+import { LOGOUT_MODES, executeProtectedLogout, prepareLogoutExport } from "../src/logout-guard.mjs"
 import { createOfflineAccountStorage } from "../src/offline-account-storage.mjs"
 import { createWebDraftStorage, inspectWebDrafts } from "../src/scoped-drafts.mjs"
 
@@ -166,7 +172,7 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   // 1. Account A signs in, creates 2 routines (R1 for offline review/conflict, R2 for source-deleted recovery)
   const sessionA = await authClient.signIn({ email: "b5-alice@example.test", password: "StrongPassword!123" })
   const accountA = sessionA.user.id
-  writeActiveAccount(sessionA.user, local)
+  writeActiveAccount(sessionA.user, sessionA.session, local)
 
   const makeStoreFor = (accountId) =>
     createOfflineAccountStorage({
@@ -262,6 +268,12 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   const pass1 = await storeA.flushQueue({ manual: false })
   assert.equal(pass1.transientError, true) // lost response on round1Id
 
+  // After lost HTTP response, round1Id is frozen (submittedOnce: true) so offline edits cannot be silently swallowed by server round.id dedup!
+  await assert.rejects(
+    () => storeA.updateRoundSummary(r1.id, round1Id, "离线第一局-丢应答", "不应被旧回执吞掉的修改"),
+    (err) => err.code === "QUEUED_ROUND_SUBMITTED",
+  )
+
   // Retry + concurrent flush: round1Id deduplicates on SQLite, round2Id uploads, roundDeletedId hits 404 ROUTINE_NOT_FOUND!
   const [pass2a, pass2b] = await Promise.all([
     storeA.flushQueue({ manual: true }),
@@ -325,11 +337,25 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   // Account B signs in on Device 1
   const sessionB = await authClient.signIn({ email: "b5-bob@example.test", password: "StrongPassword!456" })
   const accountB = sessionB.user.id
-  writeActiveAccount(sessionB.user, local)
+  writeActiveAccount(sessionB.user, sessionB.session, local)
   const storeB = makeStoreFor(accountB)
   assert.equal((await storeB.listRoutines()).length, 0)
   assert.equal((await storeB.getSyncStatus()).totalCount, 0)
   assert.equal(inspectWebDrafts(accountB, local).hasUnsaved, false)
+
+  // Deferred offline sign-out left over for Account A MUST NOT sign out Account B (both client & server 409 guard)!
+  setPendingServerSignOut(accountA, local)
+  const deferredOutcome = await reconcilePendingServerSignOut({ authClient, storage: local })
+  assert.equal(deferredOutcome.preservedNewAccount, true)
+  assert.equal(deferredOutcome.session.user.id, accountB)
+  assert.equal(readPendingServerSignOut(local), null)
+
+  // Direct POST /api/auth/sign-out with X-TT-Expected-Account: accountA while B is active MUST return 409 and keep B signed in!
+  await assert.rejects(
+    () => authClient.signOut({ expectedAccountId: accountA }),
+    (err) => err.status === 409 && err.code === "ACCOUNT_MISMATCH",
+  )
+  assert.equal((await authClient.getSession()).user.id, accountB)
 
   // Even a direct cross-account request with Account A's X-TT-Expected-Account header while B is logged in is blocked with 409 ACCOUNT_MISMATCH
   const crossAccountAttempt = await net.fetchImpl("/api/routines", {
@@ -346,10 +372,12 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   assert.equal(crossAccountAttempt.status, 409)
   assert.equal((await crossAccountAttempt.json()).code, "ACCOUNT_MISMATCH")
 
-  // Account B logs out via protected logout -> purges ONLY Account B; Account A's locked queue & draft remain intact!
+  // Account B logs out via snapshot-bound protected logout -> purges ONLY Account B; Account A's locked queue & draft remain intact!
+  const snapB = await storeB.inspectUnsyncedChanges()
   await executeProtectedLogout({
     mode: LOGOUT_MODES.DISCARD,
     accountId: accountB,
+    expectedSnapshotHash: snapB.snapshotHash,
     offlineStorage: storeB,
     authClient,
     storage: local,
@@ -368,10 +396,20 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   assert.equal(finalR1.reviews.length, 3)
   assert.ok(finalR1.reviews.some((r) => r.id === roundExpiredId))
 
-  // 8. Account A performs active logout with DISCARD -> thoroughly purges A's cache, queue, drafts, and revokes server session!
+  // 8. Account A performs two-step EXPORT logout -> downloads full backup, confirms saved, purges A's cache/drafts & revokes session!
+  const exportReceipt = await prepareLogoutExport({
+    offlineStorage: storeA,
+    onDownloadBackup: (json) => {
+      const parsed = importRoutineLibrary(json)
+      assert.ok(parsed.length >= 2)
+    },
+  })
   await executeProtectedLogout({
-    mode: LOGOUT_MODES.DISCARD,
+    mode: LOGOUT_MODES.EXPORT,
     accountId: accountA,
+    expectedSnapshotHash: exportReceipt.snapshotHash,
+    confirmedExportSaved: true,
+    exportedMeta: exportReceipt,
     offlineStorage: storeA,
     authClient,
     storage: local,
