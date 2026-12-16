@@ -42,6 +42,188 @@
   color: var(--rally-accent);
 }
 
+.web-account-button[data-offline='true'] {
+  border-color: #d8bc8a;
+  background: var(--rally-warm-bg, #f7efdd);
+  color: var(--rally-warm-ink, #6e4e1c);
+}
+
+.web-account-button[data-attention='true'] {
+  border-color: var(--rally-danger-line, #e4b6b0);
+  background: var(--rally-danger-bg, #fdf1ef);
+  color: var(--rally-danger, #a83b32);
+}
+
+.web-queue-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--rally-amber, #b87314);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.web-account-button[data-attention='true'] .web-queue-count {
+  background: var(--rally-danger, #a83b32);
+}
+
+.web-sync-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid #d8bc8a;
+  background: var(--rally-warm-bg, #f7efdd);
+  color: var(--rally-warm-ink, #6e4e1c);
+}
+
+.web-sync-strip[data-tone='danger'] {
+  border-bottom-color: var(--rally-danger-line, #e4b6b0);
+  background: var(--rally-danger-bg, #fdf1ef);
+  color: var(--rally-danger, #a83b32);
+}
+
+.web-sync-strip[data-tone='sync'] {
+  border-bottom-color: #b7cec1;
+  background: var(--rally-selected);
+  color: var(--rally-accent);
+}
+
+.web-sync-strip button {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  min-height: 28px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.web-status-card[data-tone='danger'] {
+  border-color: var(--rally-danger-line, #e4b6b0);
+  background: var(--rally-danger-bg, #fdf1ef);
+}
+
+.web-queue-section {
+  display: grid;
+  gap: 10px;
+}
+
+.web-queue-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.web-queue-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  color: var(--rally-ink);
+}
+
+.web-queue-list {
+  display: grid;
+  gap: 8px;
+}
+
+.web-queue-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--rally-line);
+  border-radius: 10px;
+  background: var(--rally-paper);
+}
+
+.web-queue-card[data-tone='danger'] {
+  border-color: var(--rally-danger-line, #e4b6b0);
+  background: var(--rally-danger-bg, #fdf1ef);
+}
+
+.web-queue-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.web-queue-card-head strong {
+  font-size: 14px;
+  color: var(--rally-ink);
+}
+
+.web-queue-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--rally-warm-bg, #f7efdd);
+  color: var(--rally-warm-ink, #6e4e1c);
+}
+
+.web-queue-pill[data-status='syncing'] {
+  background: var(--rally-selected);
+  color: var(--rally-accent);
+}
+
+.web-queue-pill[data-status='failed'],
+.web-queue-pill[data-status='source_deleted'] {
+  background: var(--rally-danger-bg, #fdf1ef);
+  color: var(--rally-danger, #a83b32);
+  border: 1px solid var(--rally-danger-line, #e4b6b0);
+}
+
+.web-queue-meta,
+.web-queue-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+.web-queue-meta {
+  color: var(--rally-muted);
+}
+
+.web-queue-error {
+  color: var(--rally-danger, #a83b32);
+}
+
+.web-queue-rounds {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--rally-ink);
+}
+
+.web-queue-rounds small {
+  display: block;
+  color: var(--rally-muted);
+}
+
+.web-danger-btn {
+  border-color: var(--rally-danger-line, #e4b6b0);
+  background: var(--rally-danger-bg, #fdf1ef);
+  color: var(--rally-danger, #a83b32);
+}
+
 .web-account-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -351,8 +533,13 @@
   }
 
   .web-account-button {
-    padding: 0;
-    width: 38px;
+    padding: 0 6px;
+    min-width: 38px;
+  }
+
+  .web-sync-strip {
+    padding: 7px 10px;
+    font-size: 12px;
   }
 }
 

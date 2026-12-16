@@ -1,0 +1,587 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { buildRoutineSteps, chooseStroke, createDraft, getSuggestions, updateServe } from "../../app/rally/rally-domain.mjs"
+import { createApp } from "../../server/src/app.mjs"
+import { createAuthService } from "../../server/src/auth.mjs"
+import { resolveAuthConfig } from "../../server/src/config.mjs"
+import { openDatabase } from "../../server/src/db/client.mjs"
+import { createLocalMockMailer } from "../../server/src/mailer.mjs"
+import { startServer } from "../../server/src/index.mjs"
+import { startWebPreviewServer } from "../preview.mjs"
+
+const CHROME_PATHS = [
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+]
+
+function findChromeBinary() {
+  for (const candidate of CHROME_PATHS) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  throw new Error("未找到本机 Chrome/Chromium 可执行文件，无法执行真实浏览器联测。")
+}
+
+function makeRoutinePayload(id, mode, title) {
+  let draft = updateServe(createDraft(mode), { family: "hook", spin: "sideUnder", zone: "fh-short" })
+  const count = mode === "serve" ? 3 : 4
+  for (let i = 1; i < count; i += 1) {
+    draft = chooseStroke(draft, i, getSuggestions(draft, i)[0])
+  }
+  return {
+    id,
+    title,
+    mode,
+    myHand: draft.myHand,
+    hand: draft.hand,
+    status: "using",
+    category: "发抢",
+    note: "真实浏览器离线联测",
+    steps: buildRoutineSteps(draft),
+  }
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl)
+    this.seq = 0
+    this.pending = new Map()
+    this.listeners = new Map()
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", () => resolve())
+      this.ws.addEventListener("error", (err) => reject(err))
+    })
+    this.ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id)
+        this.pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)))
+        else resolve(msg.result)
+      } else if (msg.method) {
+        const set = this.listeners.get(msg.method)
+        if (set) {
+          for (const fn of set) fn(msg.params)
+        }
+      }
+    })
+  }
+
+  async send(method, params = {}) {
+    await this.ready
+    const id = ++this.seq
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, new Set())
+    this.listeners.get(method).add(fn)
+    return () => this.listeners.get(method)?.delete(fn)
+  }
+
+  async eval(expression) {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    })
+    if (res.exceptionDetails) {
+      const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)
+      throw new Error(`Browser eval failed: ${desc}`)
+    }
+    return res.result?.value
+  }
+
+  close() {
+    try {
+      this.ws.close()
+    } catch { /* Ignore. */ }
+  }
+}
+
+async function waitFor(fn, { timeoutMs = 15_000, intervalMs = 150, label = "condition" } = {}) {
+  const start = Date.now()
+  let lastError = null
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const val = await fn()
+      if (val) return val
+    } catch (err) {
+      lastError = err
+    }
+    await new Promise((r) => setTimeout(r, intervalMs))
+  }
+  throw new Error(`Timed out waiting for ${label}${lastError ? `: ${lastError.message}` : ""}`)
+}
+
+async function launchHeadlessChrome(userDataDir) {
+  const binary = findChromeBinary()
+  const proc = spawn(
+    binary,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  )
+
+  let stderrBuf = ""
+  const debugPort = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Chrome did not expose DevTools port. stderr=${stderrBuf}`)), 15_000)
+    proc.stderr.on("data", (chunk) => {
+      stderrBuf += chunk.toString("utf8")
+      const match = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
+      if (match) {
+        clearTimeout(timer)
+        resolve(Number(match[1]))
+      }
+    })
+    proc.once("exit", (code) => {
+      clearTimeout(timer)
+      reject(new Error(`Chrome exited early (${code}). stderr=${stderrBuf}`))
+    })
+  })
+
+  const targets = await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`)
+    const list = await res.json()
+    return list.find((t) => t.type === "page" && t.webSocketDebuggerUrl)
+  }, { label: "Chrome page target" })
+
+  const cdp = new CdpClient(targets.webSocketDebuggerUrl)
+  await cdp.send("Page.enable")
+  await cdp.send("Network.enable")
+  await cdp.send("Runtime.enable")
+
+  return {
+    cdp,
+    async close() {
+      cdp.close()
+      proc.kill("SIGTERM")
+      await new Promise((r) => setTimeout(r, 300))
+      if (!proc.killed) proc.kill("SIGKILL")
+    },
+  }
+}
+
+async function runBrowserOfflineIntegration() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-b5-browser-"))
+  const dbPath = path.join(tempDir, "browser-e2e.sqlite")
+  const chromeProfileDir = path.join(tempDir, "chrome-profile")
+  fs.mkdirSync(chromeProfileDir, { recursive: true })
+
+  const distDir = fileURLToPath(new URL("../dist/", import.meta.url))
+  assert.ok(fs.existsSync(path.join(distDir, "sw.js")), "Run npm run build:web before running browser offline test.")
+
+  const database = openDatabase({ dbPath })
+  const mailer = createLocalMockMailer()
+  const secret = randomBytes(32).toString("hex")
+
+  // Start preview server on ephemeral port first so we know its exact origin for APP_ORIGIN!
+  // We start backend first on port 0, wait — preview needs backend port AND backend needs preview origin!
+  // Let's pick two free ports cleanly or update preview apiOrigin. Even simpler: start backend on 0 with APP_ORIGIN=http://127.0.0.1:<previewPort>.
+  const previewPort = 18800 + Math.floor(Math.random() * 500)
+  const previewOrigin = `http://127.0.0.1:${previewPort}`
+
+  const authConfig = resolveAuthConfig(
+    {
+      AUTH_SECRET: secret,
+      APP_ORIGIN: previewOrigin,
+      AUTH_REGISTRATION_MODE: "invite-only",
+    },
+    { host: "127.0.0.1", port: 0 },
+  )
+  const authService = createAuthService({ db: database.db, authConfig, mailer })
+  const app = createApp({ db: database.db, auth: authService })
+  const backend = await startServer({ app, host: "127.0.0.1", port: 0 })
+  const preview = await startWebPreviewServer({
+    host: "127.0.0.1",
+    port: previewPort,
+    apiOrigin: `http://127.0.0.1:${backend.port}`,
+    distDir,
+  })
+
+  const chrome = await launchHeadlessChrome(chromeProfileDir)
+  const { cdp } = chrome
+
+  try {
+    const invite = authService.invites.createInvite({ maxUses: 5, expiresInMs: 300_000, label: "b5-browser" })
+
+    // Helper to register & verify a user directly against the real backend origin
+    async function registerUser(name, email, password) {
+      const res = await fetch(`${previewOrigin}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: previewOrigin },
+        body: JSON.stringify({ name, email, password, inviteCode: invite.code }),
+      })
+      assert.equal(res.status, 200, `signUp failed for ${email}`)
+      const mail = mailer.latestFor(email, "verify-email")
+      assert.ok(mail?.token)
+      const verify = await fetch(`${previewOrigin}/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)
+      assert.equal(verify.status, 200)
+    }
+
+    await registerUser("浏览器甲", "browser-a@example.test", "StrongPassword!123")
+    await registerUser("浏览器乙", "browser-b@example.test", "StrongPassword!456")
+
+    // 1. Navigate to previewOrigin & wait for Service Worker precache
+    await cdp.send("Page.navigate", { url: `${previewOrigin}/` })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector(".web-account-button"))`), { label: "initial app render" })
+
+    const swReport = await waitFor(
+      () =>
+        cdp.eval(`(async () => {
+          const reg = await navigator.serviceWorker.ready;
+          if (!reg.active || reg.active.state !== "activated") return null;
+          const keys = await caches.keys();
+          const shellKey = keys.find(k => k.startsWith("tt-tactics-web-shell-"));
+          if (!shellKey) return null;
+          const cache = await caches.open(shellKey);
+          const reqs = (await cache.keys()).map(r => new URL(r.url).pathname);
+          const hasJs = reqs.some(p => p.includes("/web-assets/") && p.endsWith(".js"));
+          const hasCss = reqs.some(p => p.includes("/web-assets/") && p.endsWith(".css"));
+          const hasApi = reqs.some(p => p.startsWith("/api"));
+          return hasJs && hasCss ? { shellKey, reqs, hasApi } : null;
+        })()`),
+      { label: "Service Worker shell precache" },
+    )
+    assert.equal(swReport.hasApi, false, "Service Worker must never cache /api/*")
+    console.log("✔ 1. Service Worker active & precached static shell:", swReport.shellKey, `(${swReport.reqs.length} assets, 0 /api)`)
+
+    // 2. Sign in as Account A through the real UI modal
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    const accountA = await waitFor(
+      () =>
+        cdp.eval(`(() => {
+          const btn = document.querySelector(".web-account-button");
+          if (btn?.dataset.signedIn !== "true") return null;
+          const last = JSON.parse(localStorage.getItem("tt-tactics:web:last-account:v1") || "null");
+          return last?.accountId || null;
+        })()`),
+      { label: "Account A signed in" },
+    )
+
+    // Seed 2 routines for Account A via authenticated same-origin fetch inside the browser
+    const r1Id = "aa000000-0000-4000-8000-000000000001"
+    const r2Id = "aa000000-0000-4000-8000-000000000002"
+    const r1Payload = makeRoutinePayload(r1Id, "serve", "主战一三板")
+    const r2Payload = makeRoutinePayload(r2Id, "receive", "待删二四板")
+    const seedStatus = await cdp.eval(`(async () => {
+      const p1 = await fetch("/api/routines", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: ${JSON.stringify(JSON.stringify(r1Payload))}
+      });
+      const p2 = await fetch("/api/routines", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: ${JSON.stringify(JSON.stringify(r2Payload))}
+      });
+      return [p1.status, p2.status];
+    })()`)
+    assert.deepEqual(seedStatus, [201, 201])
+
+    // Open Notebook so Account A's IndexedDB cache populates via real listRoutines()
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`document.body.innerText.includes("主战一三板") && document.body.innerText.includes("待删二四板")`),
+      { label: "online notebook lists 2 routines" },
+    )
+    console.log("✔ 2. Account A signed in online and cached 2 routines into real IndexedDB")
+
+    // 3. GO TRULY OFFLINE and RELOAD the page (real offline reopen!)
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () =>
+        cdp.eval(`(() => {
+          const strip = document.querySelector(".web-sync-strip");
+          const btn = document.querySelector(".web-account-button");
+          return btn?.dataset.signedIn === "true" && strip?.textContent?.includes("离线模式");
+        })()`),
+      { label: "offline reopen restored Account A" },
+    )
+
+    // Open Notebook while TRULY OFFLINE and verify cached routines are readable
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]')) && Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r2Id}"]'))`),
+      { label: "offline notebook displays cached routines" },
+    )
+
+    // Click 主战一三板 -> switch to 实战 tab -> record a quick log review while OFFLINE
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("编辑套路")`), { label: "routine detail open" })
+    await cdp.eval(`[...document.querySelectorAll('.notebook-tabs button')].find(b => b.textContent.includes('实战')).click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[aria-label="记一句实战小结"]'))`), { label: "practice tab open" })
+    await cdp.eval(`(() => {
+      const input = document.querySelector('input[aria-label="记一句实战小结"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "真实浏览器离线实战第一条");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`)
+    await cdp.eval(`document.querySelector('form.notebook-quicklog-note button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`document.body.innerText.includes("真实浏览器离线实战第一条") && document.querySelector(".web-sync-strip")?.textContent?.includes("1 条实战待联网补传")`),
+      { label: "offline review queued and displayed" },
+    )
+
+    // 4. RELOAD A SECOND TIME WHILE STILL OFFLINE -> verify queued review survives offline reload!
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-sync-strip")?.textContent?.includes("1 条实战待联网补传")`),
+      { label: "offline queue survived second offline reload" },
+    ).catch(async (err) => {
+      const diag = await cdp.eval(`({
+        href: location.href,
+        onLine: navigator.onLine,
+        strip: document.querySelector(".web-sync-strip")?.textContent || null,
+        body: document.body?.innerText?.slice(0, 300) || null,
+        lastAcc: localStorage.getItem("tt-tactics:web:last-account:v1")
+      })`).catch(() => "eval-failed")
+      throw new Error(`${err.message} | diag=${JSON.stringify(diag)}`)
+    })
+    console.log("✔ 3. Real offline reopen loaded SW shell + Account A cache + persisted queued review across reloads")
+
+    // 5. RESTORE NETWORK -> verify auto-flush uploads queued review & SQLite has exact 1 review!
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.eval(`window.dispatchEvent(new Event("online"))`)
+    await waitFor(
+      () =>
+        cdp.eval(`!document.querySelector(".web-queue-count") && !document.querySelector(".web-sync-strip")`),
+      { label: "auto-flush cleared queue after reconnect" },
+    )
+
+    // Verify directly in browser via real API that server has exact 1 review on r1
+    const r1ReviewsOnline = await cdp.eval(`(async () => {
+      const res = await fetch("/api/routines", { credentials: "same-origin" });
+      const data = await res.json();
+      const item = data.items.find(i => i.id === "${r1Id}");
+      return item?.reviews || [];
+    })()`)
+    assert.equal(r1ReviewsOnline.length, 1)
+    assert.equal(r1ReviewsOnline[0].summary, "真实浏览器离线实战第一条")
+    console.log("✔ 4. Reconnect auto-flushed queued review to SQLite with zero duplicates")
+
+    // 6. SOURCE-DELETED RECOVERY IN REAL BROWSER
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-routine-id="${r2Id}"]'))`), { label: "r2 visible offline" })
+    await cdp.eval(`document.querySelector('[data-routine-id="${r2Id}"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("编辑套路")`), { label: "r2 detail open" })
+    await cdp.eval(`[...document.querySelectorAll('.notebook-tabs button')].find(b => b.textContent.includes('实战')).click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[aria-label="记一句实战小结"]'))`), { label: "r2 practice tab" })
+    await cdp.eval(`(() => {
+      const input = document.querySelector('input[aria-label="记一句实战小结"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "待删套路离线实战");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`)
+    await cdp.eval(`document.querySelector('form.notebook-quicklog-note button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("待删套路离线实战")`), { label: "r2 offline review queued" })
+
+    // Delete r2 directly in SQLite (simulating another device deleting it while offline)
+    const { routines: routinesTable } = await import("../../server/src/db/schema.mjs")
+    const { eq } = await import("drizzle-orm")
+    database.db.delete(routinesTable).where(eq(routinesTable.id, r2Id)).run()
+
+    // Close notebook and restore network -> flush hits 404 ROUTINE_NOT_FOUND -> source-deleted recovery UI appears!
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.eval(`window.dispatchEvent(new Event("online"))`)
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-sync-strip")?.textContent?.includes("远端源套路已删除")`),
+      { label: "source-deleted strip displayed" },
+    )
+    await cdp.eval(`document.querySelector(".web-sync-strip button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("恢复并另存为新套路")`), { label: "recovery modal open" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("恢复并另存为新套路")).click()`)
+    await waitFor(() => cdp.eval(`!document.body.innerText.includes("远端源套路已删除（")`), { label: "source-deleted recovered" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "关闭")?.click()`)
+
+    const restoredCheck = await cdp.eval(`(async () => {
+      const res = await fetch("/api/routines", { credentials: "same-origin" });
+      const data = await res.json();
+      const restored = data.items.find(i => i.title === "待删二四板");
+      return restored?.reviews?.map(r => r.summary) || [];
+    })()`)
+    assert.deepEqual(restoredCheck, ["待删套路离线实战"])
+    console.log("✔ 5. Source-deleted 404 triggered recovery modal and restored routine + review atomically")
+
+    // 7. SESSION EXPIRY -> ACCOUNT B ISOLATION -> ACCOUNT A RE-LOGIN AUTO-RESUME
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-routine-id="${r1Id}"]'))`), { label: "r1 visible for expiry test" })
+    await cdp.eval(`document.querySelector('[data-routine-id="${r1Id}"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("编辑套路")`), { label: "r1 detail open" })
+    await cdp.eval(`[...document.querySelectorAll('.notebook-tabs button')].find(b => b.textContent.includes('实战')).click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[aria-label="记一句实战小结"]'))`), { label: "r1 practice tab" })
+    await cdp.eval(`(() => {
+      const input = document.querySelector('input[aria-label="记一句实战小结"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "过期保护真实浏览器实战");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`)
+    await cdp.eval(`document.querySelector('form.notebook-quicklog-note button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("过期保护真实浏览器实战")`), { label: "expiry review queued" })
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+
+    // Revoke all sessions for Account A on server (simulating session expiry!)
+    authService.revokeOtherSessions(accountA, "")
+
+    // Reconnect and reload -> app detects expired session, isolates Account A queue, shows expired notice!
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false" && document.querySelector(".web-sync-strip")?.textContent?.includes("会话已过期") && document.querySelector(".web-sync-strip")?.textContent?.includes("1 条待传实战已锁定保留")`),
+      { label: "session expired state with locked queue count displayed" },
+    )
+
+    // Sign in as Account B -> verify zero leakage of Account A's routines or queue
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for B" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-b@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!456");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.textContent?.includes("浏览器乙")`),
+      { label: "Account B signed in" },
+    )
+    assert.equal(await cdp.eval(`Boolean(document.querySelector(".web-queue-count"))`), false, "Account B must see 0 of Account A's queue")
+
+    // Logout Account B via 3-option modal
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "Account B modal" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("退出登录（切回游客）")).click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "Logout modal ready for B" })
+    await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "Account B signed out" })
+
+    // Re-login as original Account A -> locked queue auto-resumes and uploads to SQLite!
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A re-login" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`(async () => {
+          const res = await fetch("/api/routines", { credentials: "same-origin" });
+          if (!res.ok) return false;
+          const data = await res.json();
+          const item = data.items.find(i => i.id === "${r1Id}");
+          return item?.reviews?.some(r => r.summary === "过期保护真实浏览器实战") || false;
+        })()`),
+      { label: "Account A re-login auto-flushed locked review" },
+    )
+    console.log("✔ 6. Session expiry isolated Account A queue from Account B and auto-resumed upon Account A re-login")
+
+    // 8. Active logout of Account A thoroughly clears Account A's IndexedDB database and drafts
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "Account A modal for logout" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("退出登录（切回游客）")).click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "Logout modal ready for A" })
+    await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "Account A logged out" })
+
+    const cleanupCheck = await cdp.eval(`(async () => {
+      const dbName = "tt-tactics:web:account:" + encodeURIComponent("${accountA}") + ":v1";
+      const dbs = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+      const stillExists = dbs.some(d => d.name === dbName);
+      const lastAcc = localStorage.getItem("tt-tactics:web:last-account:v1");
+      const draftServe = localStorage.getItem("tt-tactics:draft:v1:web:user:${accountA}:serve");
+      const draftReceive = localStorage.getItem("tt-tactics:draft:v1:web:user:${accountA}:receive");
+      return { stillExists, lastAcc, draftServe, draftReceive };
+    })()`)
+    assert.equal(cleanupCheck.stillExists, false, "Account A IndexedDB should be deleted on logout")
+    assert.equal(cleanupCheck.lastAcc, null)
+    assert.equal(cleanupCheck.draftServe, null)
+    assert.equal(cleanupCheck.draftReceive, null)
+    console.log("✔ 7. Active logout thoroughly purged Account A IndexedDB cache, queue, drafts, and session metadata")
+    console.log("ALL REAL BROWSER OFFLINE REOPEN INTEGRATION CHECKS PASSED!")
+  } finally {
+    await chrome.close()
+    await preview.close()
+    await backend.close()
+    database.close()
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+}
+
+await runBrowserOfflineIntegration()

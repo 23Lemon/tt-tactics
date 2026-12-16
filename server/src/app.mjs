@@ -1070,7 +1070,7 @@ export function createApp({
       const validation = validateRoundLastReplyUpdatePayload(data)
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundLastReply(owner, validation.value)
-      if (result.error) return c.json({ error: result.error }, result.status)
+      if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1078,7 +1078,7 @@ export function createApp({
       const validation = validateRoundSummaryUpdatePayload(data)
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundSummary(owner, validation.value)
-      if (result.error) return c.json({ error: result.error }, result.status)
+      if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1089,7 +1089,7 @@ export function createApp({
     if (!validation.ok) return c.json({ error: validation.error }, 400)
 
     const result = store.appendRoundReview(owner, data.id, validation.value)
-    if (result.error) return c.json({ error: result.error }, result.status)
+    if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
     return c.json({ reviews: result.reviews }, result.status)
   })
 

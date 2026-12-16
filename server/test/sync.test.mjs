@@ -1065,3 +1065,65 @@ test("importRoutineLibrary retry verifies live cloud rows and reports missing or
   assert.equal(missJson.missingCount, 1)
   assert.equal(missJson.modifiedCount, 1)
 })
+
+test("concurrent round review submissions deduplicate atomically by round.id and deleted routine returns 404 ROUTINE_NOT_FOUND", async (t) => {
+  const { database } = makeTempDb(t)
+  const app = createApp({ db: database.db, getAuthenticatedUser: () => ({ userId: "account-b5" }) })
+  const routineId = "91000000-0000-4000-8000-000000000001"
+  const roundId = "92000000-0000-4000-8000-000000000001"
+
+  const createRes = await jsonRequest(app, "/api/routines", "POST", {
+    id: routineId,
+    title: "并发实战去重测试",
+    mode: "serve",
+    myHand: "right",
+    hand: "right",
+    status: "using",
+    category: "发抢",
+    note: "",
+    steps: baseSteps,
+  })
+  assert.equal(createRes.status, 201)
+
+  const roundPayload = {
+    id: roundId,
+    recordedAt: 1700000500000,
+    summary: "并发补传测试",
+    entries: [{ kind: "receive", tech: baseSteps[1].tech, zone: baseSteps[1].zone, count: 3 }],
+  }
+
+  // Fire 5 concurrent PATCH requests with the exact same round.id
+  const responses = await Promise.all(
+    Array.from({ length: 5 }, () => jsonRequest(app, "/api/routines", "PATCH", { id: routineId, round: roundPayload })),
+  )
+  for (const res of responses) {
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.reviews.length, 1)
+    assert.equal(body.reviews[0].id, roundId)
+  }
+
+  const listAfter = (await (await app.request("/api/routines")).json()).items
+  assert.equal(listAfter[0].reviews.length, 1)
+
+  // Delete routine, then submit a round review -> 404 with code ROUTINE_NOT_FOUND
+  const delRes = await jsonRequest(app, "/api/routines", "DELETE", {
+    id: routineId,
+    revision: listAfter[0].revision,
+    reviewRevision: await reviewRevision(listAfter[0].reviews),
+  })
+  assert.equal(delRes.status, 200)
+
+  const deletedPatch = await jsonRequest(app, "/api/routines", "PATCH", {
+    id: routineId,
+    round: {
+      id: "92000000-0000-4000-8000-000000000002",
+      recordedAt: 1700000600000,
+      summary: "源套路已删后的离线补传",
+      entries: [],
+    },
+  })
+  assert.equal(deletedPatch.status, 404)
+  const deletedBody = await deletedPatch.json()
+  assert.equal(deletedBody.code, "ROUTINE_NOT_FOUND")
+})

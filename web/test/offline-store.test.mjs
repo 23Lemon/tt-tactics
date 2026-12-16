@@ -1,0 +1,833 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { buildRoutineSteps, chooseStroke, createDraft, getSuggestions, updateServe } from "../../app/rally/rally-domain.mjs"
+import { importRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
+import { createMemoryAccountBackendFactory } from "../src/account-cache.mjs"
+import {
+  clearLastAccount,
+  clearPendingServerSignOut,
+  markAccountExpired,
+  readLastAccount,
+  readPendingServerSignOut,
+  writeActiveAccount,
+} from "../src/account-session-store.mjs"
+import { createCloudStorage } from "../src/cloud-storage.mjs"
+import { createGuestStore, createMemoryGuestBackend } from "../src/guest-store.mjs"
+import { LOGOUT_MODES, executeProtectedLogout } from "../src/logout-guard.mjs"
+import { createOfflineAccountStorage } from "../src/offline-account-storage.mjs"
+import { createWebDraftStorage, inspectWebDrafts } from "../src/scoped-drafts.mjs"
+
+function memoryStorage() {
+  const map = new Map()
+  return {
+    map,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  }
+}
+
+function makeDraft(mode = "serve") {
+  let draft = updateServe(createDraft(mode), { family: "hook", spin: "sideUnder", zone: "fh-short" })
+  const count = mode === "serve" ? 3 : 4
+  for (let i = 1; i < count; i += 1) {
+    draft = chooseStroke(draft, i, getSuggestions(draft, i)[0])
+  }
+  return draft
+}
+
+function makeRoutine(mode = "serve", title = "离线缓存套路") {
+  const draft = makeDraft(mode)
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    title,
+    mode,
+    myHand: draft.myHand,
+    hand: draft.hand,
+    status: "using",
+    category: "发抢",
+    note: "离线可读笔记",
+    steps: buildRoutineSteps(draft),
+    reviews: [],
+    revision: 1,
+    updatedAt: 1700000100000,
+  }
+}
+
+function makeFakeCloud({
+  accountId = "user-a",
+  initialRoutines = [],
+  online = true,
+  failAppendWith = null,
+  dropResponseAfterWrite = false,
+  conflictUpdate = false,
+  onAppendCall = null,
+} = {}) {
+  const routines = new Map(initialRoutines.map((r) => [r.id, structuredClone(r)]))
+  const imports = new Map()
+  let isOnline = online
+  let disposed = false
+  let authMismatchHandler = () => {}
+  let appendCalls = 0
+  let prefs = { account: accountId, groups: ["push"], revision: 1 }
+
+  function networkErr() {
+    const err = new Error("网络连接失败，请稍后重试。")
+    err.status = 0
+    err.code = "NETWORK_ERROR"
+    return err
+  }
+
+  return {
+    accountId,
+    routines,
+    imports,
+    setOnline(value) { isOnline = value },
+    getAppendCalls: () => appendCalls,
+    setAuthMismatchHandler(fn) { authMismatchHandler = fn ?? (() => {}) },
+    dispose() { disposed = true },
+    isDisposed: () => disposed,
+    notify() {},
+    subscribeRoutines() { return () => {} },
+
+    async listRoutines() {
+      if (!isOnline) throw networkErr()
+      return [...routines.values()].map((r) => structuredClone(r))
+    },
+
+    async saveRoutine(value, { newId } = {}) {
+      if (!isOnline) throw networkErr()
+      const update = Boolean(value.id) && !newId
+      if (update && conflictUpdate) {
+        const err = new Error("这条套路已在另一处更新。可以另存一条，或从套路库重新打开。")
+        err.status = 409
+        throw err
+      }
+      const id = update ? value.id : (newId ?? "22222222-2222-4222-8222-222222222222")
+      const saved = {
+        ...structuredClone(value),
+        id,
+        revision: update ? (value.revision ?? 1) + 1 : 1,
+        reviews: routines.get(id)?.reviews ?? [],
+        updatedAt: Date.now(),
+      }
+      routines.set(id, structuredClone(saved))
+      return saved
+    },
+
+    async saveRoundReview(routineId, round) {
+      appendCalls += 1
+      if (onAppendCall) await onAppendCall({ routineId, round, callNo: appendCalls })
+      if (!isOnline) throw networkErr()
+      if (failAppendWith) {
+        const err = typeof failAppendWith === "function" ? failAppendWith(appendCalls) : failAppendWith
+        if (err) {
+          if (err.status === 401 || err.code === "ACCOUNT_MISMATCH") {
+            authMismatchHandler({ status: err.status ?? 401, code: err.code ?? "UNAUTHORIZED" })
+          }
+          throw err
+        }
+      }
+      const target = routines.get(routineId)
+      if (!target) {
+        const err = new Error("这条套路已删除，请刷新笔记本。")
+        err.status = 404
+        err.code = "ROUTINE_NOT_FOUND"
+        throw err
+      }
+      if (!target.reviews.some((r) => r.id === round.id)) {
+        target.reviews = [...target.reviews, structuredClone(round)]
+      }
+      if (dropResponseAfterWrite && appendCalls === 1) {
+        throw networkErr()
+      }
+      return structuredClone(target.reviews)
+    },
+
+    async updateRoundSummary(routineId, roundId, _prev, summary) {
+      if (!isOnline) throw networkErr()
+      const target = routines.get(routineId)
+      if (!target) {
+        const err = new Error("这条套路已删除，请刷新笔记本。")
+        err.status = 404
+        err.code = "ROUTINE_NOT_FOUND"
+        throw err
+      }
+      target.reviews = target.reviews.map((r) => (r.id === roundId ? { ...r, summary } : r))
+      return structuredClone(target.reviews)
+    },
+
+    async updateRoundLastReply() {
+      if (!isOnline) throw networkErr()
+      return []
+    },
+
+    async setRoutineCategories() {
+      if (!isOnline) throw networkErr()
+    },
+
+    async deleteRoutine(item) {
+      if (!isOnline) throw networkErr()
+      routines.delete(item.id)
+    },
+
+    async importRoutineLibraryDetailed(backupJson, importId) {
+      if (!isOnline) throw networkErr()
+      const items = importRoutineLibrary(backupJson)
+      if (imports.has(importId)) {
+        return { count: items.length, alreadyImported: true, intact: true }
+      }
+      imports.set(importId, { count: items.length, backupJson })
+      for (const [idx, item] of items.entries()) {
+        const id = `restored-${importId.slice(0, 8)}-${idx}`
+        routines.set(id, { ...structuredClone(item), id, revision: 1, updatedAt: Date.now() })
+      }
+      return { count: items.length, alreadyImported: false, intact: true }
+    },
+
+    preferencesAdapter: {
+      async load() {
+        if (!isOnline) throw networkErr()
+        return structuredClone(prefs)
+      },
+      async write(base, groups) {
+        if (!isOnline) throw networkErr()
+        prefs = { ...prefs, groups: [...groups], revision: base.revision + 1 }
+        return structuredClone(prefs)
+      },
+    },
+  }
+}
+
+test("offline reopen reads per-account cache, persists review queue across reload, and isolates accounts", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "账号A套路")
+  const cloudA = makeFakeCloud({ accountId: "user-a", initialRoutines: [rA], online: true })
+
+  let onlineFlag = true
+  const storeA1 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudA,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+  })
+
+  // Online load populates Account A cache + prefs cache
+  const initialList = await storeA1.listRoutines()
+  assert.equal(initialList.length, 1)
+  assert.equal(initialList[0].title, "账号A套路")
+  const initialPrefs = await storeA1.preferencesAdapter.load()
+  assert.deepEqual(initialPrefs.groups, ["push"])
+
+  // Go offline, dispose old instance, simulate cold reopen of Account A
+  onlineFlag = false
+  cloudA.setOnline(false)
+  storeA1.dispose()
+
+  const storeA2 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: makeFakeCloud({ accountId: "user-a", initialRoutines: [], online: false }),
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+  })
+
+  // Offline reopen reads Account A's cached routine and preferences
+  const offlineList = await storeA2.listRoutines()
+  assert.equal(offlineList.length, 1)
+  assert.equal(offlineList[0].title, "账号A套路")
+  const offlinePrefs = await storeA2.preferencesAdapter.load()
+  assert.deepEqual(offlinePrefs.groups, ["push"])
+
+  // Record a match review while offline
+  const roundId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  const merged = await storeA2.saveRoundReview(rA.id, {
+    id: roundId,
+    recordedAt: 1700000200000,
+    summary: "离线记的实战",
+    entries: [{ kind: "receive", tech: rA.steps[1].tech, zone: rA.steps[1].zone, count: 2 }],
+  })
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].id, roundId)
+
+  // Edit summary of the still-queued offline review locally
+  const updatedMerged = await storeA2.updateRoundSummary(rA.id, roundId, "离线记的实战", "离线修改后的小结")
+  assert.equal(updatedMerged[0].summary, "离线修改后的小结")
+
+  // Simulate another offline page reload: queue + cached routine still intact!
+  storeA2.dispose()
+  const storeA3 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: makeFakeCloud({ accountId: "user-a", initialRoutines: [rA], online: false }),
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+  })
+  const afterReloadOffline = await storeA3.listRoutines()
+  assert.equal(afterReloadOffline.length, 1)
+  assert.equal(afterReloadOffline[0].reviews.length, 1)
+  assert.equal(afterReloadOffline[0].reviews[0].summary, "离线修改后的小结")
+  storeA3.dispose()
+
+  // Account B opened on the same device sees ZERO of Account A's cache or queue
+  const cloudB = makeFakeCloud({ accountId: "user-b", initialRoutines: [], online: false })
+  const storeB = createOfflineAccountStorage({
+    accountId: "user-b",
+    cloudStorage: cloudB,
+    accountBackend: backendFactory.createForAccount("user-b"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => false,
+  })
+  assert.equal((await storeB.listRoutines()).length, 0)
+  assert.equal((await storeB.getSyncStatus()).totalCount, 0)
+  storeB.dispose()
+
+  // Account A regains network -> auto flush uploads the queued round with updated summary
+  onlineFlag = true
+  const cloudAOnline = makeFakeCloud({ accountId: "user-a", initialRoutines: [rA], online: true })
+  const storeA4 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudAOnline,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+  })
+  const flushResult = await storeA4.flushQueue({ manual: false })
+  assert.equal(flushResult.uploadedCount, 1)
+  assert.equal(flushResult.remainingCount, 0)
+  assert.equal(cloudAOnline.routines.get(rA.id).reviews.length, 1)
+  assert.equal(cloudAOnline.routines.get(rA.id).reviews[0].id, roundId)
+  assert.equal(cloudAOnline.routines.get(rA.id).reviews[0].summary, "离线修改后的小结")
+  storeA4.dispose()
+})
+
+test("lost HTTP response after server write and concurrent flushes deduplicate cleanly by round.id", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "丢应答去重套路")
+  const cloud = makeFakeCloud({
+    accountId: "user-lost",
+    initialRoutines: [rA],
+    online: true,
+    dropResponseAfterWrite: true, // Attempt 1 writes on server then throws NETWORK_ERROR!
+  })
+
+  const store = createOfflineAccountStorage({
+    accountId: "user-lost",
+    cloudStorage: cloud,
+    accountBackend: backendFactory.createForAccount("user-lost"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+    retryDelaysMs: [5, 10],
+    maxAutoAttempts: 3,
+  })
+  await store.listRoutines()
+
+  const roundId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  const merged = await store.saveRoundReview(rA.id, {
+    id: roundId,
+    recordedAt: 1700000300000,
+    summary: "应答丢失测试",
+    entries: [],
+  })
+  assert.equal(merged.length, 1)
+  // Server already has it, client still has 1 retrying queue entry because response was lost
+  assert.equal(cloud.routines.get(rA.id).reviews.length, 1)
+  const statusMid = await store.getSyncStatus()
+  assert.equal(statusMid.retryingCount, 1)
+
+  // Fire concurrent manual flushes: coalesced + idempotent by round.id
+  const [res1, res2] = await Promise.all([
+    store.flushQueue({ manual: true }),
+    store.flushQueue({ manual: true }),
+  ])
+  assert.equal(res1.remainingCount, 0)
+  assert.equal(res2.remainingCount, 0)
+  assert.equal(cloud.routines.get(rA.id).reviews.length, 1)
+  assert.equal((await store.getSyncStatus()).totalCount, 0)
+  store.dispose()
+})
+
+test("automatic retries transition to failed after maxAutoAttempts and succeed on manual retry", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "自动重试上限测试")
+  let shouldFail = true
+  const cloud = makeFakeCloud({
+    accountId: "user-retry",
+    initialRoutines: [rA],
+    online: true,
+    failAppendWith: () => {
+      if (!shouldFail) return null
+      const err = new Error("模拟 500 瞬时故障")
+      err.status = 500
+      return err
+    },
+  })
+
+  let fakeNow = 10_000
+  const store = createOfflineAccountStorage({
+    accountId: "user-retry",
+    cloudStorage: cloud,
+    accountBackend: backendFactory.createForAccount("user-retry"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+    now: () => fakeNow,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    retryDelaysMs: [1000, 2000],
+    maxAutoAttempts: 2,
+  })
+  await store.listRoutines()
+
+  // Attempt 1 (on enqueue) fails -> RETRYING
+  await store.saveRoundReview(rA.id, {
+    id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    recordedAt: fakeNow,
+    summary: "重试上限",
+    entries: [],
+  })
+  let status = await store.getSyncStatus()
+  assert.equal(status.retryingCount, 1)
+
+  // Advance clock past backoff -> Attempt 2 fails -> FAILED
+  fakeNow += 5000
+  await store.flushQueue({ manual: false })
+  status = await store.getSyncStatus()
+  assert.equal(status.failedCount, 1)
+  assert.equal(status.retryingCount, 0)
+
+  // Auto flush does not keep hammering FAILED items, manual retry recovers once backend heals
+  shouldFail = false
+  await store.flushQueue({ manual: false })
+  assert.equal((await store.getSyncStatus()).failedCount, 1)
+
+  const recovered = await store.flushQueue({ manual: true })
+  assert.equal(recovered.uploadedCount, 1)
+  assert.equal(recovered.remainingCount, 0)
+  assert.equal(cloud.routines.get(rA.id).reviews.length, 1)
+  store.dispose()
+})
+
+test("offline routine editing preserves local draft and reconnect 409 conflict supports save-as-new without overwriting", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "原云端套路")
+  const cloud = makeFakeCloud({
+    accountId: "user-edit",
+    initialRoutines: [rA],
+    online: false,
+    conflictUpdate: true,
+  })
+
+  const store = createOfflineAccountStorage({
+    accountId: "user-edit",
+    cloudStorage: cloud,
+    accountBackend: backendFactory.createForAccount("user-edit"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => false,
+  })
+
+  // Save an edited draft under Account user-edit (actually changed from saved routine!)
+  const draftStore = createWebDraftStorage("user-edit", () => local)
+  const editedDraft = { ...makeDraft("serve"), myHand: "left", saved: { ...rA } }
+  draftStore.store("serve", createDraft("serve"), editedDraft)
+  assert.equal(inspectWebDrafts("user-edit", local).hasUnsaved, true)
+
+  // Offline saveRoutine rejects with OFFLINE_DRAFT_SAVED (never silently overwrites cloud)
+  await assert.rejects(
+    () => store.saveRoutine({ ...rA, title: "离线修改版本" }),
+    (err) => err.code === "OFFLINE_DRAFT_SAVED",
+  )
+
+  // Reconnect: remote revision changed -> PUT returns 409 without overwriting
+  cloud.setOnline(true)
+  await assert.rejects(
+    () => store.saveRoutine({ ...rA, title: "离线修改版本" }),
+    (err) => err.status === 409,
+  )
+  assert.equal(cloud.routines.get(rA.id).title, "原云端套路")
+
+  // User chooses "另存一条" (newId) -> saves cleanly as a new routine
+  const newCopy = await store.saveRoutine(
+    { ...rA, title: "离线修改另存版" },
+    { newId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" },
+  )
+  assert.equal(newCopy.id, "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+  assert.equal(cloud.routines.size, 2)
+  store.dispose()
+})
+
+test("source-deleted 404 preserves rounds + routineSnapshot, restores atomically/idempotently as new, and exports v1-v7 JSON", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "将被远端删除的套路")
+  const cloud = makeFakeCloud({ accountId: "user-del", initialRoutines: [rA], online: true })
+
+  let onlineFlag = true
+  const store = createOfflineAccountStorage({
+    accountId: "user-del",
+    cloudStorage: cloud,
+    accountBackend: backendFactory.createForAccount("user-del"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+  })
+  await store.listRoutines()
+
+  // Go offline, record 2 rounds against rA
+  onlineFlag = false
+  cloud.setOnline(false)
+  await store.saveRoundReview(rA.id, {
+    id: "e1111111-1111-4111-8111-111111111111",
+    recordedAt: 1700000400000,
+    summary: "离线第一局",
+    entries: [],
+  })
+  await store.saveRoundReview(rA.id, {
+    id: "e2222222-2222-4222-8222-222222222222",
+    recordedAt: 1700000410000,
+    summary: "离线第二局",
+    entries: [],
+  })
+
+  // Meanwhile rA is deleted on cloud
+  cloud.routines.delete(rA.id)
+
+  // Reconnect -> flush hits 404 ROUTINE_NOT_FOUND -> both rounds move to source_deleted (NOT discarded!)
+  onlineFlag = true
+  cloud.setOnline(true)
+  const flushRes = await store.flushQueue({ manual: false })
+  assert.equal(flushRes.sourceDeletedCount, 2)
+  const status = await store.getSyncStatus()
+  assert.equal(status.sourceDeletedCount, 2)
+  assert.equal(status.sourceDeletedGroups.length, 1)
+  assert.equal(status.sourceDeletedGroups[0].items.length, 2)
+
+  // Export JSON backup produces valid importable v1-v7 library with both rounds
+  const recoveryBackup = await store.buildRecoveryBackupJson(rA.id)
+  assert.equal(recoveryBackup.format, "routine-library")
+  assert.equal(recoveryBackup.roundCount, 2)
+  const parsedBackup = importRoutineLibrary(recoveryBackup.json)
+  assert.equal(parsedBackup.length, 1)
+  assert.equal(parsedBackup[0].title, "将被远端删除的套路")
+  assert.equal(parsedBackup[0].reviews.length, 2)
+
+  // Restore as new routine (atomic + deterministic importId)
+  const restored = await store.restoreDeletedRoutineAsNew(rA.id)
+  assert.equal(restored.restoredCount, 1)
+  assert.equal(restored.recoveredRounds, 2)
+  assert.equal((await store.getSyncStatus()).totalCount, 0)
+  assert.equal(cloud.routines.size, 1)
+  const restoredItem = [...cloud.routines.values()][0]
+  assert.equal(restoredItem.reviews.length, 2)
+  assert.deepEqual(
+    restoredItem.reviews.map((r) => r.summary),
+    ["离线第一局", "离线第二局"],
+  )
+  store.dispose()
+})
+
+test("protected 3-option logout enforces sync/export/discard rules and thoroughly purges only active account data", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+
+  // Seed guest store + guest draft + Account B data to verify they are NEVER touched by Account A logout
+  const guestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => local,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  await guestStore.saveRoutine({ ...makeRoutine("serve", "游客保留套路"), id: undefined, revision: undefined })
+  createWebDraftStorage(null, () => local).store("serve", createDraft("serve"), makeDraft("serve"))
+  const backendB = backendFactory.createForAccount("user-b")
+  await backendB.replaceRoutines([makeRoutine("receive", "账号B保留套路")], Date.now())
+  createWebDraftStorage("user-b", () => local).store("receive", createDraft("receive"), makeDraft("receive"))
+
+  // Account A has cached routine + offline queued review + unsaved draft
+  const rA = makeRoutine("serve", "账号A待退出套路")
+  const cloudA = makeFakeCloud({ accountId: "user-a", initialRoutines: [rA], online: false })
+  let signOutCalls = 0
+  let authSignOutOnline = false
+  const authClient = {
+    async signOut() {
+      signOutCalls += 1
+      if (!authSignOutOnline) {
+        const err = new Error("离线")
+        err.status = 0
+        err.code = "NETWORK_ERROR"
+        throw err
+      }
+    },
+  }
+
+  writeActiveAccount({ id: "user-a", name: "A", email: "a@example.test" }, local)
+  const storeA = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudA,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => false,
+  })
+  await backendFactory.createForAccount("user-a").replaceRoutines([rA], Date.now())
+  await storeA.saveRoundReview(rA.id, {
+    id: "f1111111-1111-4111-8111-111111111111",
+    recordedAt: 1700000500000,
+    summary: "退出前待传实战",
+    entries: [],
+  })
+  createWebDraftStorage("user-a", () => local).store("serve", createDraft("serve"), makeDraft("serve"))
+
+  // 1. SYNC mode while offline -> MUST abort without deleting anything
+  await assert.rejects(
+    () =>
+      executeProtectedLogout({
+        mode: LOGOUT_MODES.SYNC,
+        accountId: "user-a",
+        offlineStorage: storeA,
+        authClient,
+        storage: local,
+        BroadcastChannelImpl: undefined,
+      }),
+    (err) => err.code === "SYNC_INCOMPLETE",
+  )
+  assert.equal(signOutCalls, 0)
+  assert.equal((await storeA.getSyncStatus()).totalCount, 1)
+  assert.equal(inspectWebDrafts("user-a", local).hasUnsaved, true)
+
+  // 2. SYNC mode online with queue synced, but unsaved draft still present -> MUST abort to protect draft
+  cloudA.setOnline(true)
+  authSignOutOnline = true
+  await assert.rejects(
+    () =>
+      executeProtectedLogout({
+        mode: LOGOUT_MODES.SYNC,
+        accountId: "user-a",
+        offlineStorage: storeA,
+        authClient,
+        storage: local,
+        BroadcastChannelImpl: undefined,
+      }),
+    (err) => err.code === "UNSAVED_DRAFTS_REMAIN",
+  )
+  // Queue was synced, draft NOT silently discarded
+  assert.equal(cloudA.routines.get(rA.id).reviews.length, 1)
+  assert.equal(inspectWebDrafts("user-a", local).hasUnsaved, true)
+
+  // 3. EXPORT mode while offline -> downloads full v1-v7 backup (including routine + draft), sets pendingServerSignOut, and purges Account A
+  authSignOutOnline = false
+  let downloaded = null
+  const logoutRes = await executeProtectedLogout({
+    mode: LOGOUT_MODES.EXPORT,
+    accountId: "user-a",
+    offlineStorage: storeA,
+    authClient,
+    onDownloadBackup: (json, filename, meta) => {
+      downloaded = { json, filename, meta }
+    },
+    storage: local,
+    BroadcastChannelImpl: undefined,
+  })
+  assert.ok(downloaded)
+  const importedFromLogout = importRoutineLibrary(downloaded.json)
+  assert.equal(importedFromLogout.length, 2) // cached routine + complete draft
+  assert.equal(logoutRes.pendingServerSignOut, true)
+  assert.equal(readPendingServerSignOut(local)?.accountId, "user-a")
+  assert.equal(readLastAccount(local), null)
+  assert.equal(backendFactory.hasDatabase("user-a"), false)
+  assert.equal(inspectWebDrafts("user-a", local).hasUnsaved, false)
+
+  // Guest and Account B remain 100% untouched!
+  assert.equal((await guestStore.listRoutines()).length, 1)
+  assert.equal(inspectWebDrafts(null, local).hasUnsaved, true)
+  assert.equal(backendFactory.hasDatabase("user-b"), true)
+  assert.equal((await backendB.readRoutines()).length, 1)
+  assert.equal(inspectWebDrafts("user-b", local).hasUnsaved, true)
+
+  clearPendingServerSignOut(local)
+  clearLastAccount(null, local)
+})
+
+test("in-flight response disposal prevents stale Account A fetch from repopulating cache after logout/switch", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "在途响应测试套路")
+
+  let resolveFetch
+  const pendingFetchPromise = new Promise((resolve) => {
+    resolveFetch = resolve
+  })
+
+  const cloudA = createCloudStorage({
+    accountId: "user-a",
+    fetchImpl: () => pendingFetchPromise,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+
+  const storeA = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudA,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+  })
+
+  // Start in-flight listRoutines for Account A
+  const inFlight = storeA.listRoutines()
+
+  // Meanwhile Account A logs out (or switches tab to Account B) and purges local data
+  await storeA.purgeLocalAccountData()
+  assert.equal(backendFactory.hasDatabase("user-a"), false)
+
+  // Now the slow in-flight HTTP 200 response finally arrives!
+  resolveFetch(
+    new Response(JSON.stringify({ items: [rA] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  )
+
+  await assert.rejects(() => inFlight, (err) => err.code === "SESSION_DISPOSED")
+  // Account A's database MUST NOT have been recreated by the stale response!
+  assert.equal(backendFactory.hasDatabase("user-a"), false)
+})
+
+test("session expiry keeps Account A queue locked and invisible to Account B, then resumes when Account A re-logs in", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "过期锁定套路")
+
+  writeActiveAccount({ id: "user-a", name: "甲", email: "a@example.test" }, local)
+  let return401 = true
+  const cloudA = makeFakeCloud({
+    accountId: "user-a",
+    initialRoutines: [rA],
+    online: true,
+    failAppendWith: () => {
+      if (!return401) return null
+      const err = new Error("请先登录后再访问此接口。")
+      err.status = 401
+      return err
+    },
+  })
+
+  let authMismatchCount = 0
+  const storeA1 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudA,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+    onAuthMismatch: () => { authMismatchCount += 1 },
+  })
+  await storeA1.listRoutines()
+
+  // Submit review when session has expired -> server returns 401 -> queued as AUTH_PAUSED (NOT dropped!)
+  await assert.rejects(
+    () =>
+      storeA1.saveRoundReview(rA.id, {
+        id: "a1234567-1111-4111-8111-111111111111",
+        recordedAt: 1700000700000,
+        summary: "过期保留实战",
+        entries: [],
+      }),
+    (err) => err.code === "AUTH_PAUSED_QUEUED",
+  )
+  assert.equal(authMismatchCount, 1)
+  const pausedStatus = await storeA1.getSyncStatus()
+  assert.equal(pausedStatus.authPausedCount, 1)
+  markAccountExpired("user-a", local)
+  storeA1.dispose()
+
+  // Account B signs in on the same browser -> sees zero of Account A's queue and cannot flush it
+  const cloudB = makeFakeCloud({ accountId: "user-b", initialRoutines: [], online: true })
+  const storeB = createOfflineAccountStorage({
+    accountId: "user-b",
+    cloudStorage: cloudB,
+    accountBackend: backendFactory.createForAccount("user-b"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+  })
+  assert.equal((await storeB.getSyncStatus()).totalCount, 0)
+  const flushB = await storeB.flushQueue({ manual: true, resumeAuthPaused: true })
+  assert.equal(flushB.uploadedCount, 0)
+  assert.equal(cloudB.getAppendCalls(), 0)
+  storeB.dispose()
+
+  // Original Account A re-logs in -> fresh cloud handle resumes AUTH_PAUSED queue and uploads cleanly!
+  return401 = false
+  const cloudA2 = makeFakeCloud({ accountId: "user-a", initialRoutines: [rA], online: true })
+  const storeA2 = createOfflineAccountStorage({
+    accountId: "user-a",
+    cloudStorage: cloudA2,
+    accountBackend: backendFactory.createForAccount("user-a"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => true,
+  })
+  const resumeFlush = await storeA2.flushQueue({ manual: false, resumeAuthPaused: true })
+  assert.equal(resumeFlush.uploadedCount, 1)
+  assert.equal(resumeFlush.remainingCount, 0)
+  assert.equal(cloudA2.routines.get(rA.id).reviews.length, 1)
+  assert.equal(cloudA2.routines.get(rA.id).reviews[0].summary, "过期保留实战")
+  storeA2.dispose()
+})

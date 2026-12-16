@@ -29,6 +29,13 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
       throw error
     }
 
+    if (response.status === 502 || response.status === 504) {
+      const error = new Error("当前无法连接本地服务，请稍后重试。")
+      error.status = response.status
+      error.code = "NETWORK_ERROR"
+      throw error
+    }
+
     const payload = await response.json().catch(() => null)
     if (!response.ok) {
       throw makeAuthError(response.status, payload, fallbackError)
@@ -48,6 +55,9 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
       return { status: "unavailable", user: null, session: null }
     }
 
+    if (response.status === 502 || response.status === 504) {
+      return { status: "unavailable", user: null, session: null }
+    }
     if (response.status === 503) {
       return { status: "disabled", user: null, session: null }
     }
