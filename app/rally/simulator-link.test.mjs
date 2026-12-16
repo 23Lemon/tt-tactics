@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { importRoutine } from '../../lib/table-tennis/sharing.mjs'
 import { createDraft, updateServe, chooseStroke, getSuggestions, stepCount, appendStep, buildSteps, addRoute } from './rally-domain.mjs'
-import { simulatorLink } from './simulator-link.mjs'
+import { simulatorLink, isViewerReply, viewerMessage, viewerOrigin, viewerUrl } from './simulator-link.mjs'
 
 function line(mode, hand) {
   let d = updateServe(createDraft(mode, 'right', hand), { family: 'hook', spin: 'sideUnder', zone: 'fh-short' })
@@ -38,4 +38,16 @@ test('只分享当前线路，排除个人叫法、笔记和库信息', () => {
     steps: d.steps.map((s, i) => i ? { ...s, label: 'private' } : s) }
   assert.deepEqual(read(d).steps, expected)
   assert.ok(!simulatorLink(d).includes('private'))
+})
+
+
+test('嵌入地址不含线路，消息同时限定来源、窗口和协议', () => {
+  assert.equal(viewerUrl, 'https://pinggo.willer.tech/tts/lab/?embed=1')
+  const source = {}
+  const ready = { source, origin: viewerOrigin, data: viewerMessage('READY') }
+  assert.ok(isViewerReply(ready, source))
+  assert.ok(!isViewerReply(ready, {}))
+  assert.ok(!isViewerReply({ ...ready, origin: 'https://example.org' }, source))
+  assert.ok(!isViewerReply({ ...ready, data: { type: 'READY' } }, source))
+  assert.ok(!isViewerReply({ ...ready, data: viewerMessage('LOAD_ROUTINE') }, source))
 })

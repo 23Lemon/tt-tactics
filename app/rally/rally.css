@@ -1016,16 +1016,6 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   color: var(--rally-muted);
 }
 
-.rally-page-footer > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.rally-page-footer > a {
-  flex: none;
-  min-height: 44px;
-  text-decoration: none;
-}
-
 /* Bottom fixed action bar on mobile; docked on desktop */
 .rally-bottom-bar {
   position: fixed;
@@ -1574,4 +1564,102 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-main:has(.rally-serve-settings[open]) ~ .rally-toast { bottom: auto; top: 8px; }
 @media (max-width: 899px) {
   .rally-panel-column :is(button, summary, input, select) { scroll-margin-block: 44dvh calc(var(--bar-height, 76px) + 12px); }
+}
+
+/* Completed lines opt into the external viewer. Keep court controls outside the frame. */
+.rally-display-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--rally-line);
+  margin: 3px 0 8px;
+}
+.rally-display-switch button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rally-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.rally-display-switch button[aria-pressed="true"] {
+  background: var(--rally-accent);
+  color: white;
+}
+.rally-replay {
+  position: static;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--rally-ink);
+  overflow: visible;
+}
+.rally-replay-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  min-height: 40px;
+  margin: -48px 0 8px 158px;
+}
+.rally-replay-top > a {text-decoration: none}
+.rally-replay-body {
+  height: clamp(300px, 51dvh, 560px);
+  position: relative;
+  background: #102439;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.rally-replay iframe {
+  border: none;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.rally-replay-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  color: white;
+  background: #102439;
+  padding: 16px;
+  font-size: 14px;
+}
+.rally-replay-status button {color: #a3eccd}
+.rally-replay:modal {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  background: var(--rally-paper);
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.rally-replay:modal .rally-replay-top {
+  margin: 0;
+  justify-content: space-between;
+  padding: 3px 14px;
+}
+.rally-replay:modal .rally-replay-body {flex: 1; min-height: 0; border-radius: 0}
+body:has(.rally-replay:modal) {overflow: hidden}
+@media (max-width: 899px) {
+  .rally-replay-body {height: clamp(252px, 39dvh, 385px)}
+  .rally-replay-top {gap: 9px; margin-left: 138px}
+  .rally-display-switch button {padding-inline: 8px}
+  .rally-replay-top .rally-link-button {font-size: 12px; gap: 3px}
+}
+@media (max-width: 359px) {
+  .rally-replay-top button svg {display: none}
+  .rally-replay-top {margin-left: 120px; gap: 6px}
+  .rally-display-switch button {padding-inline: 6px}
 }

@@ -1,7 +1,7 @@
-import { simulatorLink } from './simulator-link.mjs'
+import SimulatorCourt from './simulator-court.jsx'
 import { ServeSlider } from './serve-slider.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Box, Bookmark, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Bookmark, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
@@ -533,6 +533,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const [toast, setToast] = useState(null)
   const [records, setRecords] = useState([])
   const fromNotebook = useRef({ serve: false, receive: false })
+  const replayRef = useRef(null)
   const workspaceRef = useRef(null)
   const panelRef = useRef(null)
   const focusActiveStep = useRef(false)
@@ -553,16 +554,16 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     const root = workspaceRef.current
     if (!root) return
     const stage = root.querySelector('.rally-court-stage')
-    const plane = stage?.querySelector('.tt-plane')
-    if (!stage || !plane) return
+    if (!stage) return
     function syncCourtOffset() {
+      const plane = stage.querySelector('.tt-plane')
+      if (!plane?.getClientRects().length) return
       const offset = Math.max(0, plane.getBoundingClientRect().top - stage.getBoundingClientRect().top)
       root.style.setProperty('--court-plane-offset', `${offset}px`)
     }
     syncCourtOffset()
     const observer = new ResizeObserver(syncCourtOffset)
     observer.observe(stage)
-    observer.observe(plane)
     return () => observer.disconnect()
   }, [Boolean(entry)])
 
@@ -1003,6 +1004,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   }
 
   function visitStep(index) {
+    replayRef.current?.select(index)
     if (index === draft.active || !canVisit(draft, index, results)) return
     focusActiveStep.current = true
     setServeSettingsOpen(false)
@@ -1037,6 +1039,17 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
       ? `前往调整第 ${editingStatus.invalidIndex + 1} 板`
       : `返回检查第 ${editingStatus.invalidIndex + 1} 板`)
     : null
+
+  const replayAvailable = !entry && !aiming && status.complete
+  const court = !entry && <WorkbenchLanding
+    draft={editingDraft}
+    index={courtIndex}
+    results={editingResults}
+    onPoint={point}
+    preview={Boolean(aiming)}
+    onReview={editingDraft.steps.length ? openFlight : undefined}
+    showStance={Boolean(stancePreview && draft.active === 0)}
+  />
 
   return <div className="rally-app">
     <header className="rally-topbar">
@@ -1115,15 +1128,9 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
         <div className="rally-court-column">
           <div className="rally-court-stage" data-sticky={shouldStickyCourt} data-adjusting={serveSettingsOpen}>
             <CourtPlayersBar draft={editingDraft} onOpenSettings={() => openPlayers(false)}/>
-            <WorkbenchLanding
-              draft={editingDraft}
-              index={courtIndex}
-              results={editingResults}
-              onPoint={point}
-              preview={Boolean(aiming)}
-              onReview={editingDraft.steps.length ? openFlight : undefined}
-              showStance={Boolean(stancePreview && draft.active === 0)}
-            />
+            {replayAvailable
+              ? <SimulatorCourt key={mode} draft={draft} replayRef={replayRef}>{court}</SimulatorCourt>
+              : court}
           </div>
         </div>
 
@@ -1205,12 +1212,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
 
           <footer className="rally-page-footer">
             <span>{draft.saved ? `正在编辑：${draft.saved.title}` : `${BOARD_NAMES[count - 1]}板衔接 · ${routeCountSummary(buildRoutineSteps(draft)).label}`}</span>
-            {!aiming && status.complete && (
-              <a className="rally-link-button" href={simulatorLink(draft)} target="_blank" rel="noopener noreferrer"
-                aria-label="在 PingGo 新窗口查看当前线路的 3D 演示">
-                <Box size={16} aria-hidden="true"/>看 3D 演示 ↗
-              </a>
-            )}
           </footer>
 
           <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">
