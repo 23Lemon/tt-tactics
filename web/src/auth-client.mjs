@@ -47,31 +47,50 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     return payload
   }
 
-  async function getSession() {
+  async function getSession({ expectedAccountId } = {}) {
+    const normalizedExpected =
+      typeof expectedAccountId === "string" && expectedAccountId.trim()
+        ? expectedAccountId.trim()
+        : ""
     let response
     try {
       response = await fetchImpl("/api/auth/get-session", {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store",
+        headers: normalizedExpected ? { "X-TT-Expected-Account": normalizedExpected } : undefined,
       })
     } catch {
-      return { status: "unavailable", user: null, session: null }
+      return { status: "unavailable", user: null, session: null, accountDeletion: null }
     }
 
     if (response.status === 502 || response.status === 504) {
-      return { status: "unavailable", user: null, session: null }
+      return { status: "unavailable", user: null, session: null, accountDeletion: null }
     }
     if (response.status === 503) {
-      return { status: "disabled", user: null, session: null }
+      return { status: "disabled", user: null, session: null, accountDeletion: null }
     }
     if (!response.ok) {
-      return { status: "guest", user: null, session: null }
+      return { status: "guest", user: null, session: null, accountDeletion: null }
     }
 
     const data = await response.json().catch(() => null)
     if (data?.accountDeleted === true) {
-      return { status: "deleted", user: null, session: null, accountDeletion: null }
+      const confirmedId =
+        data.deletedAccountMatchesExpected === true &&
+        typeof data.deletedAccountId === "string" &&
+        data.deletedAccountId.trim()
+          ? data.deletedAccountId.trim()
+          : null
+      const confirmed = Boolean(confirmedId && normalizedExpected && confirmedId === normalizedExpected)
+      return {
+        status: "deleted",
+        user: null,
+        session: null,
+        accountDeletion: null,
+        deletedAccountConfirmed: confirmed,
+        deletedAccountId: confirmed ? confirmedId : null,
+      }
     }
     if (!data?.user?.id || !data?.session?.id) {
       return { status: "guest", user: null, session: null, accountDeletion: null }

@@ -978,7 +978,8 @@ export function createAuthService({
     return ""
   }
 
-  async function resolveSession(headers) {
+  async function resolveSession(headers, { expectedAccountId = "" } = {}) {
+    const expected = typeof expectedAccountId === "string" ? expectedAccountId.trim() : ""
     const result = await auth.api.getSession({
       headers,
       returnHeaders: true,
@@ -987,25 +988,36 @@ export function createAuthService({
     const usr = result?.response?.user ?? null
     if (!sess || !usr) {
       const rawCookieToken = extractRawSessionTokenFromHeaders(headers)
-      const deletedViaCookie = rawCookieToken
-        ? ledger.isSessionFromDeletedAccount(toStoredSessionToken(rawCookieToken))
+      const storedCookieToken = rawCookieToken ? toStoredSessionToken(rawCookieToken) : ""
+      const deletedViaCookie = storedCookieToken
+        ? ledger.isSessionFromDeletedAccount(storedCookieToken)
         : false
+      const deletedAccountMatchesExpected = Boolean(
+        deletedViaCookie &&
+          expected &&
+          ledger.isSessionFromDeletedExpectedAccount(storedCookieToken, expected),
+      )
       return {
         session: null,
         user: null,
         headers: result?.headers ?? null,
         accountDeleted: deletedViaCookie,
+        deletedAccountMatchesExpected,
+        deletedAccountId: deletedAccountMatchesExpected ? expected : null,
       }
     }
 
     // Enforce 7-day deletion boundary immediately even before periodic cleanup fires.
     const expiredCheck = await accountDeletion.enforceIfExpired(usr.id)
     if (expiredCheck.expired || ledger.isAccountDeleted(usr.id)) {
+      const deletedAccountMatchesExpected = Boolean(expected && expected === usr.id)
       return {
         session: null,
         user: null,
         headers: null,
         accountDeleted: true,
+        deletedAccountMatchesExpected,
+        deletedAccountId: deletedAccountMatchesExpected ? expected : null,
       }
     }
 
@@ -1015,6 +1027,8 @@ export function createAuthService({
         user: null,
         headers: null,
         accountDeleted: false,
+        deletedAccountMatchesExpected: false,
+        deletedAccountId: null,
       }
     }
 
@@ -1032,6 +1046,8 @@ export function createAuthService({
         user: null,
         headers: null,
         accountDeleted: false,
+        deletedAccountMatchesExpected: false,
+        deletedAccountId: null,
       }
     }
 
@@ -1040,6 +1056,8 @@ export function createAuthService({
       user: usr,
       headers: result?.headers ?? null,
       accountDeleted: false,
+      deletedAccountMatchesExpected: false,
+      deletedAccountId: null,
     }
   }
 

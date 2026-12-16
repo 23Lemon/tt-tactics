@@ -67,6 +67,50 @@ export function createAccountDeletionService({
     }
   }
 
+  /**
+   * Resolves the authoritative deletion lifecycle by combining the independent
+   * revocation ledger (source of truth across rollbacks / cross-DB partial failures)
+   * with the main DB `account_deletions` row.
+   */
+  function resolveAuthoritativeState(userId) {
+    const lifecycle = ledger.getLatestDeletionLifecycle(userId)
+    const dbRow = db
+      .select()
+      .from(accountDeletions)
+      .where(eq(accountDeletions.userId, userId))
+      .get()
+
+    if (lifecycle.state === "deleted") {
+      return { state: "deleted", deletedAt: lifecycle.deletedAt }
+    }
+    if (lifecycle.state === "canceled") {
+      if (dbRow) {
+        // Reconcile stale main-DB row if a previous cancel failed after ledger commit.
+        try {
+          db.delete(accountDeletions).where(eq(accountDeletions.userId, userId)).run()
+        } catch { /* Non-fatal: ledger already proves cancellation. */ }
+      }
+      return { state: "active" }
+    }
+    if (lifecycle.state === "pending" && Number.isFinite(lifecycle.scheduledPurgeAt)) {
+      return {
+        state: "pending",
+        requestedAt: lifecycle.requestedAt,
+        scheduledPurgeAt: lifecycle.scheduledPurgeAt,
+        exportDownloadedAt: dbRow?.exportDownloadedAt ?? null,
+      }
+    }
+    if (dbRow) {
+      return {
+        state: "pending",
+        requestedAt: dbRow.requestedAt,
+        scheduledPurgeAt: dbRow.scheduledPurgeAt,
+        exportDownloadedAt: dbRow.exportDownloadedAt ?? null,
+      }
+    }
+    return { state: "active" }
+  }
+
   async function purgeUserAccount(userId) {
     if (!userId) return { purged: false }
     const currentTime = now()
@@ -175,16 +219,23 @@ export function createAccountDeletionService({
 
   async function enforceIfExpired(userId) {
     if (!userId) return { expired: false, purged: false }
-    const row = db
-      .select({
-        userId: accountDeletions.userId,
-        scheduledPurgeAt: accountDeletions.scheduledPurgeAt,
-      })
-      .from(accountDeletions)
-      .where(eq(accountDeletions.userId, userId))
-      .get()
-    if (!row) return { expired: false, purged: false }
-    if (now() < row.scheduledPurgeAt) {
+    const authState = resolveAuthoritativeState(userId)
+    if (authState.state === "deleted") {
+      // Ensure any residual main-DB rows are purged cleanly without duplicating tombstone.
+      const purged = db.transaction(
+        (tx) => {
+          const removed = purgeUserFromMainDbTx(tx, userId)
+          syncMainDbLedgerStateTx(tx, ledger.getHead(), now())
+          return removed
+        },
+        { behavior: "immediate" },
+      )
+      return { expired: true, purged }
+    }
+    if (authState.state !== "pending") {
+      return { expired: false, purged: false }
+    }
+    if (now() < authState.scheduledPurgeAt) {
       return { expired: false, purged: false }
     }
     const result = await purgeUserAccount(userId)
@@ -196,12 +247,11 @@ export function createAccountDeletionService({
     if (expiredCheck.expired) {
       return { status: "purged", purged: true }
     }
-    const row = db
-      .select()
-      .from(accountDeletions)
-      .where(eq(accountDeletions.userId, userId))
-      .get()
-    return formatPendingRow(row, now())
+    const authState = resolveAuthoritativeState(userId)
+    if (authState.state === "pending") {
+      return formatPendingRow(authState, now())
+    }
+    return { status: "active" }
   }
 
   function recordExportDownloaded(userId) {
@@ -217,13 +267,9 @@ export function createAccountDeletionService({
     const activeRoutines = store.listRoutines(user.id)
     const trashedRoutines = store.listTrashedRoutines(user.id)
     const prefs = store.getPreferences(user.id)
-    const pendingRow = db
-      .select()
-      .from(accountDeletions)
-      .where(eq(accountDeletions.userId, user.id))
-      .get()
+    const authState = resolveAuthoritativeState(user.id)
 
-    if (pendingRow) {
+    if (authState.state === "pending") {
       recordExportDownloaded(user.id)
     }
 
@@ -259,13 +305,14 @@ export function createAccountDeletionService({
         name: user.name ?? "",
         email: user.email ?? "",
         createdAt: createdAtMs ? new Date(createdAtMs).toISOString() : null,
-        deletion: pendingRow
-          ? {
-              status: "pending",
-              requestedAt: new Date(pendingRow.requestedAt).toISOString(),
-              scheduledPurgeAt: new Date(pendingRow.scheduledPurgeAt).toISOString(),
-            }
-          : { status: "active" },
+        deletion:
+          authState.state === "pending"
+            ? {
+                status: "pending",
+                requestedAt: new Date(authState.requestedAt).toISOString(),
+                scheduledPurgeAt: new Date(authState.scheduledPurgeAt).toISOString(),
+              }
+            : { status: "active" },
       },
       preferences: {
         groups: Array.isArray(prefs.groups) ? prefs.groups : [],
@@ -299,17 +346,13 @@ export function createAccountDeletionService({
       }
     }
 
-    const existing = db
-      .select()
-      .from(accountDeletions)
-      .where(eq(accountDeletions.userId, user.id))
-      .get()
-    if (existing) {
+    const existingAuth = resolveAuthoritativeState(user.id)
+    if (existingAuth.state === "pending") {
       return {
         ok: true,
         status: 200,
         alreadyPending: true,
-        deletion: formatPendingRow(existing, now()),
+        deletion: formatPendingRow(existingAuth, now()),
       }
     }
 
@@ -329,17 +372,17 @@ export function createAccountDeletionService({
       .where(eq(adminSessions.userId, user.id))
       .all()
 
-    // Persist revocations of all other device sessions & admin sessions to the independent ledger FIRST.
+    // Step 1 (Fail-Closed Cross-DB Ordering): Persist ACCOUNT_DELETION_REQUESTED (with original
+    // requestedAt & scheduledPurgeAt) AND other-device/admin session revocations in the independent ledger FIRST!
     let ledgerResult
     try {
-      ledgerResult = ledger.recordSessionsRevoked({
+      ledgerResult = ledger.recordAccountDeletionRequested({
         userId: user.id,
+        requestedAt: currentTime,
+        scheduledPurgeAt,
         revokedSessionTokens: otherSessions.map((row) => row.token),
         revokedAdminTokenHashes: userAdminSessions.map((row) => row.tokenHash),
-        includeWatermark: true,
         keepStoredSessionToken: currentSessionStoredToken,
-        revokeAdminWatermark: true,
-        effectiveAt: currentTime,
         wallCutoffMs,
       })
     } catch (error) {
@@ -354,15 +397,9 @@ export function createAccountDeletionService({
       throw error
     }
 
+    // Step 2: Persist in Main DB and sync ledger_sync_state.
     const saved = db.transaction(
       (tx) => {
-        const already = tx
-          .select()
-          .from(accountDeletions)
-          .where(eq(accountDeletions.userId, user.id))
-          .get()
-        if (already) return already
-
         tx.delete(sessionTable)
           .where(and(eq(sessionTable.userId, user.id), ne(sessionTable.id, currentSessionId)))
           .run()
@@ -378,6 +415,16 @@ export function createAccountDeletionService({
             exportDownloadedAt: null,
             reason: String(reason ?? "").trim().slice(0, 200),
             updatedAt: currentTime,
+          })
+          .onConflictDoUpdate({
+            target: accountDeletions.userId,
+            set: {
+              status: "pending",
+              requestedAt: currentTime,
+              scheduledPurgeAt,
+              reason: String(reason ?? "").trim().slice(0, 200),
+              updatedAt: currentTime,
+            },
           })
           .returning()
           .get()
@@ -422,27 +469,8 @@ export function createAccountDeletionService({
       }
     }
 
-    const currentTime = now()
-    const outcome = db.transaction(
-      (tx) => {
-        const existing = tx
-          .select()
-          .from(accountDeletions)
-          .where(eq(accountDeletions.userId, user.id))
-          .get()
-        if (!existing) {
-          return { state: "missing" }
-        }
-        if (currentTime >= existing.scheduledPurgeAt) {
-          return { state: "expired" }
-        }
-        tx.delete(accountDeletions).where(eq(accountDeletions.userId, user.id)).run()
-        return { state: "canceled" }
-      },
-      { behavior: "immediate" },
-    )
-
-    if (outcome.state === "missing") {
+    const authState = resolveAuthoritativeState(user.id)
+    if (authState.state !== "pending") {
       return {
         ok: false,
         status: 404,
@@ -450,7 +478,9 @@ export function createAccountDeletionService({
         error: "当前账号没有进行中的注销申请。",
       }
     }
-    if (outcome.state === "expired") {
+
+    const currentTime = now()
+    if (currentTime >= authState.scheduledPurgeAt) {
       await purgeUserAccount(user.id)
       return {
         ok: false,
@@ -459,6 +489,36 @@ export function createAccountDeletionService({
         error: "7 天冷静期已满，账号已完成彻底清理，无法撤销注销。",
       }
     }
+
+    // Step 1 (Fail-Closed Cross-DB Ordering): Persist ACCOUNT_DELETION_CANCELED in the
+    // independent revocation ledger FIRST so restoring a grace-period hot backup CANNOT
+    // accidentally resurrect the canceled deletion and purge the user!
+    let ledgerResult
+    try {
+      ledgerResult = ledger.recordAccountDeletionCanceled({
+        userId: user.id,
+        effectiveAt: currentTime,
+      })
+    } catch (error) {
+      if (error instanceof RevocationLedgerError) {
+        return {
+          ok: false,
+          status: 503,
+          code: "REVOCATION_LEDGER_UNAVAILABLE",
+          error: "独立撤销记录暂不可用，为防备份恢复误删已中止本次撤销操作。",
+        }
+      }
+      throw error
+    }
+
+    // Step 2: Delete from Main DB `account_deletions` and sync `ledger_sync_state`.
+    db.transaction(
+      (tx) => {
+        tx.delete(accountDeletions).where(eq(accountDeletions.userId, user.id)).run()
+        syncMainDbLedgerStateTx(tx, ledgerResult, currentTime)
+      },
+      { behavior: "immediate" },
+    )
 
     recordSecurityEvent?.(user.id, "account_deletion_canceled")
     if (mailer && user.email) {
@@ -486,11 +546,45 @@ export function createAccountDeletionService({
       .where(lte(accountDeletions.scheduledPurgeAt, currentTime))
       .all()
 
+    const candidateIds = new Set(dueRows.map((row) => row.userId))
+    // Also reconcile any user whose independent ledger already shows a matured deletion or
+    // permanent tombstone (e.g. after a cross-DB partial failure where main DB write failed).
+    const allUsers = db.select({ id: userTable.id }).from(userTable).all()
+    for (const u of allUsers) {
+      if (candidateIds.has(u.id)) continue
+      const lifecycle = ledger.getLatestDeletionLifecycle(u.id)
+      if (
+        lifecycle.state === "deleted" ||
+        (lifecycle.state === "pending" && Number.isFinite(lifecycle.scheduledPurgeAt) && lifecycle.scheduledPurgeAt <= currentTime)
+      ) {
+        candidateIds.add(u.id)
+      }
+    }
+
     let purgedCount = 0
     let failedCount = 0
-    for (const row of dueRows) {
+    for (const userId of candidateIds) {
       try {
-        const res = await purgeUserAccount(row.userId)
+        // Always consult the independent ledger before purging so a stale main-DB row
+        // for a canceled deletion can NEVER wrongly purge a surviving account!
+        const lifecycle = ledger.getLatestDeletionLifecycle(userId)
+        if (lifecycle.state === "canceled") {
+          db.delete(accountDeletions).where(eq(accountDeletions.userId, userId)).run()
+          continue
+        }
+        if (lifecycle.state === "deleted") {
+          const removed = db.transaction(
+            (tx) => {
+              const purged = purgeUserFromMainDbTx(tx, userId)
+              syncMainDbLedgerStateTx(tx, ledger.getHead(), currentTime)
+              return purged
+            },
+            { behavior: "immediate" },
+          )
+          if (removed) purgedCount += 1
+          continue
+        }
+        const res = await purgeUserAccount(userId)
         if (res.purged) purgedCount += 1
       } catch {
         failedCount += 1

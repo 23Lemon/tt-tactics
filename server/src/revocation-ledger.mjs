@@ -28,6 +28,8 @@ export const LEDGER_GENESIS_MAC = "GENESIS"
 
 export const REVOCATION_KIND = {
   ACCOUNT_DELETED: "account_deleted",
+  ACCOUNT_DELETION_REQUESTED: "account_deletion_requested",
+  ACCOUNT_DELETION_CANCELED: "account_deletion_canceled",
   PASSWORD_REVOKED: "password_revoked",
   SESSION_REVOKED: "session_revoked",
   USER_SESSIONS_REVOKED_BEFORE: "user_sessions_revoked_before",
@@ -512,6 +514,19 @@ export function openRevocationLedger({
      WHERE s.kind = ? AND s.credential_hash = ?
      LIMIT 1`,
   )
+  const checkSessionBelongsToDeletedExpectedAccountStmt = sqlite.prepare(
+    `SELECT 1 FROM revocation_entries s
+     INNER JOIN revocation_entries a
+       ON a.kind = ? AND a.subject_hash = s.subject_hash
+     WHERE s.kind = ? AND s.credential_hash = ? AND s.subject_hash = ?
+     LIMIT 1`,
+  )
+  const listDeletionLifecycleBySubjectStmt = sqlite.prepare(
+    `SELECT seq, kind, effective_at AS effectiveAt, expires_at AS expiresAt
+     FROM revocation_entries
+     WHERE subject_hash = ? AND kind IN (?, ?, ?)
+     ORDER BY seq ASC`,
+  )
 
   return {
     ledgerPath: resolvedLedgerPath,
@@ -762,6 +777,104 @@ export function openRevocationLedger({
       return appendEntries(entries)
     },
 
+    recordAccountDeletionRequested({
+      userId,
+      requestedAt = now(),
+      scheduledPurgeAt,
+      revokedSessionTokens = [],
+      revokedAdminTokenHashes = [],
+      keepStoredSessionToken = "",
+      wallCutoffMs = Date.now(),
+    }) {
+      const subjectHash = hashSubject(userId)
+      const entries = [
+        {
+          kind: REVOCATION_KIND.ACCOUNT_DELETION_REQUESTED,
+          subjectHash,
+          credentialHash: "",
+          effectiveAt: requestedAt,
+          expiresAt: scheduledPurgeAt,
+        },
+      ]
+      for (const token of revokedSessionTokens) {
+        if (token) {
+          entries.push({
+            kind: REVOCATION_KIND.SESSION_REVOKED,
+            subjectHash,
+            credentialHash: hashCredential(token),
+            effectiveAt: requestedAt,
+          })
+        }
+      }
+      entries.push({
+        kind: REVOCATION_KIND.USER_SESSIONS_REVOKED_BEFORE,
+        subjectHash,
+        credentialHash: "",
+        auxHash: keepStoredSessionToken ? hashCredential(keepStoredSessionToken) : "",
+        effectiveAt: wallCutoffMs,
+      })
+      for (const adminHash of revokedAdminTokenHashes) {
+        if (adminHash) {
+          entries.push({
+            kind: REVOCATION_KIND.ADMIN_SESSION_REVOKED,
+            subjectHash,
+            credentialHash: hashCredential(adminHash),
+            effectiveAt: requestedAt,
+          })
+        }
+      }
+      entries.push({
+        kind: REVOCATION_KIND.ADMIN_SESSIONS_REVOKED_BEFORE,
+        subjectHash,
+        credentialHash: "",
+        effectiveAt: requestedAt,
+      })
+      return appendEntries(entries)
+    },
+
+    recordAccountDeletionCanceled({ userId, effectiveAt = now() }) {
+      return appendEntries([
+        {
+          kind: REVOCATION_KIND.ACCOUNT_DELETION_CANCELED,
+          subjectHash: hashSubject(userId),
+          credentialHash: "",
+          effectiveAt,
+        },
+      ])
+    },
+
+    getLatestDeletionLifecycle(userId) {
+      assertOpen()
+      if (!userId) return { state: "none" }
+      const rows = listDeletionLifecycleBySubjectStmt.all(
+        hashSubject(userId),
+        REVOCATION_KIND.ACCOUNT_DELETED,
+        REVOCATION_KIND.ACCOUNT_DELETION_REQUESTED,
+        REVOCATION_KIND.ACCOUNT_DELETION_CANCELED,
+      )
+      if (!rows.length) return { state: "none" }
+
+      // Permanent deletion ALWAYS wins over any request/cancel history.
+      for (const row of rows) {
+        if (row.kind === REVOCATION_KIND.ACCOUNT_DELETED) {
+          return { state: "deleted", deletedAt: row.effectiveAt }
+        }
+      }
+
+      const latest = rows[rows.length - 1]
+      if (latest.kind === REVOCATION_KIND.ACCOUNT_DELETION_REQUESTED) {
+        return {
+          state: "pending",
+          requestedAt: latest.effectiveAt,
+          scheduledPurgeAt: latest.expiresAt,
+        }
+      }
+      if (latest.kind === REVOCATION_KIND.ACCOUNT_DELETION_CANCELED) {
+        return { state: "canceled", canceledAt: latest.effectiveAt }
+      }
+      return { state: "none" }
+    },
+
     isAccountDeleted(userId) {
       assertOpen()
       if (!userId) return false
@@ -776,6 +889,19 @@ export function openRevocationLedger({
           REVOCATION_KIND.ACCOUNT_DELETED,
           REVOCATION_KIND.SESSION_REVOKED,
           hashCredential(storedSessionToken),
+        ),
+      )
+    },
+
+    isSessionFromDeletedExpectedAccount(storedSessionToken, expectedUserId) {
+      assertOpen()
+      if (!storedSessionToken || !expectedUserId) return false
+      return Boolean(
+        checkSessionBelongsToDeletedExpectedAccountStmt.get(
+          REVOCATION_KIND.ACCOUNT_DELETED,
+          REVOCATION_KIND.SESSION_REVOKED,
+          hashCredential(storedSessionToken),
+          hashSubject(expectedUserId),
         ),
       )
     },
@@ -958,6 +1084,8 @@ export function verifyAndReplayRevocationLedger({
 
   const actions = {
     accountsPurged: 0,
+    deletionsRestored: 0,
+    deletionsCanceled: 0,
     passwordsRevoked: 0,
     sessionsRevoked: 0,
     adminSessionsRevoked: 0,
@@ -1006,18 +1134,50 @@ export function verifyAndReplayRevocationLedger({
       }
 
       const purgedUserIds = new Set()
+      // Track authoritative deletion lifecycle per subjectHash (seq ASC; permanent deletion always wins).
+      const deletionLifecycleBySubject = new Map()
 
       for (const entry of entries) {
         const matchedUser = entry.subjectHash ? usersBySubjectHash.get(entry.subjectHash) ?? null : null
 
         switch (entry.kind) {
           case REVOCATION_KIND.ACCOUNT_DELETED: {
+            if (entry.subjectHash) {
+              deletionLifecycleBySubject.set(entry.subjectHash, { state: "deleted" })
+            }
             if (matchedUser && !purgedUserIds.has(matchedUser.id)) {
               const removed = purgeUserFromMainDbTx(tx, matchedUser.id)
               if (removed) {
                 actions.accountsPurged += 1
               }
               purgedUserIds.add(matchedUser.id)
+            }
+            break
+          }
+
+          case REVOCATION_KIND.ACCOUNT_DELETION_REQUESTED: {
+            if (entry.subjectHash) {
+              const current = deletionLifecycleBySubject.get(entry.subjectHash)
+              if (current?.state !== "deleted" && Number.isFinite(entry.expiresAt)) {
+                deletionLifecycleBySubject.set(entry.subjectHash, {
+                  state: "pending",
+                  requestedAt: entry.effectiveAt,
+                  scheduledPurgeAt: entry.expiresAt,
+                })
+              }
+            }
+            break
+          }
+
+          case REVOCATION_KIND.ACCOUNT_DELETION_CANCELED: {
+            if (entry.subjectHash) {
+              const current = deletionLifecycleBySubject.get(entry.subjectHash)
+              if (current?.state !== "deleted") {
+                deletionLifecycleBySubject.set(entry.subjectHash, {
+                  state: "canceled",
+                  canceledAt: entry.effectiveAt,
+                })
+              }
             }
             break
           }
@@ -1198,6 +1358,61 @@ export function verifyAndReplayRevocationLedger({
 
           default:
             break
+        }
+      }
+
+      // Reconcile latest account deletion lifecycle (request / cancel) onto Main DB idempotently.
+      // Permanent deletion ("deleted") already won above and purged the user unconditionally.
+      for (const [subjectHash, lifecycle] of deletionLifecycleBySubject.entries()) {
+        if (lifecycle.state === "deleted") continue
+        const matchedUser = usersBySubjectHash.get(subjectHash)
+        if (!matchedUser || purgedUserIds.has(matchedUser.id)) continue
+
+        if (lifecycle.state === "canceled") {
+          const removed = tx
+            .delete(accountDeletions)
+            .where(eq(accountDeletions.userId, matchedUser.id))
+            .returning({ userId: accountDeletions.userId })
+            .get()
+          if (removed) {
+            actions.deletionsCanceled += 1
+          }
+        } else if (lifecycle.state === "pending") {
+          const existing = tx
+            .select({
+              requestedAt: accountDeletions.requestedAt,
+              scheduledPurgeAt: accountDeletions.scheduledPurgeAt,
+            })
+            .from(accountDeletions)
+            .where(eq(accountDeletions.userId, matchedUser.id))
+            .get()
+          if (
+            !existing ||
+            existing.requestedAt !== lifecycle.requestedAt ||
+            existing.scheduledPurgeAt !== lifecycle.scheduledPurgeAt
+          ) {
+            tx.insert(accountDeletions)
+              .values({
+                userId: matchedUser.id,
+                status: "pending",
+                requestedAt: lifecycle.requestedAt,
+                scheduledPurgeAt: lifecycle.scheduledPurgeAt,
+                exportDownloadedAt: null,
+                reason: "",
+                updatedAt: now(),
+              })
+              .onConflictDoUpdate({
+                target: accountDeletions.userId,
+                set: {
+                  status: "pending",
+                  requestedAt: lifecycle.requestedAt,
+                  scheduledPurgeAt: lifecycle.scheduledPurgeAt,
+                  updatedAt: now(),
+                },
+              })
+              .run()
+            actions.deletionsRestored += 1
+          }
         }
       }
 

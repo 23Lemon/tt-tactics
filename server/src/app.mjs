@@ -368,7 +368,8 @@ export function createApp({
     if (!authService) {
       return { ok: false, status: 503, error: "认证服务未配置，默认拒绝访问。" }
     }
-    const resolved = await authService.resolveSession(c.req.raw.headers)
+    const expectedAccountId = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+    const resolved = await authService.resolveSession(c.req.raw.headers, { expectedAccountId })
     if (resolved.headers) {
       appendResponseCookies(c, resolved.headers)
     }
@@ -378,6 +379,8 @@ export function createApp({
         status: 401,
         code: "ACCOUNT_DELETED",
         error: "该账号已注销并彻底清理，无法继续访问。",
+        deletedAccountMatchesExpected: Boolean(resolved.deletedAccountMatchesExpected),
+        deletedAccountId: resolved.deletedAccountMatchesExpected ? resolved.deletedAccountId : null,
       }
     }
     if (!resolved.session || !resolved.user) {
@@ -488,21 +491,41 @@ export function createApp({
 
     // Get session with live independent revocation ledger & 7-day deletion boundary enforcement
     if (pathname === "/api/auth/get-session" && method === "GET") {
-      const resolved = await authService.resolveSession(c.req.raw.headers)
+      const expectedAccountId = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const resolved = await authService.resolveSession(c.req.raw.headers, { expectedAccountId })
       if (resolved.headers) {
         appendResponseCookies(c, resolved.headers)
       }
       if (resolved.accountDeleted) {
         c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
-        return c.json({ session: null, user: null, accountDeleted: true }, 200)
+        return c.json(
+          {
+            session: null,
+            user: null,
+            accountDeleted: true,
+            deletedAccountMatchesExpected: Boolean(resolved.deletedAccountMatchesExpected),
+            deletedAccountId: resolved.deletedAccountMatchesExpected ? resolved.deletedAccountId : null,
+          },
+          200,
+        )
       }
       if (!resolved.session || !resolved.user) {
         return c.json(null, 200)
       }
       const deletionStatus = await authService.accountDeletion.getDeletionStatus(resolved.user.id)
       if (deletionStatus.status === "purged") {
+        const matched = Boolean(expectedAccountId && expectedAccountId === resolved.user.id)
         c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
-        return c.json({ session: null, user: null, accountDeleted: true }, 200)
+        return c.json(
+          {
+            session: null,
+            user: null,
+            accountDeleted: true,
+            deletedAccountMatchesExpected: matched,
+            deletedAccountId: matched ? expectedAccountId : null,
+          },
+          200,
+        )
       }
       return c.json(
         {
@@ -1197,7 +1220,16 @@ export function createApp({
     const authState = await resolveVerifiedAuthSession(c)
     if (!authState.ok) {
       return c.json(
-        { error: authState.error, ...(authState.code ? { code: authState.code } : {}) },
+        {
+          error: authState.error,
+          ...(authState.code ? { code: authState.code } : {}),
+          ...(authState.code === "ACCOUNT_DELETED"
+            ? {
+                deletedAccountMatchesExpected: Boolean(authState.deletedAccountMatchesExpected),
+                deletedAccountId: authState.deletedAccountMatchesExpected ? authState.deletedAccountId : null,
+              }
+            : {}),
+        },
         authState.status,
       )
     }
@@ -1438,7 +1470,17 @@ export function createApp({
     }
     const statusCheck = await authService.accountDeletion.getDeletionStatus(authUser.id)
     if (statusCheck.status === "purged") {
-      return c.json({ error: "该账号已注销并彻底清理。", code: "ACCOUNT_DELETED" }, 401)
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const matched = Boolean(expectedAccount && expectedAccount === authUser.id)
+      return c.json(
+        {
+          error: "该账号已注销并彻底清理。",
+          code: "ACCOUNT_DELETED",
+          deletedAccountMatchesExpected: matched,
+          deletedAccountId: matched ? authUser.id : null,
+        },
+        401,
+      )
     }
 
     const exported = authService.accountDeletion.buildFullAccountExport({
@@ -1458,7 +1500,17 @@ export function createApp({
     }
     const deletion = await authService.accountDeletion.getDeletionStatus(authUser.id)
     if (deletion.status === "purged") {
-      return c.json({ error: "该账号已注销并彻底清理。", code: "ACCOUNT_DELETED" }, 401)
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim() ?? ""
+      const matched = Boolean(expectedAccount && expectedAccount === authUser.id)
+      return c.json(
+        {
+          error: "该账号已注销并彻底清理。",
+          code: "ACCOUNT_DELETED",
+          deletedAccountMatchesExpected: matched,
+          deletedAccountId: matched ? authUser.id : null,
+        },
+        401,
+      )
     }
     return c.json({ deletion }, 200)
   })

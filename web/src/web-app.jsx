@@ -38,6 +38,11 @@ import {
 } from "./migration.mjs"
 import { createOfflineAccountStorage } from "./offline-account-storage.mjs"
 import {
+  resolveDeletedAccountSessionDecision,
+  shouldPurgeOnAuthMismatch,
+} from "./account-deletion-guard.mjs"
+import {
+  clearWebDrafts,
   createWebDraftStorage,
   publishAuthScopeChange,
   subscribeAuthScopeChanges,
@@ -2112,9 +2117,16 @@ export default function WebApp() {
     async ({ promptIfEligible = false, showSwitchNotice = false } = {}) => {
       const seq = ++sessionRequestSeq.current
       const previousUserId = activeUserIdRef.current
+      const lastBefore = readLastAccount()
+      const queriedAccountId =
+        previousUserId ||
+        (lastBefore && (lastBefore.active || lastBefore.expired) ? lastBefore.accountId : null)
 
       // Safely reconcile any deferred offline server sign-out WITHOUT revoking a newer account!
-      const pendingResolution = await reconcilePendingServerSignOut({ authClient })
+      const pendingResolution = await reconcilePendingServerSignOut({
+        authClient,
+        expectedAccountId: queriedAccountId,
+      })
       if (seq !== sessionRequestSeq.current) return pendingResolution.session
       if (pendingResolution.hadPending && pendingResolution.stillOffline) {
         activeUserIdRef.current = null
@@ -2126,7 +2138,7 @@ export default function WebApp() {
       const next =
         pendingResolution.hadPending && pendingResolution.session
           ? pendingResolution.session
-          : await authClient.getSession()
+          : await authClient.getSession(queriedAccountId ? { expectedAccountId: queriedAccountId } : undefined)
       if (seq !== sessionRequestSeq.current) return next
 
       // Offline reopen continuity: enforce persisted sessionExpiresAt (fail-closed if expired or missing)!
@@ -2221,21 +2233,73 @@ export default function WebApp() {
         return next
       }
 
-      // Account permanently deleted (7-day grace period completed): purge local cache & drafts cleanly!
+      // Account permanently deleted: ONLY purge local cache & drafts when the server
+      // cryptographically confirmed the deleted session belongs to the exact queried account
+      // AND this async response has not been superseded. Otherwise safely lock & preserve!
       if (next.status === "deleted") {
         const last = readLastAccount()
-        const deletedId = previousUserId || last?.accountId || null
-        if (deletedId) {
-          if (activeStorageRef.current?.accountId === deletedId) {
+        const decision = resolveDeletedAccountSessionDecision({
+          response: next,
+          queriedAccountId,
+          liveActiveAccountId: activeUserIdRef.current,
+          lastAccount: last,
+          requestSeq: seq,
+          currentSeq: sessionRequestSeq.current,
+        })
+
+        if (decision.action === "ignore_stale") {
+          return next
+        }
+
+        if (decision.action === "purge_confirmed" && decision.accountId) {
+          const confirmedId = decision.accountId
+          if (seq !== sessionRequestSeq.current) return next
+          if (activeStorageRef.current?.accountId === confirmedId) {
             await activeStorageRef.current.purgeLocalAccountData().catch(() => {})
           } else {
-            clearLastAccount(deletedId)
+            clearWebDrafts(confirmedId)
+            clearLastAccount(confirmedId)
             try {
-              const tempBackend = createIndexedDbAccountBackend({ accountId: deletedId })
+              const tempBackend = createIndexedDbAccountBackend({ accountId: confirmedId })
               await tempBackend.purgeAccountDatabase()
             } catch { /* ignore */ }
           }
+          if (seq !== sessionRequestSeq.current) return next
+          activeUserIdRef.current = null
+          setMigrationPrompt(null)
+          setSyncQueueModalOpen(false)
+          setTrashModalOpen(false)
+          setDeletionModalOpen(false)
+          setLogoutModalOpen(false)
+          setAccountDeletionState({ accountId: null, status: null })
+          setExpiredAccountNotice(null)
+          setAuthState({ status: "guest", user: null, session: null })
+          setBanner("该账号已完成注销彻底清理，已清除本机残留缓存并切回游客模式。")
+          await refreshGuestSnapshot()
+          return { status: "guest", user: null, session: null }
         }
+
+        // Unconfirmed / cross-account deleted cookie (e.g., Tab B switched to Account B which was deleted,
+        // while Tab A still holds Account A's unsynced local queue & drafts): NEVER purge Account A!
+        if (decision.action === "lock_and_preserve" && decision.accountId) {
+          const preserveId = decision.accountId
+          const pendingCount = await pauseAndCountExpiredAccount(preserveId)
+          if (seq !== sessionRequestSeq.current) return next
+          markAccountExpired(preserveId)
+          const preservedMeta = last?.accountId === preserveId ? last : null
+          setExpiredAccountNotice({
+            accountId: preserveId,
+            name: preservedMeta?.name ?? "",
+            email: preservedMeta?.email ?? "",
+            pendingCount,
+          })
+          setBanner(
+            pendingCount > 0
+              ? `检测到当前浏览器会话已切换或已失效，已安全锁定并完整保留原账号的 ${pendingCount} 条待补传实战与草稿，请重新登录原账号继续同步。`
+              : "检测到当前浏览器会话已切换或已失效，已安全锁定并保留原账号本机数据，请重新登录原账号。",
+          )
+        }
+
         activeUserIdRef.current = null
         setMigrationPrompt(null)
         setSyncQueueModalOpen(false)
@@ -2243,9 +2307,7 @@ export default function WebApp() {
         setDeletionModalOpen(false)
         setLogoutModalOpen(false)
         setAccountDeletionState({ accountId: null, status: null })
-        setExpiredAccountNotice(null)
         setAuthState({ status: "guest", user: null, session: null })
-        setBanner("该账号已完成注销彻底清理，已清除本机残留缓存并切回游客模式。")
         await refreshGuestSnapshot()
         return { status: "guest", user: null, session: null }
       }
@@ -2364,10 +2426,16 @@ export default function WebApp() {
   }, [banner])
 
   const handleAuthMismatch = useCallback((info) => {
+    const activeId = activeUserIdRef.current
+    const mismatchSeq = sessionRequestSeq.current
     setMigrationPrompt(null)
     setTrashModalOpen(false)
     setDeletionModalOpen(false)
-    if (info?.code === "ACCOUNT_DELETED" && activeStorageRef.current) {
+    if (
+      shouldPurgeOnAuthMismatch({ info, activeAccountId: activeId }) &&
+      activeStorageRef.current?.accountId === activeId &&
+      mismatchSeq === sessionRequestSeq.current
+    ) {
       void activeStorageRef.current.purgeLocalAccountData().catch(() => {})
     }
     void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })

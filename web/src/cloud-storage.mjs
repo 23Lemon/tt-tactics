@@ -146,7 +146,19 @@ export function createCloudStorage({
         (response.status === 401 && !REAUTH_ONLY_ERROR_CODES.has(payload?.code)) ||
         payload?.code === "ACCOUNT_MISMATCH"
       ) {
-        notifyAuthMismatch({ status: response.status, code: payload?.code ?? "UNAUTHORIZED", expectedAccount })
+        const deletedAccountConfirmed = Boolean(
+          payload?.code === "ACCOUNT_DELETED" &&
+            payload?.deletedAccountMatchesExpected === true &&
+            typeof payload?.deletedAccountId === "string" &&
+            payload.deletedAccountId.trim() === expectedAccount,
+        )
+        notifyAuthMismatch({
+          status: response.status,
+          code: payload?.code ?? "UNAUTHORIZED",
+          expectedAccount,
+          deletedAccountConfirmed,
+          deletedAccountId: deletedAccountConfirmed ? expectedAccount : null,
+        })
       }
       throw error
     }

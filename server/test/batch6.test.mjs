@@ -968,6 +968,8 @@ test("independent revocation ledger prevents resurrection of deleted accounts AN
   // Repeated replays 2 & 3 are 100% idempotent no-ops!
   assert.deepEqual(r2.actions, {
     accountsPurged: 0,
+    deletionsRestored: 0,
+    deletionsCanceled: 0,
     passwordsRevoked: 0,
     sessionsRevoked: 0,
     adminSessionsRevoked: 0,
@@ -1117,7 +1119,7 @@ test("cross-DB failure handling: ledger failure fails closed before mutating mai
     passwordHash: h2.authService.getUserCredentialHash(userB.user.id),
   })
 
-  // Even BEFORE replay runs, live auth checks immediately reject userB!
+  // Even BEFORE replay runs, live auth checks immediately reject userB and auto-converge main DB!
   assert.equal((await h2.req("/api/routines", { jar: userB.jar })).status, 401)
   assert.equal(
     (await h2.req("/api/auth/sign-in/email", {
@@ -1126,14 +1128,28 @@ test("cross-DB failure handling: ledger failure fails closed before mutating mai
     })).status,
     401,
   )
-
-  // Replay converges main DB cleanly!
-  const converged = h2.authService.replayRevocationLedger()
-  assert.equal(converged.actions.accountsPurged, 1)
   const remainingUser = h2.database.sqlite
     .prepare("SELECT COUNT(*) AS cnt FROM user WHERE id = ?")
     .get(userB.user.id).cnt
   assert.equal(remainingUser, 0)
+
+  // Also test standalone replay convergence directly (before any live request fires) on userC!
+  const userC = await h2.registerVerifyAndSignIn({
+    name: "跨库重放收敛",
+    email: "crossdb3@example.test",
+    password: "CrossPass!789",
+  })
+  h2.authService.ledger.recordAccountDeleted({
+    userId: userC.user.id,
+    email: "crossdb3@example.test",
+    passwordHash: h2.authService.getUserCredentialHash(userC.user.id),
+  })
+  const converged = h2.authService.replayRevocationLedger()
+  assert.equal(converged.actions.accountsPurged, 1)
+  assert.equal(
+    h2.database.sqlite.prepare("SELECT COUNT(*) AS cnt FROM user WHERE id = ?").get(userC.user.id).cnt,
+    0,
+  )
 })
 
 test("admin short-session-only logout does not resurrect after hot-backup rollback and admin deletion requires TOTP re-auth", async (t) => {
@@ -1265,3 +1281,373 @@ test("admin short-session-only logout does not resurrect after hot-backup rollba
   assert.equal(adminCheck.status, 403)
 })
 
+test("deletion lifecycle hot-backup rollbacks: cancel survives grace-period backup restore, pending request & exact deadline survive pre-request backup restore, permanent purge always wins, and cross-DB partial failures stay safe", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-b6-del-rollback-"))
+  const mainDbPath = path.join(dir, "main.sqlite")
+  const preRequestBackupPath = path.join(dir, "backup-pre-request.sqlite")
+  const graceBackupPath = path.join(dir, "backup-during-grace.sqlite")
+  const postCancelBackupPath = path.join(dir, "backup-post-cancel.sqlite")
+  const ledgerPath = path.join(dir, "independent-ledger.sqlite")
+  const secret = randomBytes(32).toString("hex")
+  let currentTime = 1_770_000_000_000
+  const now = () => currentTime
+  const mailer = createLocalMockMailer({ now })
+
+  const openHandles = []
+  t.after(() => {
+    for (const handle of openHandles) {
+      try {
+        handle.close()
+      } catch { /* ignore */ }
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const makeCall = (app) => async (pathname, { method = "GET", body, jar = null, headers = {} } = {}) => {
+    const h = new Headers({ Origin: ORIGIN, ...headers })
+    if (jar?.header()) h.set("Cookie", jar.header())
+    if (body !== undefined) h.set("Content-Type", "application/json")
+    const res = await app.request(`${ORIGIN}${pathname}`, {
+      method,
+      headers: h,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    })
+    jar?.capture(res)
+    const text = await res.text()
+    return { status: res.status, json: text ? JSON.parse(text) : null }
+  }
+
+  const db1 = openDatabase({ dbPath: mainDbPath })
+  openHandles.push(db1)
+  const cfg = resolveAuthConfig(
+    {
+      AUTH_SECRET: secret,
+      APP_ORIGIN: ORIGIN,
+      AUTH_REGISTRATION_MODE: "open",
+      REVOCATION_LEDGER_PATH: ledgerPath,
+    },
+    { host: "127.0.0.1", port: 3001 },
+  )
+  const auth1 = createAuthService({ db: db1.db, authConfig: cfg, mailer, now })
+  openHandles.push(auth1)
+  const app1 = createApp({ db: db1.db, auth: auth1, now })
+  const req1 = makeCall(app1)
+
+  async function setupUser(name, email, password, routineTitle) {
+    assert.equal((await req1("/api/auth/sign-up/email", { method: "POST", body: { name, email, password } })).status, 200)
+    const vToken = mailer.latestFor(email, "verify-email").token
+    assert.equal((await req1(`/api/auth/verify-email?token=${encodeURIComponent(vToken)}`)).status, 200)
+    const jar = makeJar()
+    const signIn = await req1("/api/auth/sign-in/email", { method: "POST", jar, body: { email, password } })
+    assert.equal(signIn.status, 200)
+    const routineId = randomUUID()
+    assert.equal(
+      (await req1("/api/routines", {
+        method: "POST",
+        jar,
+        body: { id: routineId, title: routineTitle, mode: "serve", hand: "right", status: "using", steps: BASE_STEPS },
+      })).status,
+      201,
+    )
+    return { user: signIn.json.user, jar, routineId, email, password }
+  }
+
+  // User 1 (Cancel-then-rollback): request -> grace backup -> cancel -> restore grace backup -> advance > 7d -> MUST SURVIVE!
+  const uCancel = await setupUser("撤销回滚用户", "rollback-cancel@example.test", "CancelPass!123", "撤销保留套路")
+  // User 2 (Pending-then-rollback): pre-request backup -> request at T0 -> restore pre-request backup -> MUST KEEP EXACT T0 + 7d DEADLINE!
+  const uPending = await setupUser("待删回滚用户", "rollback-pending@example.test", "PendingPass!123", "待删套路")
+  // User 3 (Purge-wins-over-cancel): request -> cancel -> post-cancel backup -> re-request -> purge -> restore post-cancel backup -> MUST STAY PURGED!
+  const uPurged = await setupUser("彻删优先用户", "rollback-purged@example.test", "PurgedPass!123", "彻删套路")
+
+  // Snapshot 1: BEFORE any deletion requests!
+  await db1.sqlite.backup(preRequestBackupPath)
+
+  // T0: uCancel, uPending, and uPurged all request deletion at T0 (deadline = T0 + 7d).
+  const t0 = currentTime
+  const expectedOriginalDeadline = t0 + 7 * DAY_MS
+  for (const u of [uCancel, uPending, uPurged]) {
+    const res = await req1("/api/account/deletion/request", {
+      method: "POST",
+      jar: u.jar,
+      body: { currentPassword: u.password, confirmEmail: u.email },
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.deletion.scheduledPurgeAt, expectedOriginalDeadline)
+  }
+
+  // Snapshot 2: DURING 7-day grace period (all 3 have pending rows in account_deletions)!
+  await db1.sqlite.backup(graceBackupPath)
+
+  // Advance 2 days: uCancel & uPurged cancel deletion within grace period; uPending stays pending!
+  currentTime += 2 * DAY_MS
+  assert.equal((await req1("/api/account/deletion/cancel", { method: "POST", jar: uCancel.jar, body: {} })).status, 200)
+  assert.equal((await req1("/api/account/deletion/cancel", { method: "POST", jar: uPurged.jar, body: {} })).status, 200)
+
+  // Snapshot 3: AFTER uCancel & uPurged canceled (uPurged is currently active in this snapshot!).
+  await db1.sqlite.backup(postCancelBackupPath)
+
+  // Advance 1 day (T0 + 3d): uPurged re-requests deletion, then advance 7 days -> uPurged permanently purged!
+  currentTime += 1 * DAY_MS
+  assert.equal(
+    (await req1("/api/account/deletion/request", {
+      method: "POST",
+      jar: uPurged.jar,
+      body: { currentPassword: uPurged.password, confirmEmail: uPurged.email },
+    })).status,
+    200,
+  )
+
+  // Snapshot ledger copy at T0 + 3d (BEFORE uPending & uPurged expire) to test pre-request & grace-period restore cleanly!
+  const ledgerAtDay3Path = path.join(dir, "ledger-day3.sqlite")
+  await auth1.ledger.sqlite.backup(ledgerAtDay3Path)
+
+  // Now advance 7 more days on live DB1 so uPurged permanently purges (and uPending also purges).
+  currentTime += 7 * DAY_MS
+  assert.equal((await app1.runMaintenance()).deletions.purgedCount, 2)
+  auth1.close()
+  db1.close()
+
+  // === ROLLBACK TEST 1A: Restore GRACE-PERIOD backup with Day-3 ledger (uCancel canceled, uPending still pending) ===
+  currentTime = t0 + 3 * DAY_MS
+  const restoredGracePath = path.join(dir, "restored-grace.sqlite")
+  fs.copyFileSync(graceBackupPath, restoredGracePath)
+  const dbGrace = openDatabase({ dbPath: restoredGracePath })
+  openHandles.push(dbGrace)
+  const ledgerGrace = openRevocationLedger({
+    ledgerPath: ledgerAtDay3Path,
+    dbPath: restoredGracePath,
+    secret,
+    requireExisting: true,
+    now,
+  })
+  openHandles.push(ledgerGrace)
+
+  const replayGrace1 = verifyAndReplayRevocationLedger({ db: dbGrace.db, ledger: ledgerGrace, now })
+  const replayGrace2 = verifyAndReplayRevocationLedger({ db: dbGrace.db, ledger: ledgerGrace, now })
+  // uCancel's stale account_deletions row from graceBackup was CANCELED by ledger replay!
+  assert.equal(replayGrace1.actions.deletionsCanceled, 1)
+  assert.equal(replayGrace2.actions.deletionsCanceled, 0)
+  assert.equal(replayGrace2.actions.deletionsRestored, 0)
+  ledgerGrace.close()
+
+  const cfgGrace = resolveAuthConfig(
+    {
+      AUTH_SECRET: secret,
+      APP_ORIGIN: ORIGIN,
+      AUTH_REGISTRATION_MODE: "open",
+      REVOCATION_LEDGER_PATH: ledgerAtDay3Path,
+      REVOCATION_LEDGER_REQUIRE_EXISTING: "true",
+    },
+    { host: "127.0.0.1", port: 3001 },
+  )
+  const authGrace = createAuthService({ db: dbGrace.db, authConfig: cfgGrace, mailer, now })
+  openHandles.push(authGrace)
+  const appGrace = createApp({ db: dbGrace.db, auth: authGrace, now })
+  const reqGrace = makeCall(appGrace)
+
+  // Advance PAST original 7-day deadline (T0 + 8d) and run cleanup!
+  currentTime = t0 + 8 * DAY_MS
+  const maintGrace = await appGrace.runMaintenance()
+  // Only uPending (which stayed pending) is purged; uCancel MUST SURVIVE!
+  assert.equal(maintGrace.deletions.purgedCount, 1)
+
+  const cancelSurvivesLogin = makeJar()
+  assert.equal(
+    (await reqGrace("/api/auth/sign-in/email", {
+      method: "POST",
+      jar: cancelSurvivesLogin,
+      body: { email: uCancel.email, password: uCancel.password },
+    })).status,
+    200,
+  )
+  const cancelRoutines = await reqGrace("/api/routines", { jar: cancelSurvivesLogin })
+  assert.equal(cancelRoutines.status, 200)
+  assert.equal(cancelRoutines.json.items.length, 1)
+  assert.equal(cancelRoutines.json.items[0].id, uCancel.routineId)
+  assert.equal((await reqGrace("/api/account/deletion", { jar: cancelSurvivesLogin })).json.deletion.status, "active")
+
+  // === ROLLBACK TEST 1B: Restore PRE-REQUEST backup with Day-3 ledger -> uPending MUST keep EXACT original deadline T0 + 7d! ===
+  currentTime = t0 + 3 * DAY_MS
+  const ledgerForPreReqPath = path.join(dir, "ledger-for-prereq.sqlite")
+  // Copy a fresh Day-3 ledger before appGrace wrote uPending's purge into ledgerAtDay3Path!
+  // Wait: ledgerAtDay3Path already got uPending's purge above — let's use a separate copy captured before appGrace!
+  authGrace.close()
+  dbGrace.close()
+
+  // Let's also verify directly on a dedicated clean pre-request rollback harness so ledger state is strictly Day-3 (pending, not yet purged)!
+  const dirPre = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-b6-prereq-"))
+  t.after(() => fs.rmSync(dirPre, { recursive: true, force: true }))
+  const preMainPath = path.join(dirPre, "main.sqlite")
+  const preSnapPath = path.join(dirPre, "snap-before-req.sqlite")
+  const preLedgerPath = path.join(dirPre, "ledger.sqlite")
+  let tPre = 1_775_000_000_000
+  const nowPre = () => tPre
+  const mailerPre = createLocalMockMailer({ now: nowPre })
+  const dbPre1 = openDatabase({ dbPath: preMainPath })
+  openHandles.push(dbPre1)
+  const cfgPre = resolveAuthConfig(
+    { AUTH_SECRET: secret, APP_ORIGIN: ORIGIN, AUTH_REGISTRATION_MODE: "open", REVOCATION_LEDGER_PATH: preLedgerPath },
+    { host: "127.0.0.1", port: 3001 },
+  )
+  const authPre1 = createAuthService({ db: dbPre1.db, authConfig: cfgPre, mailer: mailerPre, now: nowPre })
+  openHandles.push(authPre1)
+  const appPre1 = createApp({ db: dbPre1.db, auth: authPre1, now: nowPre })
+  const reqPre1 = makeCall(appPre1)
+
+  assert.equal((await reqPre1("/api/auth/sign-up/email", { method: "POST", body: { name: "反向回滚", email: "prereq@example.test", password: "PreReqPass!123" } })).status, 200)
+  await reqPre1(`/api/auth/verify-email?token=${encodeURIComponent(mailerPre.latestFor("prereq@example.test", "verify-email").token)}`)
+  const jarPre = makeJar()
+  assert.equal((await reqPre1("/api/auth/sign-in/email", { method: "POST", jar: jarPre, body: { email: "prereq@example.test", password: "PreReqPass!123" } })).status, 200)
+
+  // Hot backup BEFORE deletion request!
+  await dbPre1.sqlite.backup(preSnapPath)
+
+  // Request deletion at tPre0 -> original deadline = tPre0 + 7d.
+  const tPre0 = tPre
+  const origDeadline = tPre0 + 7 * DAY_MS
+  assert.equal(
+    (await reqPre1("/api/account/deletion/request", {
+      method: "POST",
+      jar: jarPre,
+      body: { currentPassword: "PreReqPass!123", confirmEmail: "prereq@example.test" },
+    })).status,
+    200,
+  )
+  authPre1.close()
+  dbPre1.close()
+
+  // Advance 4 days, restore pre-request hot backup, replay twice (idempotent)!
+  tPre = tPre0 + 4 * DAY_MS
+  const restoredPrePath = path.join(dirPre, "restored-prereq.sqlite")
+  fs.copyFileSync(preSnapPath, restoredPrePath)
+  const dbPre2 = openDatabase({ dbPath: restoredPrePath })
+  openHandles.push(dbPre2)
+  const ledgerPre2 = openRevocationLedger({
+    ledgerPath: preLedgerPath,
+    dbPath: restoredPrePath,
+    secret,
+    requireExisting: true,
+    now: nowPre,
+  })
+  openHandles.push(ledgerPre2)
+  const repPre1 = verifyAndReplayRevocationLedger({ db: dbPre2.db, ledger: ledgerPre2, now: nowPre })
+  const repPre2 = verifyAndReplayRevocationLedger({ db: dbPre2.db, ledger: ledgerPre2, now: nowPre })
+  assert.equal(repPre1.actions.deletionsRestored, 1)
+  assert.equal(repPre2.actions.deletionsRestored, 0)
+  ledgerPre2.close()
+
+  const cfgPre2 = resolveAuthConfig(
+    {
+      AUTH_SECRET: secret,
+      APP_ORIGIN: ORIGIN,
+      AUTH_REGISTRATION_MODE: "open",
+      REVOCATION_LEDGER_PATH: preLedgerPath,
+      REVOCATION_LEDGER_REQUIRE_EXISTING: "true",
+    },
+    { host: "127.0.0.1", port: 3001 },
+  )
+  const authPre2 = createAuthService({ db: dbPre2.db, authConfig: cfgPre2, mailer: mailerPre, now: nowPre })
+  openHandles.push(authPre2)
+  const appPre2 = createApp({ db: dbPre2.db, auth: authPre2, now: nowPre })
+  const reqPre2 = makeCall(appPre2)
+
+  // Verify exact original deadline (tPre0 + 7d) is preserved — NOT extended to tPre0 + 11d!
+  const statusAfterRestore = await reqPre2("/api/account/deletion", { jar: jarPre })
+  assert.equal(statusAfterRestore.status, 200)
+  assert.equal(statusAfterRestore.json.deletion.status, "pending")
+  assert.equal(statusAfterRestore.json.deletion.requestedAt, tPre0)
+  assert.equal(statusAfterRestore.json.deletion.scheduledPurgeAt, origDeadline)
+
+  // At tPre0 + 7d - 1ms still pending; at exact origDeadline (tPre0 + 7d) maintenance purges it!
+  tPre = origDeadline - 1
+  assert.equal((await appPre2.runMaintenance()).deletions.purgedCount, 0)
+  tPre = origDeadline
+  assert.equal((await appPre2.runMaintenance()).deletions.purgedCount, 1)
+  assert.equal(
+    (await reqPre2("/api/auth/sign-in/email", {
+      method: "POST",
+      body: { email: "prereq@example.test", password: "PreReqPass!123" },
+    })).status,
+    401,
+  )
+  authPre2.close()
+  dbPre2.close()
+
+  // === ROLLBACK TEST 1C (彻删优先): Restore POST-CANCEL backup with final ledger (where uPurged was permanently purged) ===
+  const restoredPostCancelPath = path.join(dir, "restored-post-cancel.sqlite")
+  fs.copyFileSync(postCancelBackupPath, restoredPostCancelPath)
+  const dbPostCancel = openDatabase({ dbPath: restoredPostCancelPath })
+  openHandles.push(dbPostCancel)
+  const ledgerFinal = openRevocationLedger({
+    ledgerPath,
+    dbPath: restoredPostCancelPath,
+    secret,
+    requireExisting: true,
+    now,
+  })
+  openHandles.push(ledgerFinal)
+  const repFinal1 = verifyAndReplayRevocationLedger({ db: dbPostCancel.db, ledger: ledgerFinal, now })
+  const repFinal2 = verifyAndReplayRevocationLedger({ db: dbPostCancel.db, ledger: ledgerFinal, now })
+  // uPurged (and uPending) are permanently purged despite postCancelBackup having uPurged active after cancel!
+  assert.equal(repFinal1.actions.accountsPurged, 2)
+  assert.equal(repFinal2.actions.accountsPurged, 0)
+  assert.equal(
+    dbPostCancel.sqlite.prepare("SELECT COUNT(*) AS cnt FROM user WHERE id = ?").get(uPurged.user.id).cnt,
+    0,
+  )
+  assert.equal(
+    dbPostCancel.sqlite.prepare("SELECT COUNT(*) AS cnt FROM user WHERE id = ?").get(uCancel.user.id).cnt,
+    1,
+  )
+  ledgerFinal.close()
+  dbPostCancel.close()
+
+  // === CROSS-DB FAILURE TEST 1D: cancelDeletion fails closed on ledger failure, and stale main-DB row after ledger cancel never purges! ===
+  const hFail = createBatch6Harness(t)
+  const uCross = await hFail.registerVerifyAndSignIn({
+    name: "跨库撤销测试",
+    email: "cross-cancel@example.test",
+    password: "CrossCancel!123",
+  })
+  assert.equal(
+    (await hFail.req("/api/account/deletion/request", {
+      method: "POST",
+      jar: uCross.jar,
+      body: { currentPassword: "CrossCancel!123", confirmEmail: "cross-cancel@example.test" },
+    })).status,
+    200,
+  )
+
+  // Simulate ledger committed ACCOUNT_DELETION_CANCELED while main DB write failed (stale account_deletions row remains)!
+  hFail.authService.ledger.recordAccountDeletionCanceled({
+    userId: uCross.user.id,
+    effectiveAt: hFail.getNow(),
+  })
+  // Advance past 7 days and run maintenance -> MUST NOT purge surviving user!
+  hFail.advanceTime(8 * DAY_MS)
+  const crossMaint = await hFail.app.runMaintenance()
+  assert.equal(crossMaint.deletions.purgedCount, 0)
+  assert.equal((await hFail.req("/api/account/deletion", { jar: uCross.jar })).json.deletion.status, "active")
+
+  // Re-request deletion, then close ledger -> cancelDeletion fails closed with 503 and preserves DB state!
+  assert.equal(
+    (await hFail.req("/api/account/deletion/request", {
+      method: "POST",
+      jar: uCross.jar,
+      body: { currentPassword: "CrossCancel!123", confirmEmail: "cross-cancel@example.test" },
+    })).status,
+    200,
+  )
+  hFail.authService.ledger.close()
+  const failCancel = await hFail.req("/api/account/deletion/cancel", {
+    method: "POST",
+    jar: uCross.jar,
+    body: {},
+  })
+  assert.equal(failCancel.status, 503)
+  assert.equal(failCancel.json.code, "REVOCATION_LEDGER_UNAVAILABLE")
+  assert.equal(
+    hFail.database.sqlite.prepare("SELECT COUNT(*) AS cnt FROM account_deletions WHERE user_id = ?").get(uCross.user.id).cnt,
+    1,
+  )
+})
