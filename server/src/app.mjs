@@ -963,7 +963,18 @@ export function createApp({
       if (!store) {
         return c.json({ error: "Internal Server Error" }, 500)
       }
-      c.set("owner", identity.userId.trim())
+      const resolvedOwner = identity.userId.trim()
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+      if (expectedAccount && expectedAccount !== resolvedOwner) {
+        return c.json(
+          {
+            error: "当前登录账号已切换，已阻止跨账号访问，请刷新后重试。",
+            code: "ACCOUNT_MISMATCH",
+          },
+          409,
+        )
+      }
+      c.set("owner", resolvedOwner)
       await next()
       return
     }
@@ -981,6 +992,17 @@ export function createApp({
     }
     if (!store) {
       return c.json({ error: "Internal Server Error" }, 500)
+    }
+
+    const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+    if (expectedAccount && expectedAccount !== authState.user.id) {
+      return c.json(
+        {
+          error: "当前登录账号已切换，已阻止跨账号访问，请刷新后重试。",
+          code: "ACCOUNT_MISMATCH",
+        },
+        409,
+      )
     }
 
     c.set("owner", authState.user.id)

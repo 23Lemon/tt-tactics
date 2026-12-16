@@ -122,7 +122,7 @@ export function titleSuggestion(item) {
   } catch { return "我的发接发套路" }
 }
 
-export function SaveRoutineDialog({ item, categories, accountSync = false, close, onSaved }) {
+export function SaveRoutineDialog({ item, categories, accountSync = false, storageCopy, close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [form, setForm] = useState(() => ({ title: item.title || titleSuggestion(item), category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
@@ -146,7 +146,7 @@ export function SaveRoutineDialog({ item, categories, accountSync = false, close
       <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
       <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="什么时候用这套球？下次想怎么改？"/></label>
-      <p className="routine-muted">{accountSync ? "保存后随当前 ChatGPT 账号同步。" : "保存在当前浏览器本地，换设备可在笔记本导出 JSON 备份。"}</p>
+      <p className="routine-muted">{storageCopy?.saveHint ?? (accountSync ? "保存后随当前 ChatGPT 账号同步。" : "保存在当前浏览器本地，换设备可在笔记本导出 JSON 备份。")}</p>
       {error && <p role="alert" className="routine-error">{error}</p>}
       <div className="routine-actions">{item.id && <button type="button" className="routine-button" disabled={busy || !form.title.trim()} onClick={() => save(true)}><Plus size={16}/>另存一条</button>}<button type="submit" className="routine-button routine-primary" disabled={busy || !form.title.trim()}><Bookmark size={16}/>{busy ? "正在保存…" : item.id ? "保存修改" : "保存新套路"}</button></div>
     </form>
@@ -244,14 +244,14 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
   )
 }
 
-export default function RoutineManager({ open, initialTarget, signIn, onBeforeSignIn, ...props }) {
+export default function RoutineManager({ open, initialTarget, signIn, storageCopy, onBeforeSignIn, ...props }) {
   if (signIn && !signIn.signedIn) return open ? (
     <SignInRoutineDialog saving={open === "save"} signInHref={signIn.href} onClose={props.onClose} onBeforeSignIn={onBeforeSignIn}/>
   ) : null
-  return <RoutineLibrary open={open} initialTarget={initialTarget} accountSync={Boolean(signIn)} {...props}/>
+  return <RoutineLibrary open={open} initialTarget={initialTarget} accountSync={Boolean(signIn)} storageCopy={storageCopy} {...props}/>
 }
 
-function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
+function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
   const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
   const [records, setRecords] = useState([])
@@ -375,7 +375,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onN
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} accountSync={accountSync} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} accountSync={accountSync} storageCopy={storageCopy} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()
@@ -398,7 +398,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, onClose, onOpen, onN
     <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
-          <p className="routine-muted">{accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。"}</p>
+          <p className="routine-muted">{storageCopy?.libraryHint ?? (accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。")}</p>
           <div className="notebook-directory-tools">
             <label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={e=>{ setSearch(e.target.value); if (selection) setSelection(new Set()) }} placeholder="搜索套路、技术或落点"/></label>
             <button ref={organizeButton} type="button" className="routine-button routine-primary notebook-organize"

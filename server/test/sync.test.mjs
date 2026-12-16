@@ -901,3 +901,72 @@ test("chunked UTF-8 body reading handles split multi-byte chars, enforces byte c
   assert.equal(unauthedRes.status, 401)
   assert.equal(unauthedRead, false)
 })
+
+test("X-TT-Expected-Account header blocks cross-account requests with 409 and never bypasses authentication", async (t) => {
+  const { database } = makeTempDb(t)
+  const unauthedApp = createApp({ db: database.db })
+  const authedApp = createApp({ db: database.db, getAuthenticatedUser: () => ({ userId: "user-real" }) })
+  const sampleRoutine = {
+    id: "99999999-9999-4999-8999-999999999999",
+    title: "防跨账号写入验证",
+    mode: "serve",
+    hand: "right",
+    myHand: "right",
+    status: "using",
+    category: "",
+    note: "",
+    steps: baseSteps,
+  }
+
+  // Unauthenticated request with X-TT-Expected-Account MUST still fail with 401
+  const noAuth = await unauthedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-real" },
+  })
+  assert.equal(noAuth.status, 401)
+
+  // Matching account passes
+  const matchGet = await authedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-real" },
+  })
+  assert.equal(matchGet.status, 200)
+
+  // Mismatched account is blocked with 409 ACCOUNT_MISMATCH across routines, import, and preferences
+  const mismatchGet = await authedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-other" },
+  })
+  assert.equal(mismatchGet.status, 409)
+  assert.equal((await mismatchGet.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchPost = await authedApp.request("/api/routines", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-TT-Expected-Account": "user-other" },
+    body: JSON.stringify(sampleRoutine),
+  })
+  assert.equal(mismatchPost.status, 409)
+  assert.equal((await mismatchPost.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchImport = await authedApp.request("/api/routines/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-TT-Expected-Account": "user-other" },
+    body: JSON.stringify({
+      importId: "88888888-8888-4888-8888-888888888888",
+      backup: exportRoutineLibrary([sampleRoutine]),
+    }),
+  })
+  assert.equal(mismatchImport.status, 409)
+  assert.equal((await mismatchImport.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchPrefs = await authedApp.request("/api/preferences", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-other" },
+  })
+  assert.equal(mismatchPrefs.status, 409)
+  assert.equal((await mismatchPrefs.json()).code, "ACCOUNT_MISMATCH")
+
+  // Ensure nothing was written to user-real
+  const verifyEmpty = await authedApp.request("/api/routines", { method: "GET" })
+  assert.equal((await verifyEmpty.json()).items.length, 0)
+})
