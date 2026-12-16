@@ -726,6 +726,195 @@ async function runBrowserOfflineIntegration() {
     assert.equal(cleanupCheck.draftServe, null)
     assert.equal(cleanupCheck.draftReceive, null)
     console.log("✔ 8. Cross-tab addition blocked DISCARD logout, two-step EXPORT required download + explicit confirmation, and final logout purged Account A completely")
+
+    // 9. ROUND-2 BROWSER REGRESSION A: Open offline page stays open past sessionExpiresAt -> auto-locks WITHOUT reload or click!
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A round-2" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "true"`), { label: "Account A signed in for round-2" })
+    // Populate Account A IndexedDB cache
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]'))`), { label: "r1 cached for round-2" })
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+
+    // Go offline, set sessionExpiresAt to now + 2200ms, reload offline ONCE, open Notebook, then DO NOT touch or reload!
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.eval(`(() => {
+      const last = JSON.parse(localStorage.getItem("tt-tactics:web:last-account:v1"));
+      last.sessionExpiresAt = Date.now() + 2200;
+      localStorage.setItem("tt-tactics:web:last-account:v1", JSON.stringify(last));
+    })()`)
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "true" && document.querySelector(".web-sync-strip")?.textContent?.includes("离线模式")`),
+      { label: "offline reopen valid before short expiry" },
+    )
+    // Open Notebook so cached routine is visibly open on screen!
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]'))`), { label: "r1 visibly open on offline page" })
+
+    // Wait passively (no clicks, no reload!) -> live timer MUST auto-lock the open page once sessionExpiresAt elapses!
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false" && !document.body.innerText.includes("主战一三板") && document.querySelector(".web-sync-strip")?.textContent?.includes("会话已过期")`),
+      { timeoutMs: 10_000, label: "open offline page auto-locked when sessionExpiresAt elapsed" },
+    )
+    console.log("✔ 9. Open offline page automatically locked and cleared cached UI as soon as sessionExpiresAt elapsed")
+
+    // 10. ROUND-2 BROWSER REGRESSION B: Slow /api/auth/sign-out during SYNC logout + concurrent sibling-tab write into IndexedDB & draft -> preserves new data, locks account, blocks offline reopen, and resumes on re-login!
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.send("Page.reload", {})
+    await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "true"`), { label: "Account A online for slow signOut test" })
+    await cdp.eval(`document.querySelector(".rally-library-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.notebook-dialog [data-routine-id="${r1Id}"]'))`), { label: "r1 cached before slow signOut" })
+    await cdp.eval(`document.querySelector('dialog.notebook-dialog .routine-icon-button')?.click()`)
+
+    // Wrap window.fetch to delay /api/auth/sign-out response AFTER server revokes cookie, and during that delay
+    // simulate a sibling tab inserting a new offline review into Account A's real IndexedDB + writing a new draft!
+    const slowRaceRoundId = "71000000-0000-4000-8000-000000000009"
+    await cdp.eval(`(() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const res = await origFetch(input, init);
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.includes("/api/auth/sign-out")) {
+          const dbName = "tt-tactics:web:account:" + encodeURIComponent("${accountA}") + ":v1";
+          await new Promise((resolve, reject) => {
+            const openReq = indexedDB.open(dbName, 1);
+            openReq.onsuccess = () => {
+              const db = openReq.result;
+              const tx = db.transaction("queue", "readwrite");
+              tx.objectStore("queue").put({
+                queueId: "round:${slowRaceRoundId}",
+                kind: "append_round",
+                accountId: "${accountA}",
+                routineId: "${r1Id}",
+                roundId: "${slowRaceRoundId}",
+                round: { id: "${slowRaceRoundId}", recordedAt: Date.now(), summary: "慢登出浏览器竞态新增实战", entries: [] },
+                routineSnapshot: null,
+                status: "pending",
+                submittedOnce: false,
+                submittedFingerprint: null,
+                attempts: 0,
+                nextRetryAt: 0,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                lastError: null,
+                lastStatus: null
+              });
+              tx.oncomplete = () => { db.close(); resolve(); };
+              tx.onerror = () => { db.close(); reject(tx.error); };
+            };
+            openReq.onerror = () => reject(openReq.error);
+          });
+          localStorage.setItem("tt-tactics:draft:v1:web:user:${accountA}:serve", ${JSON.stringify(completeDraftJson)});
+          await new Promise(r => setTimeout(r, 350));
+          window.fetch = origFetch;
+        }
+        return res;
+      };
+    })()`)
+
+    // Trigger SYNC logout in LogoutModal
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录（切回游客）")`), { label: "Account A modal for slow SYNC logout" })
+    await cdp.eval(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("退出登录（切回游客）")).click()`)
+    await waitFor(() => cdp.eval(`document.body.innerText.includes("退出登录前确认") && !document.querySelector('form.web-modal-body button[type="submit"]')?.disabled`), { label: "LogoutModal ready for slow SYNC" })
+    await cdp.eval(`document.querySelector('input[name="logout-mode"][value="sync_then_logout"]').click()`)
+    await cdp.eval(`document.querySelector('form.web-modal-body button[type="submit"]').click()`)
+
+    // Must detect change after server sign-out, lock Account A, preserve queue + draft, and forbid offline reopen!
+    await waitFor(
+      () =>
+        cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false" && document.querySelector(".web-sync-strip")?.textContent?.includes("会话已过期") && document.querySelector(".web-sync-strip")?.textContent?.includes("1 条待传实战已锁定保留")`),
+      { label: "slow SYNC logout locked Account A and preserved concurrent review" },
+    )
+    const slowPreserved = await cdp.eval(`(async () => {
+      const last = JSON.parse(localStorage.getItem("tt-tactics:web:last-account:v1") || "null");
+      const draftExists = Boolean(localStorage.getItem("tt-tactics:draft:v1:web:user:${accountA}:serve"));
+      const dbName = "tt-tactics:web:account:" + encodeURIComponent("${accountA}") + ":v1";
+      const queue = await new Promise((resolve, reject) => {
+        const req = indexedDB.open(dbName, 1);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction("queue", "readonly");
+          const all = tx.objectStore("queue").getAll();
+          all.onsuccess = () => { db.close(); resolve(all.result); };
+          all.onerror = () => { db.close(); reject(all.error); };
+        };
+        req.onerror = () => reject(req.error);
+      });
+      return { last, draftExists, queue };
+    })()`)
+    assert.equal(slowPreserved.last?.expired, true, "last-account MUST be marked expired")
+    assert.equal(slowPreserved.last?.active, false, "last-account MUST NOT remain active")
+    assert.equal(slowPreserved.draftExists, true, "Sibling tab draft MUST survive slow SYNC signOut")
+    assert.equal(slowPreserved.queue.length, 1, "Sibling tab queued review MUST survive slow SYNC signOut")
+    assert.equal(slowPreserved.queue[0].status, "auth_paused")
+
+    // Go offline and reload -> MUST remain locked (forbids offline reopen of revoked session!)
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.send("Page.reload", {})
+    await waitFor(
+      () => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false" && document.querySelector(".web-sync-strip")?.textContent?.includes("1 条待传实战已锁定保留")`),
+      { label: "offline reopen forbidden after locked slow signOut" },
+    )
+
+    // Go online and re-login Account A -> preserved sibling-tab review auto-flushes to SQLite!
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.eval(`document.querySelector(".web-account-button").click()`)
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "re-login modal after slow signOut" })
+    await cdp.eval(`(() => {
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
+    })()`)
+    await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+    await waitFor(
+      () =>
+        cdp.eval(`(async () => {
+          const res = await fetch("/api/routines", { credentials: "same-origin" });
+          if (!res.ok) return false;
+          const data = await res.json();
+          const item = data.items.find(i => i.id === "${r1Id}");
+          return item?.reviews?.some(r => r.id === "${slowRaceRoundId}") || false;
+        })()`),
+      { label: "re-login flushed preserved review from slow signOut race" },
+    )
+    console.log("✔ 10. Slow SYNC signOut preserved sibling-tab IndexedDB review & draft, locked offline reopen, and auto-flushed upon re-login")
     console.log("ALL REAL BROWSER OFFLINE REOPEN INTEGRATION CHECKS PASSED!")
   } finally {
     await chrome.close()

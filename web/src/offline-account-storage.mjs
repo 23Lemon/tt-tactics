@@ -3,14 +3,20 @@ import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from ".
 import { exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import {
   QUEUE_STATUS,
+  computeQueueListFingerprint,
   computeQueueRoundFingerprint,
   createIndexedDbAccountBackend,
   isQueueItemFrozenForEdit,
 } from "./account-cache.mjs"
-import { clearLastAccount } from "./account-session-store.mjs"
+import { clearLastAccount, markAccountExpired } from "./account-session-store.mjs"
 import { createCloudStorage, isAuthFailureError, isTransientNetworkError } from "./cloud-storage.mjs"
 import { canonicalStringify, deriveDeterministicUuid, sha256Hex } from "./guest-store.mjs"
-import { clearWebDrafts, inspectWebDrafts } from "./scoped-drafts.mjs"
+import {
+  clearWebDrafts,
+  clearWebDraftsIfUnchanged,
+  inspectWebDrafts,
+  verifyWebDraftsMatch,
+} from "./scoped-drafts.mjs"
 
 const DEFAULT_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000]
 const DEFAULT_MAX_AUTO_ATTEMPTS = 5
@@ -217,6 +223,7 @@ export function createOfflineAccountStorage({
   const channelName = `tt-tactics:web:offline-account:${expectedAccount}`
   const accountLockName = `tt-tactics:web:account-op:${expectedAccount}`
   const accountLockKey = `tt-tactics:web:account-op-lock:v1:${expectedAccount}`
+  const accountWriteLockName = `tt-tactics:web:account-write:${expectedAccount}`
 
   const backend = accountBackend ?? createIndexedDbAccountBackend({ accountId: expectedAccount })
   const cloud =
@@ -382,6 +389,18 @@ export function createOfflineAccountStorage({
         if (current?.token === token) storage?.removeItem(accountLockKey)
       } catch { /* Ignore cleanup failure. */ }
     }
+  }
+
+  async function withAccountWriteLock(task) {
+    const locks = getLocks()
+    if (locks && typeof locks.request === "function") {
+      let result
+      await locks.request(accountWriteLockName, async () => {
+        result = await task()
+      })
+      return result
+    }
+    return task()
   }
 
   async function runFlushPassUnlocked({ manual = false, resumeAuthPaused = false } = {}) {
@@ -674,29 +693,32 @@ export function createOfflineAccountStorage({
     const routineSnapshot = sanitizeRoutineSnapshot(targetRoutine)
     const queueId = queueIdForRound(round.id)
 
-    const existingQueueItem = await backend.getQueueItem(queueId)
-    assertActive()
-    if (!existingQueueItem) {
-      const timestamp = now()
-      await backend.putQueueItem({
-        queueId,
-        kind: "append_round",
-        accountId: expectedAccount,
-        routineId,
-        roundId: round.id,
-        round,
-        routineSnapshot,
-        status: QUEUE_STATUS.PENDING,
-        submittedOnce: false,
-        submittedFingerprint: null,
-        attempts: 0,
-        nextRetryAt: 0,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        lastError: null,
-        lastStatus: null,
-      })
-    }
+    await withAccountWriteLock(async () => {
+      assertSessionNotKnownExpired()
+      const existingQueueItem = await backend.getQueueItem(queueId)
+      assertActive()
+      if (!existingQueueItem) {
+        const timestamp = now()
+        await backend.putQueueItem({
+          queueId,
+          kind: "append_round",
+          accountId: expectedAccount,
+          routineId,
+          roundId: round.id,
+          round,
+          routineSnapshot,
+          status: QUEUE_STATUS.PENDING,
+          submittedOnce: false,
+          submittedFingerprint: null,
+          attempts: 0,
+          nextRetryAt: 0,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          lastError: null,
+          lastStatus: null,
+        })
+      }
+    })
     assertActive()
     notifyLocalChange()
     await emitSyncState()
@@ -1063,6 +1085,7 @@ export function createOfflineAccountStorage({
     }
 
     const exportBlockers = buildExportBlockers({ orphanWithoutSnapshotCount, draftsInfo })
+    const queueFingerprint = computeQueueListFingerprint(queueItems)
     const snapshotHash = await computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo)
 
     return {
@@ -1073,6 +1096,7 @@ export function createOfflineAccountStorage({
       exportBlockers,
       canExportCompletely: exportBlockers.length === 0,
       hasUnsynced: syncStatus.totalCount > 0 || draftsInfo.hasUnsaved,
+      queueFingerprint,
       snapshotHash,
     }
   }
@@ -1200,6 +1224,95 @@ export function createOfflineAccountStorage({
     cloud.dispose?.()
   }
 
+  /**
+   * Atomically verify drafts + IndexedDB queue against expected baseline and purge ONLY IF unchanged.
+   * - Serialized across tabs with saveRoundReview enqueue via accountWriteLock (navigator.locks).
+   * - IndexedDB check + clear executes in ONE single atomic readwrite transaction (purgeIfQueueMatches).
+   * - Drafts check + clear executes synchronously via clearWebDraftsIfUnchanged.
+   * - Disposes this storage handle before deleting DB so no delayed in-flight response can write back.
+   */
+  async function purgeLocalAccountDataIfUnchanged({
+    expectedQueueFingerprint,
+    expectedRawDrafts = {},
+  } = {}) {
+    const storage = getLocalStorage()
+    return withAccountWriteLock(async () => {
+      const preDraftCheck = verifyWebDraftsMatch(expectedAccount, expectedRawDrafts, storage)
+      if (!preDraftCheck.matched) {
+        return {
+          purged: false,
+          queueChanged: false,
+          draftsChanged: true,
+          changedModes: preDraftCheck.changedModes,
+        }
+      }
+
+      const idbCheck = await backend.purgeIfQueueMatches(expectedQueueFingerprint)
+      if (!idbCheck.cleared) {
+        return {
+          purged: false,
+          queueChanged: true,
+          draftsChanged: false,
+          queueCount: idbCheck.queueCount,
+        }
+      }
+
+      const draftClear = clearWebDraftsIfUnchanged(expectedAccount, expectedRawDrafts, storage)
+      if (!draftClear.cleared) {
+        return {
+          purged: false,
+          queueChanged: false,
+          draftsChanged: true,
+          changedModes: draftClear.changedModes,
+        }
+      }
+
+      dispose()
+      clearLastAccount(expectedAccount, storage)
+      await backend.deleteAccountDatabase()
+      return {
+        purged: true,
+        queueChanged: false,
+        draftsChanged: false,
+      }
+    })
+  }
+
+  /**
+   * Lock the local account after server sign-out succeeded while local changes were detected:
+   * - Preserves all queued reviews (paused as AUTH_PAUSED) and local drafts untouched.
+   * - Marks lastAccount expired (forbids offline reopen of old session).
+   * - Immediately disposes this storage handle so no delayed HTTP response can write back.
+   */
+  async function lockLocalAccountAfterSignOut(
+    reason = "服务端会话已登出，退出期间检测到新增本机变更；待传实战与草稿已锁定保留，请重新登录原账号。",
+  ) {
+    const storage = getLocalStorage()
+    markAccountExpired(expectedAccount, storage, now)
+    let pendingCount = 0
+    try {
+      const items = await backend.listQueue()
+      pendingCount = items.length
+      for (const item of items) {
+        if (
+          item.status === QUEUE_STATUS.PENDING ||
+          item.status === QUEUE_STATUS.SYNCING ||
+          item.status === QUEUE_STATUS.RETRYING
+        ) {
+          await backend.updateQueueItem(item.queueId, (current) => ({
+            ...current,
+            status: QUEUE_STATUS.AUTH_PAUSED,
+            lastError: reason,
+            lastStatus: 401,
+            updatedAt: now(),
+          }))
+        }
+      }
+    } catch { /* Preserve whatever is in IndexedDB without deleting. */ }
+    dispose()
+    return { pendingCount }
+  }
+
   async function purgeLocalAccountData() {
     dispose()
     const storage = getLocalStorage()
@@ -1274,6 +1387,8 @@ export function createOfflineAccountStorage({
     discardQueueItems,
     discardDeletedRoutineGroup,
     withAccountExclusiveLock,
+    purgeLocalAccountDataIfUnchanged,
+    lockLocalAccountAfterSignOut,
     purgeLocalAccountData,
     pauseQueueForAuthExpiry,
     dispose,

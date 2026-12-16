@@ -26,6 +26,20 @@ export function computeQueueRoundFingerprint(round) {
   return canonicalStringify(round)
 }
 
+export function computeQueueListFingerprint(queueItems = []) {
+  const sorted = sortQueue(Array.isArray(queueItems) ? queueItems : [])
+  return canonicalStringify(
+    sorted.map((q) => ({
+      queueId: q.queueId,
+      routineId: q.routineId,
+      roundId: q.roundId,
+      status: q.status,
+      round: q.round,
+      hasSnapshot: Boolean(q.routineSnapshot),
+    })),
+  )
+}
+
 export function isQueueItemFrozenForEdit(entry) {
   if (!entry || typeof entry !== "object") return false
   return (
@@ -387,20 +401,38 @@ export function createIndexedDbAccountBackend({
       })
     },
 
-    async purgeAccountDatabase() {
-      try {
-        await runTransaction(
-          [ACCOUNT_ROUTINES_STORE, ACCOUNT_QUEUE_STORE, ACCOUNT_META_STORE],
-          "readwrite",
-          ({ routines, queue, meta }, { setResult }) => {
-            routines.clear()
-            queue.clear()
-            meta.clear()
-            setResult(true)
-          },
-        )
-      } catch { /* Database may not exist yet. */ }
+    /**
+     * Single-transaction atomic check-and-clear over [routines, queue, meta]:
+     * Reads queue.getAll() inside the same readwrite transaction as clear(), so no sibling tab
+     * can slip a new review into queue between verification and clearing!
+     */
+    purgeIfQueueMatches(expectedQueueFingerprint) {
+      return runTransaction(
+        [ACCOUNT_ROUTINES_STORE, ACCOUNT_QUEUE_STORE, ACCOUNT_META_STORE],
+        "readwrite",
+        ({ routines, queue, meta }, { setResult, fail }) => {
+          const req = queue.getAll()
+          req.onsuccess = () => {
+            try {
+              const valid = (req.result ?? []).map((entry) => validateQueueOwnership(expectedAccount, entry))
+              const liveFingerprint = computeQueueListFingerprint(valid)
+              if (liveFingerprint !== expectedQueueFingerprint) {
+                setResult({ cleared: false, queueChanged: true, queueCount: valid.length })
+                return
+              }
+              routines.clear()
+              queue.clear()
+              meta.clear()
+              setResult({ cleared: true, queueChanged: false, queueCount: 0 })
+            } catch (error) {
+              fail(error)
+            }
+          }
+        },
+      )
+    },
 
+    async deleteAccountDatabase() {
       for (const db of openConnections) {
         try {
           db.close()
@@ -420,6 +452,22 @@ export function createIndexedDbAccountBackend({
           resolve(false)
         }
       })
+    },
+
+    async purgeAccountDatabase() {
+      try {
+        await runTransaction(
+          [ACCOUNT_ROUTINES_STORE, ACCOUNT_QUEUE_STORE, ACCOUNT_META_STORE],
+          "readwrite",
+          ({ routines, queue, meta }, { setResult }) => {
+            routines.clear()
+            queue.clear()
+            meta.clear()
+            setResult(true)
+          },
+        )
+      } catch { /* Database may not exist yet. */ }
+      return this.deleteAccountDatabase()
     },
   }
 }
@@ -592,6 +640,24 @@ export function createMemoryAccountBackendFactory() {
             }
           }
           return count
+        },
+        async purgeIfQueueMatches(expectedQueueFingerprint) {
+          const bucket = getBucket(dbName)
+          const valid = [...bucket.queue.values()].map((entry) =>
+            validateQueueOwnership(expectedAccount, structuredClone(entry)),
+          )
+          const liveFingerprint = computeQueueListFingerprint(valid)
+          if (liveFingerprint !== expectedQueueFingerprint) {
+            return { cleared: false, queueChanged: true, queueCount: valid.length }
+          }
+          bucket.routines.clear()
+          bucket.queue.clear()
+          bucket.meta.clear()
+          return { cleared: true, queueChanged: false, queueCount: 0 }
+        },
+        async deleteAccountDatabase() {
+          databases.delete(dbName)
+          return true
         },
         async purgeAccountDatabase() {
           databases.delete(dbName)

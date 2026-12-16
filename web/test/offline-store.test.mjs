@@ -1219,3 +1219,218 @@ test("blocker 3 regression: sessionExpiresAt locks offline access when expired, 
   assert.equal(backendFactory.hasDatabase("user-a"), false)
   assert.equal(readLastAccount(local)?.accountId, "user-b", "Account B active metadata must remain intact!")
 })
+
+test("round-2 regression: slow signOut race across SYNC, EXPORT, and DISCARD preserves sibling-tab review/draft, locks account against offline reopen, and drops delayed responses", async () => {
+  // Case A: SYNC mode + slow signOut + sibling tab adds new review AND a delayed GET response arrives after lock
+  {
+    const local = memoryStorage()
+    const backendFactory = createMemoryAccountBackendFactory()
+    const rA = makeRoutine("serve", "慢登出SYNC竞态套路")
+    const backendA = backendFactory.createForAccount("user-slow-sync")
+    await backendA.replaceRoutines([rA], Date.now())
+    writeActiveAccount(
+      { id: "user-slow-sync", name: "慢测甲", email: "slow-sync@example.test" },
+      { expiresAt: Date.now() + 3600_000 },
+      local,
+    )
+
+    let releaseDelayedList
+    const delayedListPromise = new Promise((resolve) => {
+      releaseDelayedList = resolve
+    })
+    let listCallCount = 0
+    const cloudTab1 = createCloudStorage({
+      accountId: "user-slow-sync",
+      fetchImpl: async (url, init) => {
+        if (init?.method === "PATCH") {
+          return new Response(JSON.stringify({ reviews: [JSON.parse(init.body).round] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        listCallCount += 1
+        return delayedListPromise
+      },
+      targetWindow: () => null,
+      targetDocument: () => null,
+      BroadcastChannelImpl: () => undefined,
+    })
+
+    const tab1 = createOfflineAccountStorage({
+      accountId: "user-slow-sync",
+      cloudStorage: cloudTab1,
+      accountBackend: backendA,
+      getLocalStorage: () => local,
+      getLocks: () => null,
+      targetWindow: () => null,
+      targetDocument: () => null,
+      BroadcastChannelImpl: () => undefined,
+      isNavigatorOnline: () => false, // enqueue without auto-flush first
+    })
+
+    // Seed initial review queued before SYNC logout
+    await tab1.saveRoundReview(rA.id, {
+      id: "51000000-0000-4000-8000-000000000001",
+      recordedAt: 1700003000000,
+      summary: "同步前已有实战",
+      entries: [],
+    })
+
+    // Tab 2 shares the same account backend
+    const tab2 = createOfflineAccountStorage({
+      accountId: "user-slow-sync",
+      cloudStorage: makeFakeCloud({ accountId: "user-slow-sync", initialRoutines: [rA], online: false }),
+      accountBackend: backendA,
+      getLocalStorage: () => local,
+      getLocks: () => null,
+      targetWindow: () => null,
+      targetDocument: () => null,
+      BroadcastChannelImpl: () => undefined,
+      isNavigatorOnline: () => false,
+    })
+
+    // Start a delayed in-flight GET /api/routines on Tab 1
+    const delayedFetch = tab1.listRoutines()
+    assert.equal(listCallCount, 1)
+
+    // Slow signOut gate: server signs out, but response is delayed while Tab 2 writes a new review!
+    let releaseSignOut
+    const signOutGate = new Promise((resolve) => {
+      releaseSignOut = resolve
+    })
+    let signOutStarted
+    const signOutStartedPromise = new Promise((resolve) => {
+      signOutStarted = resolve
+    })
+    const slowAuthClient = {
+      async signOut({ expectedAccountId }) {
+        assert.equal(expectedAccountId, "user-slow-sync")
+        signOutStarted()
+        await signOutGate
+      },
+    }
+
+    const snapBefore = await tab1.inspectUnsyncedChanges()
+    const publishedEvents = []
+    class FakeBC {
+      postMessage(msg) { publishedEvents.push(msg) }
+      close() {}
+    }
+
+    const logoutPromise = executeProtectedLogout({
+      mode: LOGOUT_MODES.SYNC,
+      accountId: "user-slow-sync",
+      expectedSnapshotHash: snapBefore.snapshotHash,
+      offlineStorage: tab1,
+      authClient: slowAuthClient,
+      storage: local,
+      BroadcastChannelImpl: FakeBC,
+    })
+
+    // Wait until flush finished and signOut is in-flight, then Tab 2 adds a brand-new review!
+    await signOutStartedPromise
+    const newRoundId = "51000000-0000-4000-8000-000000000002"
+    await tab2.saveRoundReview(rA.id, {
+      id: newRoundId,
+      recordedAt: 1700003010000,
+      summary: "慢登出期间标签2新增实战",
+      entries: [],
+    })
+
+    // Now release the slow signOut 200 response!
+    releaseSignOut()
+    await assert.rejects(
+      () => logoutPromise,
+      (err) => err.code === "LOCAL_STATE_CHANGED_AFTER_SIGNOUT" && err.serverSignedOut === true && err.pendingCount === 1,
+    )
+
+    // Verify Tab 2's new review was NOT purged and is paused as AUTH_PAUSED!
+    const remainingQueue = await backendA.listQueue()
+    assert.equal(remainingQueue.length, 1)
+    assert.equal(remainingQueue[0].roundId, newRoundId)
+    assert.equal(remainingQueue[0].status, "auth_paused")
+
+    // Verify account is marked expired -> offline reopen FORBIDDEN!
+    const lastAfter = readLastAccount(local)
+    assert.equal(lastAfter.active, false)
+    assert.equal(lastAfter.expired, true)
+    assert.equal(isLastAccountSessionExpired(lastAfter, Date.now()), true)
+    assert.ok(publishedEvents.some((e) => e.reason === "session-expired" && e.previousAccountId === "user-slow-sync"))
+
+    // Verify delayed GET response arriving AFTER lock is dropped and does NOT overwrite cache!
+    releaseDelayedList(
+      new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    await assert.rejects(() => delayedFetch, (err) => err.code === "SESSION_DISPOSED")
+    assert.equal((await backendA.readRoutines()).length, 1, "Delayed response must NOT overwrite cached routines!")
+    tab2.dispose()
+  }
+
+  // Case B: SYNC, EXPORT, and DISCARD + slow signOut + Tab 2 writes draft during signOut -> draft preserved & account locked!
+  for (const mode of [LOGOUT_MODES.SYNC, LOGOUT_MODES.EXPORT, LOGOUT_MODES.DISCARD]) {
+    const accountId = `user-slow-draft-${mode}`
+    const local = memoryStorage()
+    const backendFactory = createMemoryAccountBackendFactory()
+    const rA = makeRoutine("serve", `慢登出草稿竞态-${mode}`)
+    const backendA = backendFactory.createForAccount(accountId)
+    await backendA.replaceRoutines([rA], Date.now())
+    writeActiveAccount({ id: accountId, name: "草稿测", email: `${mode}@example.test` }, { expiresAt: Date.now() + 3600_000 }, local)
+
+    const store = createOfflineAccountStorage({
+      accountId,
+      cloudStorage: makeFakeCloud({ accountId, initialRoutines: [rA], online: true }),
+      accountBackend: backendA,
+      getLocalStorage: () => local,
+      getLocks: () => null,
+      targetWindow: () => null,
+      targetDocument: () => null,
+      BroadcastChannelImpl: () => undefined,
+      isNavigatorOnline: () => true,
+    })
+
+    let releaseSignOut
+    const signOutGate = new Promise((resolve) => { releaseSignOut = resolve })
+    let signOutStarted
+    const signOutStartedPromise = new Promise((resolve) => { signOutStarted = resolve })
+    const slowAuth = {
+      async signOut() {
+        signOutStarted()
+        await signOutGate
+      },
+    }
+
+    let snapshotHash
+    if (mode === LOGOUT_MODES.EXPORT) {
+      const receipt = await prepareLogoutExport({ offlineStorage: store, onDownloadBackup: () => {} })
+      snapshotHash = receipt.snapshotHash
+    } else {
+      snapshotHash = (await store.inspectUnsyncedChanges()).snapshotHash
+    }
+
+    const logoutPromise = executeProtectedLogout({
+      mode,
+      accountId,
+      expectedSnapshotHash: snapshotHash,
+      confirmedExportSaved: mode === LOGOUT_MODES.EXPORT,
+      offlineStorage: store,
+      authClient: slowAuth,
+      storage: local,
+      BroadcastChannelImpl: undefined,
+    })
+
+    await signOutStartedPromise
+    // Sibling tab writes a new draft during slow signOut!
+    createWebDraftStorage(accountId, () => local).store("serve", createDraft("serve"), makeDraft("serve"))
+    releaseSignOut()
+
+    await assert.rejects(
+      () => logoutPromise,
+      (err) => err.code === "LOCAL_STATE_CHANGED_AFTER_SIGNOUT" && err.serverSignedOut === true,
+    )
+    assert.equal(inspectWebDrafts(accountId, local).hasUnsaved, true, `${mode}: sibling tab draft MUST survive slow signOut`)
+    assert.equal(isLastAccountSessionExpired(readLastAccount(local), Date.now()), true, `${mode}: account MUST be locked against offline reopen`)
+  }
+})

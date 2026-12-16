@@ -419,3 +419,136 @@ test("Batch 5 E2E: offline reopen, persistent review queue, lost-response dedup,
   assert.equal(inspectWebDrafts(accountA, local).hasUnsaved, false)
   assert.equal((await authClient.getSession()).status, "guest")
 })
+
+test("Batch 5 E2E round-2: slow signOut during SYNC logout preserves concurrent sibling-tab review & draft, locks account on real Better Auth revocation, and resumes on re-login", async (t) => {
+  const { app, authService, mailer } = setupFullstackServer(t)
+  const invite = authService.invites.createInvite({ maxUses: 2, expiresInMs: 60_000, label: "b5-slow-signout" })
+  const jar = makeCookieJar()
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+
+  let holdSignOutResponse = false
+  let releaseSignOutResponse
+  let signOutHitServer
+  const signOutHitServerPromise = new Promise((resolve) => {
+    signOutHitServer = resolve
+  })
+
+  const fetchImpl = async (input, init = {}) => {
+    const url = typeof input === "string" && input.startsWith("/") ? `${ORIGIN}${input}` : String(input)
+    const headers = new Headers(init.headers ?? {})
+    headers.set("Origin", ORIGIN)
+    if (jar.header()) headers.set("Cookie", jar.header())
+    const response = await app.request(url, { ...init, headers })
+    jar.capture(response)
+    if (holdSignOutResponse && url.includes("/api/auth/sign-out")) {
+      holdSignOutResponse = false
+      signOutHitServer()
+      await new Promise((resolve) => {
+        releaseSignOutResponse = resolve
+      })
+    }
+    return response
+  }
+
+  const authClient = createAuthClient({ fetchImpl })
+  await registerAndVerify(authClient, fetchImpl, mailer, invite.code, {
+    name: "慢登出端到端",
+    email: "b5-slow@example.test",
+    password: "StrongPassword!123",
+  })
+
+  const sessionA = await authClient.signIn({ email: "b5-slow@example.test", password: "StrongPassword!123" })
+  const accountA = sessionA.user.id
+  writeActiveAccount(sessionA.user, sessionA.session, local)
+  const backendA = backendFactory.createForAccount(accountA)
+
+  const makeStore = (onlineFlag = true) =>
+    createOfflineAccountStorage({
+      accountId: accountA,
+      cloudStorage: createCloudStorage({
+        accountId: accountA,
+        fetchImpl,
+        targetWindow: () => null,
+        targetDocument: () => null,
+        BroadcastChannelImpl: () => undefined,
+      }),
+      accountBackend: backendA,
+      getLocalStorage: () => local,
+      getLocks: () => null,
+      targetWindow: () => null,
+      targetDocument: () => null,
+      BroadcastChannelImpl: () => undefined,
+      isNavigatorOnline: () => onlineFlag,
+    })
+
+  const tab1 = makeStore(true)
+  const r1 = await tab1.saveRoutine(makeRoutineInput("serve", "慢登出E2E套路"))
+  await tab1.listRoutines()
+
+  // Enqueue round 1 offline, then Tab 1 runs SYNC logout with slow signOut response!
+  const tab1OfflineEnqueue = makeStore(false)
+  const round1Id = "61000000-0000-4000-8000-000000000001"
+  await tab1OfflineEnqueue.saveRoundReview(r1.id, {
+    id: round1Id,
+    recordedAt: 1700004000000,
+    summary: "登出前同步的第一条",
+    entries: [],
+  })
+  tab1OfflineEnqueue.dispose()
+
+  const snapBefore = await tab1.inspectUnsyncedChanges()
+  holdSignOutResponse = true
+  const logoutPromise = executeProtectedLogout({
+    mode: LOGOUT_MODES.SYNC,
+    accountId: accountA,
+    expectedSnapshotHash: snapBefore.snapshotHash,
+    offlineStorage: tab1,
+    authClient,
+    storage: local,
+    BroadcastChannelImpl: undefined,
+  })
+
+  // Wait until flush succeeded AND POST /api/auth/sign-out already committed on SQLite, while response is still delayed!
+  await signOutHitServerPromise
+
+  // Sibling Tab 2 enqueues round 2 AND writes a draft during the delayed signOut response!
+  const tab2 = makeStore(false)
+  const round2Id = "61000000-0000-4000-8000-000000000002"
+  await tab2.saveRoundReview(r1.id, {
+    id: round2Id,
+    recordedAt: 1700004010000,
+    summary: "慢登出期间并发新增的第二条",
+    entries: [],
+  })
+  createWebDraftStorage(accountA, () => local).store("serve", createDraft("serve"), makeDraft("serve"))
+  tab2.dispose()
+
+  // Release the delayed signOut response -> MUST preserve round 2 + draft & lock Account A!
+  releaseSignOutResponse()
+  await assert.rejects(
+    () => logoutPromise,
+    (err) => err.code === "LOCAL_STATE_CHANGED_AFTER_SIGNOUT" && err.serverSignedOut === true && err.pendingCount === 1,
+  )
+
+  // Real Better Auth session is revoked, local Account A is marked expired (no offline reopen), round 2 & draft intact!
+  assert.equal((await authClient.getSession()).status, "guest")
+  assert.equal(readLastAccount(local)?.expired, true)
+  assert.equal(readLastAccount(local)?.active, false)
+  assert.equal(inspectWebDrafts(accountA, local).hasUnsaved, true)
+  assert.equal((await backendA.listQueue())[0].status, "auth_paused")
+
+  // Account A re-logs in -> round 2 auto-flushes to SQLite; both round 1 and round 2 exist with zero loss!
+  const reSession = await authClient.signIn({ email: "b5-slow@example.test", password: "StrongPassword!123" })
+  writeActiveAccount(reSession.user, reSession.session, local)
+  const tabAfterRelogin = makeStore(true)
+  const flushAfter = await tabAfterRelogin.flushQueue({ manual: false, resumeAuthPaused: true })
+  assert.equal(flushAfter.uploadedCount, 1)
+  const finalList = await tabAfterRelogin.listRoutines()
+  assert.equal(finalList[0].reviews.length, 2)
+  assert.deepEqual(
+    finalList[0].reviews.map((r) => r.id).sort(),
+    [round1Id, round2Id],
+  )
+  tabAfterRelogin.dispose()
+})

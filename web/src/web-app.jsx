@@ -568,6 +568,7 @@ function LogoutModal({
   isOffline,
   onClose,
   onCompleted,
+  onSignedOutLocked,
   onOpenQueue,
 }) {
   const [inspection, setInspection] = useState(null)
@@ -667,6 +668,16 @@ function LogoutModal({
       })
       await onCompleted(result)
     } catch (problem) {
+      if (problem?.code === "LOCAL_STATE_CHANGED_AFTER_SIGNOUT") {
+        onSignedOutLocked?.({
+          accountId: user.id,
+          name: user.name,
+          email: user.email,
+          pendingCount: problem.pendingCount ?? 0,
+          message: problem.message,
+        })
+        return
+      }
       if (problem?.latestInspection) {
         applyInspection(problem.latestInspection)
       } else if (problem?.code === "LOCAL_STATE_CHANGED") {
@@ -1617,8 +1628,8 @@ export default function WebApp() {
       void refreshGuestSnapshot()
     })
     const unsubscribeAuth = subscribeAuthScopeChanges((event) => {
-      // Immediately dispose current account storage & close account-bound modals on cross-tab switch/sign-out
-      // so no in-flight response can pollute cache or UI.
+      // Immediately dispose current account storage & close account-bound modals on cross-tab switch/sign-out/expiry
+      // so no delayed in-flight response can pollute cache or UI.
       if (activeUserIdRef.current && event?.accountId !== activeUserIdRef.current) {
         activeStorageRef.current?.dispose?.()
         setLogoutModalOpen(false)
@@ -1627,6 +1638,8 @@ export default function WebApp() {
       }
       if (event?.reason === "sign-out" && event?.previousAccountId) {
         clearLastAccount(event.previousAccountId)
+      } else if (event?.reason === "session-expired" && event?.previousAccountId) {
+        markAccountExpired(event.previousAccountId)
       }
       void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
     })
@@ -1678,6 +1691,11 @@ export default function WebApp() {
     return createOfflineAccountStorage({ accountId: activeAccountId })
   }, [activeAccountId])
 
+  const syncStatus =
+    activeAccountId && syncStatusState.accountId === activeAccountId
+      ? syncStatusState.status
+      : EMPTY_SYNC_STATUS
+
   const activeSessionExpiresAt = parseSessionExpiresAt(authState.session?.expiresAt)
 
   useEffect(() => {
@@ -1685,10 +1703,99 @@ export default function WebApp() {
     offlineAccountStorage.setSessionExpiresAt(activeSessionExpiresAt)
   }, [offlineAccountStorage, activeSessionExpiresAt])
 
-  const syncStatus =
-    activeAccountId && syncStatusState.accountId === activeAccountId
-      ? syncStatusState.status
-      : EMPTY_SYNC_STATUS
+  const lockOpenExpiredOfflineAccount = useCallback(
+    async (expiredAccountId) => {
+      if (!expiredAccountId || activeUserIdRef.current !== expiredAccountId) return
+      const seq = ++sessionRequestSeq.current
+      const last = readLastAccount()
+      const pendingCount = await pauseAndCountExpiredAccount(expiredAccountId)
+      if (seq !== sessionRequestSeq.current) return
+      markAccountExpired(expiredAccountId)
+      activeUserIdRef.current = null
+      setLogoutModalOpen(false)
+      setSyncQueueModalOpen(false)
+      setMigrationPrompt(null)
+      setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
+      setAuthState({ status: "unavailable", user: null, session: null })
+      const displayName = last?.accountId === expiredAccountId ? (last.name || last.email) : ""
+      setExpiredAccountNotice({
+        accountId: expiredAccountId,
+        name: last?.accountId === expiredAccountId ? last.name : "",
+        email: last?.accountId === expiredAccountId ? last.email : "",
+        pendingCount,
+      })
+      setBanner(
+        pendingCount > 0
+          ? `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+          : `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定，请联网后重新登录。`,
+      )
+      await refreshGuestSnapshot()
+    },
+    [pauseAndCountExpiredAccount, refreshGuestSnapshot],
+  )
+
+  // Live expiry enforcement for pages that stay open offline past sessionExpiresAt!
+  // Uses clamped <= 1h chunks to avoid 32-bit setTimeout overflow on 30-day sessions.
+  useEffect(() => {
+    if (!activeAccountId || !Number.isFinite(activeSessionExpiresAt)) return
+    const MAX_TIMER_DELAY_MS = 60 * 60 * 1000
+    let timerId = null
+    let cancelled = false
+
+    const handleDue = () => {
+      if (cancelled || activeUserIdRef.current !== activeAccountId) return
+      const offlineNow =
+        authState.status === "offline-authenticated" ||
+        syncStatus.isOffline ||
+        (typeof navigator !== "undefined" && navigator.onLine === false)
+      if (offlineNow) {
+        void lockOpenExpiredOfflineAccount(activeAccountId)
+      } else {
+        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+      }
+    }
+
+    const scheduleCheck = () => {
+      if (cancelled) return
+      if (timerId !== null) {
+        clearTimeout(timerId)
+        timerId = null
+      }
+      const remaining = activeSessionExpiresAt - Date.now()
+      if (remaining <= 0) {
+        handleDue()
+        return
+      }
+      const delay = Math.min(remaining, MAX_TIMER_DELAY_MS)
+      timerId = setTimeout(() => {
+        timerId = null
+        scheduleCheck()
+      }, delay)
+    }
+
+    const onWake = () => {
+      if (Date.now() >= activeSessionExpiresAt) handleDue()
+    }
+
+    scheduleCheck()
+    window.addEventListener("focus", onWake)
+    window.addEventListener("offline", onWake)
+    document.addEventListener("visibilitychange", onWake)
+    return () => {
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
+      window.removeEventListener("focus", onWake)
+      window.removeEventListener("offline", onWake)
+      document.removeEventListener("visibilitychange", onWake)
+    }
+  }, [
+    activeAccountId,
+    activeSessionExpiresAt,
+    authState.status,
+    syncStatus.isOffline,
+    lockOpenExpiredOfflineAccount,
+    reconcileSession,
+  ])
 
   useEffect(() => {
     activeStorageRef.current = offlineAccountStorage
@@ -1752,6 +1859,28 @@ export default function WebApp() {
     } else {
       setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}，云端同步与离线缓存已开启。`)
     }
+  }
+
+  async function handleLogoutSignedOutLocked({ accountId, name, email, pendingCount, message }) {
+    sessionRequestSeq.current += 1
+    activeUserIdRef.current = null
+    setLogoutModalOpen(false)
+    setSyncQueueModalOpen(false)
+    setMigrationPrompt(null)
+    setAccountModalOpen(false)
+    setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
+    setAuthState({ status: "guest", user: null, session: null })
+    setExpiredAccountNotice({
+      accountId,
+      name: name ?? "",
+      email: email ?? "",
+      pendingCount: pendingCount ?? 0,
+    })
+    await refreshGuestSnapshot()
+    setBanner(
+      message ||
+        "退出期间检测到本机新增变更，已保留全部本机数据并锁定原账号，请重新登录原账号。",
+    )
   }
 
   async function handleLogoutCompleted(result) {
@@ -1995,6 +2124,7 @@ export default function WebApp() {
           isOffline={isOfflineAccount}
           onClose={() => setLogoutModalOpen(false)}
           onCompleted={handleLogoutCompleted}
+          onSignedOutLocked={handleLogoutSignedOutLocked}
           onOpenQueue={() => {
             setLogoutModalOpen(false)
             setSyncQueueModalOpen(true)

@@ -113,6 +113,47 @@ export function inspectWebDrafts(accountId, storage = globalThis.localStorage) {
 }
 
 /**
+ * Synchronously compare all draft slots for the given accountId against expectedRawDrafts.
+ * Fail-closed: if storage throws on read, returns matched: false.
+ */
+export function verifyWebDraftsMatch(accountId, expectedRawDrafts = {}, storage = globalThis.localStorage) {
+  const scope = resolveWebDraftScope(accountId)
+  const changedModes = []
+  for (const mode of draftModes) {
+    try {
+      if (!storage || typeof storage.getItem !== "function") {
+        return { matched: false, changedModes: [...draftModes], storageError: true }
+      }
+      const raw = storage.getItem(draftStorageKey(scope, mode))
+      const liveValue = raw === null || raw === undefined || raw === "" ? null : raw
+      const expectedValue =
+        expectedRawDrafts && typeof expectedRawDrafts[mode] === "string" && expectedRawDrafts[mode] !== ""
+          ? expectedRawDrafts[mode]
+          : null
+      if (liveValue !== expectedValue) {
+        changedModes.push(mode)
+      }
+    } catch {
+      return { matched: false, changedModes: [...draftModes], storageError: true }
+    }
+  }
+  return { matched: changedModes.length === 0, changedModes, storageError: false }
+}
+
+/**
+ * Synchronously check ALL draft slots against expectedRawDrafts and remove ONLY IF unchanged.
+ * Prevents deleting a draft written by a sibling tab right before logout cleanup.
+ */
+export function clearWebDraftsIfUnchanged(accountId, expectedRawDrafts = {}, storage = globalThis.localStorage) {
+  const check = verifyWebDraftsMatch(accountId, expectedRawDrafts, storage)
+  if (!check.matched) {
+    return { cleared: false, changed: true, changedModes: check.changedModes, removed: 0 }
+  }
+  const removed = clearWebDrafts(accountId, storage)
+  return { cleared: true, changed: false, changedModes: [], removed }
+}
+
+/**
  * Thoroughly remove all draft keys strictly for the given accountId (or guest when null).
  * Never touches guest drafts when clearing a signed-in account, and never touches other accounts.
  */
