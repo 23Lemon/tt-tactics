@@ -465,7 +465,7 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   </Modal>
 }
 
-function PlayerSettings({ draft, preferences, signIn, onHands, onRubber, openRepertoire = false, close }) {
+function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, close }) {
   const [groups, setGroups] = useState(null)
   const selectedGroups = checkedReceiveGroups(groups ?? preferences.snapshot?.groups)
   const availableGroups = availableReceiveGroups(draft)
@@ -503,15 +503,16 @@ function PlayerSettings({ draft, preferences, signIn, onHands, onRubber, openRep
             disabled={!preferences.snapshot || preferences.busy} onChange={() => toggleGroup(key)}/>{title}</label>
         )}</div>
       </details>
-      {signIn && preferences.snapshot && <p className="rally-muted">{preferences.snapshot.account
-        ? '接法偏好随 ChatGPT 账号同步。' : <a href={signIn.href} target="_top">登录 ChatGPT 同步接法偏好</a>}</p>}
+      {storageCopy?.preferencesHint ? <p className="rally-muted">{storageCopy.preferencesHint}</p>
+        : signIn && preferences.snapshot && <p className="rally-muted">{preferences.snapshot.account
+          ? '接法偏好随 ChatGPT 账号同步。' : <a href={signIn.href} target="_top">登录 ChatGPT 同步接法偏好</a>}</p>}
       {preferences.error && <p className="rally-error" role="alert">{preferences.error}</p>}
       <button className="rally-button primary" type="button" disabled={preferences.busy} onClick={async () => { if (groups === null || await preferences.save(preferences.snapshot, groups)) close() }}>{preferences.busy ? '保存中…' : '完成'}</button>
     </div>
   </Modal>
 }
 
-export default function RallyWorkbench({ routines, draftStore, signIn }) {
+export default function RallyWorkbench({ routines, draftStore, signIn, topBarRight, storageCopy, preferencesAdapter }) {
   const [mode, setMode] = useState('serve')
   const [entry, setEntry] = useState(() => ({ draft: createDraft('serve') }))
   const [replaceMode, setReplaceMode] = useState(null)
@@ -585,7 +586,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const editingStatus = aiming ? getStatus(aiming, editingResults) : status
   const routeActionIndex = count - 1
   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
-  const preferences = usePreferences(dialog === 'players', !signIn)
+  const preferences = usePreferences(dialog === 'players', !signIn && !preferencesAdapter, preferencesAdapter)
   const pickedGroups = preferences.snapshot?.groups || EMPTY_GROUPS
   const availableGroups = useMemo(() => availableReceiveGroups(draft), [draft])
   const selectedGroups = useMemo(() => checkedReceiveGroups(preferences.snapshot?.groups), [preferences.snapshot?.groups])
@@ -1064,6 +1065,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
           </div>
         </div>
         <div className="rally-topbar-right">
+          {topBarRight}
           <button className="rally-library-button" type="button" onClick={() => openNotebookAt(null)}>
             <Library size={16} aria-hidden="true"/>套路笔记本
           </button>
@@ -1257,6 +1259,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
         open={manager}
         initialTarget={managerTarget}
         signIn={signIn}
+        storageCopy={storageCopy}
         onBeforeSignIn={() => signIn.rememberDraft(saveDraft)}
         onClose={() => { setManager(null); setManagerTarget(null) }}
         draftToSave={saveDraft}
@@ -1285,7 +1288,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
     </Modal>}
 
     {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
-    {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signIn={signIn} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} close={() => setDialog(null)}/>}
+    {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {
         try { setPreviewIdea(applySteps(draft, steps)); setDialog('idea-preview') }
@@ -1312,7 +1315,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
         <p>系统会根据来球的旋转、落点、速度和你的击球位置，推荐几种接法，并模拟后面的球路。</p>
         <p>排在前面的接法可以优先试试。实战中怎么选，还得看你能不能跑到位、用什么胶皮，以及哪种技术最熟。</p>
         <p>球路是模拟结果，推荐顺序也不代表实战胜率。</p>
-        <p>{signIn ? '登录后，套路随 ChatGPT 账号同步。未登录时，草稿只暂存在当前浏览器。可在笔记本导出 JSON 备份，和 GitHub Pages 版互相导入。' : '套路保存在当前浏览器本地，换设备或清理缓存前可在笔记本导出 JSON 备份。'}</p>
+        <p>{storageCopy?.aboutHint ?? (signIn ? '登录后，套路随 ChatGPT 账号同步。未登录时，草稿只暂存在当前浏览器。可在笔记本导出 JSON 备份，和 GitHub Pages 版互相导入。' : '套路保存在当前浏览器本地，换设备或清理缓存前可在笔记本导出 JSON 备份。')}</p>
         <a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a>
       </div>
     </Modal>}

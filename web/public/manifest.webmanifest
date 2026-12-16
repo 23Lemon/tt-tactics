@@ -1,0 +1,19 @@
+{
+  "name": "乒乓球发接发技战术分析平台",
+  "short_name": "发接发分析",
+  "description": "一三板与二四板可视化套路分析，支持本机游客模式与云端同步。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f6f4",
+  "theme_color": "#2c5b49",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

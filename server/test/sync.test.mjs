@@ -901,3 +901,167 @@ test("chunked UTF-8 body reading handles split multi-byte chars, enforces byte c
   assert.equal(unauthedRes.status, 401)
   assert.equal(unauthedRead, false)
 })
+
+test("X-TT-Expected-Account header blocks cross-account requests with 409 and never bypasses authentication", async (t) => {
+  const { database } = makeTempDb(t)
+  const unauthedApp = createApp({ db: database.db })
+  const authedApp = createApp({ db: database.db, getAuthenticatedUser: () => ({ userId: "user-real" }) })
+  const sampleRoutine = {
+    id: "99999999-9999-4999-8999-999999999999",
+    title: "防跨账号写入验证",
+    mode: "serve",
+    hand: "right",
+    myHand: "right",
+    status: "using",
+    category: "",
+    note: "",
+    steps: baseSteps,
+  }
+
+  // Unauthenticated request with X-TT-Expected-Account MUST still fail with 401
+  const noAuth = await unauthedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-real" },
+  })
+  assert.equal(noAuth.status, 401)
+
+  // Matching account passes
+  const matchGet = await authedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-real" },
+  })
+  assert.equal(matchGet.status, 200)
+
+  // Mismatched account is blocked with 409 ACCOUNT_MISMATCH across routines, import, and preferences
+  const mismatchGet = await authedApp.request("/api/routines", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-other" },
+  })
+  assert.equal(mismatchGet.status, 409)
+  assert.equal((await mismatchGet.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchPost = await authedApp.request("/api/routines", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-TT-Expected-Account": "user-other" },
+    body: JSON.stringify(sampleRoutine),
+  })
+  assert.equal(mismatchPost.status, 409)
+  assert.equal((await mismatchPost.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchImport = await authedApp.request("/api/routines/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-TT-Expected-Account": "user-other" },
+    body: JSON.stringify({
+      importId: "88888888-8888-4888-8888-888888888888",
+      backup: exportRoutineLibrary([sampleRoutine]),
+    }),
+  })
+  assert.equal(mismatchImport.status, 409)
+  assert.equal((await mismatchImport.json()).code, "ACCOUNT_MISMATCH")
+
+  const mismatchPrefs = await authedApp.request("/api/preferences", {
+    method: "GET",
+    headers: { "X-TT-Expected-Account": "user-other" },
+  })
+  assert.equal(mismatchPrefs.status, 409)
+  assert.equal((await mismatchPrefs.json()).code, "ACCOUNT_MISMATCH")
+
+  // Ensure nothing was written to user-real
+  const verifyEmpty = await authedApp.request("/api/routines", { method: "GET" })
+  assert.equal((await verifyEmpty.json()).items.length, 0)
+})
+
+test("importRoutineLibrary retry verifies live cloud rows and reports missing or modified records instead of trusting historical count", async (t) => {
+  const { database } = makeTempDb(t)
+  const app = createApp({ db: database.db, getAuthenticatedUser: () => ({ userId: "user-live-check" }) })
+  const importId = "77777777-7777-4777-8777-777777777777"
+  const backup = exportRoutineLibrary([
+    {
+      title: "导入核验套路一",
+      mode: "serve",
+      hand: "right",
+      myHand: "right",
+      status: "using",
+      category: "核验",
+      note: "原始笔记一",
+      steps: baseSteps,
+    },
+    {
+      title: "导入核验套路二",
+      mode: "serve",
+      hand: "right",
+      myHand: "right",
+      status: "practice",
+      category: "核验",
+      note: "原始笔记二",
+      steps: multiRouteSteps,
+    },
+  ])
+
+  const first = await jsonRequest(app, "/api/routines/import?verifyLive=1", "POST", { importId, backup })
+  assert.equal(first.status, 201)
+  const firstJson = await first.json()
+  assert.equal(firstJson.count, 2)
+  assert.equal(firstJson.alreadyImported, false)
+  assert.equal(firstJson.intact, true)
+  assert.equal(firstJson.liveVerifiedCount, 2)
+  assert.equal(firstJson.missingCount, 0)
+  assert.equal(firstJson.modifiedCount, 0)
+
+  // Immediate retry when both cloud rows are intact
+  const retryIntact = await jsonRequest(app, "/api/routines/import?verifyLive=1", "POST", { importId, backup })
+  assert.equal(retryIntact.status, 200)
+  const intactJson = await retryIntact.json()
+  assert.equal(intactJson.count, 2)
+  assert.equal(intactJson.alreadyImported, true)
+  assert.equal(intactJson.intact, true)
+  assert.equal(intactJson.liveVerifiedCount, 2)
+  assert.equal(intactJson.missingCount, 0)
+  assert.equal(intactJson.modifiedCount, 0)
+
+  // Modify routine 1 in cloud
+  const listed = (await (await app.request("/api/routines")).json()).items
+  const r1 = listed.find((item) => item.title === "导入核验套路一")
+  const r2 = listed.find((item) => item.title === "导入核验套路二")
+  assert.ok(r1 && r2)
+
+  const editRes = await jsonRequest(app, "/api/routines", "PUT", {
+    id: r1.id,
+    revision: r1.revision,
+    title: r1.title,
+    mode: r1.mode,
+    hand: r1.hand,
+    myHand: r1.myHand,
+    status: r1.status,
+    category: r1.category,
+    note: "云端已修改过的笔记",
+    steps: r1.steps,
+  })
+  assert.equal(editRes.status, 200)
+
+  const retryModified = await jsonRequest(app, "/api/routines/import?verifyLive=1", "POST", { importId, backup })
+  assert.equal(retryModified.status, 200)
+  const modJson = await retryModified.json()
+  assert.equal(modJson.alreadyImported, true)
+  assert.equal(modJson.intact, false)
+  assert.equal(modJson.liveVerifiedCount, 1)
+  assert.equal(modJson.missingCount, 0)
+  assert.equal(modJson.modifiedCount, 1)
+
+  // Delete routine 2 in cloud
+  const delRes = await jsonRequest(app, "/api/routines", "DELETE", {
+    id: r2.id,
+    revision: r2.revision,
+    reviewRevision: await reviewRevision(r2.reviews ?? []),
+  })
+  assert.equal(delRes.status, 200)
+
+  const retryMissingAndMod = await jsonRequest(app, "/api/routines/import?verifyLive=1", "POST", { importId, backup })
+  assert.equal(retryMissingAndMod.status, 200)
+  const missJson = await retryMissingAndMod.json()
+  assert.equal(missJson.alreadyImported, true)
+  assert.equal(missJson.intact, false)
+  assert.equal(missJson.liveVerifiedCount, 0)
+  assert.equal(missJson.missingCount, 1)
+  assert.equal(missJson.modifiedCount, 1)
+})

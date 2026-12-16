@@ -7,7 +7,7 @@ function storage() {
 }
 const deviceOnly = async () => new Response(null, { status: 401 })
 
-export function usePreferences(editing, localOnly = false) {
+export function usePreferences(editing, localOnly = false, adapter = null) {
   const send = localOnly ? deviceOnly : fetch
   const [snapshot, setSnapshot] = useState(null), [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -16,12 +16,12 @@ export function usePreferences(editing, localOnly = false) {
     if (writing.current) return
     const token = ++sequence.current
     try {
-      const current = await loadPreferences(send, storage())
+      const current = adapter ? await adapter.load() : await loadPreferences(send, storage())
       if (token === sequence.current) { setSnapshot(current); setError("") }
     } catch (e) {
       if (token === sequence.current) setError(e.message)
     }
-  }, [send])
+  }, [adapter, send])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => {
     const visible = () => { if (!editing && document.visibilityState === "visible") void refresh() }
@@ -34,13 +34,13 @@ export function usePreferences(editing, localOnly = false) {
     writing.current = true
     setBusy(true)
     try {
-      const current = await writePreferences(send, storage(), base, groups)
+      const current = adapter ? await adapter.write(base, groups) : await writePreferences(send, storage(), base, groups)
       setSnapshot(current); setError("")
       return true
     } catch (e) {
       if (e.current) setSnapshot(e.current)
       if (e.status === 401) setSnapshot(null)
-      setError(localOnly ? "当前浏览器无法保存设置。" : e.message)
+      setError(!adapter && localOnly ? "当前浏览器无法保存设置。" : e.message)
       return false
     } finally { writing.current = false; setBusy(false) }
   }

@@ -963,7 +963,18 @@ export function createApp({
       if (!store) {
         return c.json({ error: "Internal Server Error" }, 500)
       }
-      c.set("owner", identity.userId.trim())
+      const resolvedOwner = identity.userId.trim()
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+      if (expectedAccount && expectedAccount !== resolvedOwner) {
+        return c.json(
+          {
+            error: "当前登录账号已切换，已阻止跨账号访问，请刷新后重试。",
+            code: "ACCOUNT_MISMATCH",
+          },
+          409,
+        )
+      }
+      c.set("owner", resolvedOwner)
       await next()
       return
     }
@@ -981,6 +992,17 @@ export function createApp({
     }
     if (!store) {
       return c.json({ error: "Internal Server Error" }, 500)
+    }
+
+    const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+    if (expectedAccount && expectedAccount !== authState.user.id) {
+      return c.json(
+        {
+          error: "当前登录账号已切换，已阻止跨账号访问，请刷新后重试。",
+          code: "ACCOUNT_MISMATCH",
+        },
+        409,
+      )
     }
 
     c.set("owner", authState.user.id)
@@ -1092,8 +1114,22 @@ export function createApp({
     if (!validation.ok) return c.json({ error: validation.error }, 400)
 
     const owner = c.get("owner")
-    const result = store.importRoutineLibrary(owner, validation.value)
+    const verifyLive = c.req.query("verifyLive") === "1"
+    const result = store.importRoutineLibrary(owner, validation.value, { verifyLive })
     if (result.error) return c.json({ error: result.error }, result.status)
+    if (verifyLive) {
+      return c.json(
+        {
+          count: result.count,
+          alreadyImported: result.alreadyImported,
+          intact: result.intact,
+          liveVerifiedCount: result.liveVerifiedCount,
+          missingCount: result.missingCount,
+          modifiedCount: result.modifiedCount,
+        },
+        result.status,
+      )
+    }
     return c.json({ count: result.count }, result.status)
   })
 

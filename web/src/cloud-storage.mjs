@@ -1,0 +1,243 @@
+import { createRoutineId } from "../../app/rally/routine-id.mjs"
+import { validReceiveGroups } from "../../lib/table-tennis/repertoire.mjs"
+import { reviewRevision } from "../../lib/table-tennis/round-review.mjs"
+import { exportRoutine, importRoutine } from "../../lib/table-tennis/sharing.mjs"
+
+export const EXPECTED_ACCOUNT_HEADER = "X-TT-Expected-Account"
+
+function isAccountPreference(data) {
+  return (
+    typeof data?.account === "string" &&
+    Boolean(data.account) &&
+    validReceiveGroups(data.groups) &&
+    Number.isSafeInteger(data.revision) &&
+    data.revision >= 0
+  )
+}
+
+export function createCloudStorage({
+  accountId,
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  targetWindow = () => globalThis.window,
+  targetDocument = () => globalThis.document,
+  BroadcastChannelImpl = () => globalThis.BroadcastChannel,
+  onAuthMismatch = () => {},
+} = {}) {
+  if (typeof accountId !== "string" || !accountId.trim()) {
+    throw new Error("createCloudStorage requires a verified accountId.")
+  }
+  const expectedAccount = accountId.trim()
+  const changeEvent = `tt-tactics:web:cloud:${expectedAccount}:changed`
+  const channelName = `tt-tactics:web:cloud:${expectedAccount}`
+  let authMismatchHandler = onAuthMismatch
+
+  function notifyAuthMismatch(info) {
+    authMismatchHandler?.(info)
+  }
+
+  function notify() {
+    const win = targetWindow()
+    try {
+      win?.dispatchEvent?.(new Event(changeEvent))
+    } catch { /* Best-effort local notification. */ }
+    const BC = BroadcastChannelImpl()
+    if (typeof BC === "function") {
+      try {
+        const channel = new BC(channelName)
+        channel.postMessage("changed")
+        channel.close()
+      } catch { /* Cross-tab channel is optional. */ }
+    }
+  }
+
+  async function requestJson(method = "GET", body, path = "/api/routines") {
+    const headers = {
+      [EXPECTED_ACCOUNT_HEADER]: expectedAccount,
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    }
+
+    let response
+    try {
+      response = await fetchImpl(path, {
+        method,
+        credentials: "same-origin",
+        cache: "no-store",
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+    } catch {
+      const error = new Error("网络连接失败，请稍后重试。")
+      error.status = 0
+      error.code = "NETWORK_ERROR"
+      throw error
+    }
+
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      const error = new Error(payload?.error || "暂时无法同步套路，请稍后重试。")
+      error.status = response.status
+      error.code = payload?.code ?? null
+      if (response.status === 409 && isAccountPreference(payload?.current)) {
+        error.current = payload.current
+      }
+      if (response.status === 401 || payload?.code === "ACCOUNT_MISMATCH") {
+        notifyAuthMismatch({ status: response.status, code: payload?.code ?? "UNAUTHORIZED", expectedAccount })
+      }
+      throw error
+    }
+    return payload
+  }
+
+  async function listRoutines() {
+    const response = await requestJson("GET", undefined, "/api/routines")
+    if (!Array.isArray(response.items)) throw new Error("套路库返回的数据不完整，请重新读取。")
+    return response.items
+  }
+
+  async function saveRoutine(value, { newId } = {}) {
+    const update = Boolean(value.id) && !newId
+    if (update && (!Number.isSafeInteger(value.revision) || value.revision < 1)) {
+      throw new Error("请从套路库重新打开这条套路，再保存修改。")
+    }
+    const fields = importRoutine(exportRoutine({ ...value, note: value.note ?? "", status: value.status ?? "practice" }, true))
+    const body = {
+      ...fields,
+      id: update ? value.id : (newId ?? createRoutineId()),
+      ...(update ? { revision: value.revision } : {}),
+    }
+    const response = await requestJson(update ? "PUT" : "POST", body, "/api/routines")
+    if (!response.item) throw new Error("未收到保存结果，请重试。")
+    notify()
+    return response.item
+  }
+
+  async function saveRoundReview(id, round) {
+    const { reviews } = await requestJson("PATCH", { id, round }, "/api/routines")
+    if (!Array.isArray(reviews)) throw new Error("未收到复盘保存结果，请重试。")
+    notify()
+    return reviews
+  }
+
+  async function updateRoundSummary(id, roundId, previous, summary) {
+    const { reviews } = await requestJson("PATCH", { id, roundId, previous, summary }, "/api/routines")
+    if (!Array.isArray(reviews)) throw new Error("未收到实战小结保存结果，请重试。")
+    notify()
+    return reviews
+  }
+
+  async function updateRoundLastReply(id, roundId, index, previous, rate) {
+    const { reviews } = await requestJson(
+      "PATCH",
+      { id, roundId, index, previous: previous ?? null, rate },
+      "/api/routines",
+    )
+    if (!Array.isArray(reviews)) throw new Error("未收到末板回球率保存结果，请重试。")
+    notify()
+    return reviews
+  }
+
+  async function setRoutineCategories(items, category) {
+    const records = items.map(({ id, revision }) => ({ id, revision }))
+    await requestJson("PATCH", { action: "categories", records, category }, "/api/routines")
+    notify()
+  }
+
+  async function deleteRoutine(item) {
+    await requestJson(
+      "DELETE",
+      { id: item.id, revision: item.revision, reviewRevision: await reviewRevision(item.reviews ?? []) },
+      "/api/routines",
+    )
+    notify()
+  }
+
+  async function importRoutineLibraryDetailed(backup, importId) {
+    const response = await requestJson(
+      "POST",
+      { backup, importId: importId ?? createRoutineId() },
+      "/api/routines/import?verifyLive=1",
+    )
+    if (!Number.isSafeInteger(response.count) || response.count < 0) {
+      throw new Error("未收到导入结果，请重试。")
+    }
+    if (response.count) notify()
+    return {
+      count: response.count,
+      alreadyImported: Boolean(response.alreadyImported),
+      intact: response.intact === undefined ? null : Boolean(response.intact),
+      liveVerifiedCount: Number.isSafeInteger(response.liveVerifiedCount) ? response.liveVerifiedCount : null,
+      missingCount: Number.isSafeInteger(response.missingCount) ? response.missingCount : 0,
+      modifiedCount: Number.isSafeInteger(response.modifiedCount) ? response.modifiedCount : 0,
+    }
+  }
+
+  async function restoreRoutineLibrary(backup, importId) {
+    const result = await importRoutineLibraryDetailed(backup, importId)
+    return result.count
+  }
+
+  function subscribeRoutines(listener) {
+    const win = targetWindow()
+    const doc = targetDocument()
+    const BC = BroadcastChannelImpl()
+    let channel = null
+    try {
+      if (typeof BC === "function") channel = new BC(channelName)
+    } catch { /* Visibility refresh remains available. */ }
+    const visible = () => {
+      if (doc?.visibilityState === "visible") listener()
+    }
+    win?.addEventListener?.(changeEvent, listener)
+    doc?.addEventListener?.("visibilitychange", visible)
+    channel?.addEventListener("message", listener)
+    return () => {
+      win?.removeEventListener?.(changeEvent, listener)
+      doc?.removeEventListener?.("visibilitychange", visible)
+      channel?.close()
+    }
+  }
+
+  // Account-only preferences adapter: never reads or deletes guest localStorage behind the user's back.
+  const preferencesAdapter = {
+    async load() {
+      const data = await requestJson("GET", undefined, "/api/preferences")
+      if (!isAccountPreference(data)) throw new Error("无法解析账号偏好设置。")
+      if (data.account !== expectedAccount) {
+        const error = new Error("当前登录账号已切换，已阻止跨账号读取，请刷新后重试。")
+        error.status = 409
+        error.code = "ACCOUNT_MISMATCH"
+        notifyAuthMismatch({ status: 409, code: "ACCOUNT_MISMATCH", expectedAccount })
+        throw error
+      }
+      return data
+    },
+    async write(base, groups) {
+      const data = await requestJson(
+        "PUT",
+        { account: expectedAccount, revision: base.revision, groups },
+        "/api/preferences",
+      )
+      if (!isAccountPreference(data)) throw new Error("未收到偏好保存结果，请重试。")
+      return data
+    },
+  }
+
+  return {
+    accountId: expectedAccount,
+    listRoutines,
+    saveRoutine,
+    saveRoundReview,
+    updateRoundSummary,
+    updateRoundLastReply,
+    setRoutineCategories,
+    deleteRoutine,
+    restoreRoutineLibrary,
+    importRoutineLibraryDetailed,
+    subscribeRoutines,
+    preferencesAdapter,
+    notify,
+    setAuthMismatchHandler(handler) {
+      authMismatchHandler = typeof handler === "function" ? handler : () => {}
+    },
+  }
+}
