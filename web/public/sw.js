@@ -1,11 +1,24 @@
-const SHELL_CACHE = "tt-tactics-web-shell-v1"
+const SHELL_CACHE = "tt-tactics-web-shell-v2"
 const CORE_SHELL_URLS = ["./", "./index.html", "./favicon.svg", "./manifest.webmanifest"]
+const PRECACHE_ASSETS = [/*__TT_WEB_PRECACHE_ASSETS__*/]
 
 self.addEventListener("install", (event) => {
+  const urls = Array.from(new Set([...CORE_SHELL_URLS, ...PRECACHE_ASSETS]))
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(CORE_SHELL_URLS))
+      .then((cache) =>
+        Promise.all(
+          urls.map((url) =>
+            fetch(new Request(url, { cache: "reload" }))
+              .then((response) => {
+                if (isCacheableResponse(response)) return cache.put(url, response)
+                return null
+              })
+              .catch(() => null),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting()),
   )
@@ -53,7 +66,11 @@ self.addEventListener("fetch", (event) => {
           }
           return response
         })
-        .catch(() => caches.match("./index.html").then((cached) => cached || caches.match("./"))),
+        .catch(() =>
+          caches
+            .match("./index.html", { ignoreSearch: true })
+            .then((cached) => cached || caches.match("./", { ignoreSearch: true })),
+        ),
     )
     return
   }

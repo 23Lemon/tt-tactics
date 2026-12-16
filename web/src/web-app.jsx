@@ -1,34 +1,99 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Cloud, CloudOff, Laptop, LogOut, RefreshCw, ShieldCheck, Upload, User, UserCheck } from "lucide-react"
+import {
+  AlertTriangle,
+  Cloud,
+  CloudOff,
+  Download,
+  Laptop,
+  LogOut,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  User,
+  UserCheck,
+} from "lucide-react"
 import RallyWorkbench from "../../app/rally/rally-workbench.jsx"
 import { Modal } from "../../app/routine-controls.jsx"
+import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
+import {
+  clearLastAccount,
+  clearPendingServerSignOut,
+  isLastAccountSessionExpired,
+  markAccountExpired,
+  parseSessionExpiresAt,
+  readLastAccount,
+  reconcilePendingServerSignOut,
+  writeActiveAccount,
+} from "./account-session-store.mjs"
 import { createAuthClient } from "./auth-client.mjs"
-import { createCloudStorage } from "./cloud-storage.mjs"
 import { createGuestStore } from "./guest-store.mjs"
+import { LOGOUT_MODES, executeProtectedLogout, prepareLogoutExport } from "./logout-guard.mjs"
 import {
   DEFAULT_MIGRATION_MODE,
   MIGRATION_MODES,
   createMigrationCoordinator,
   shouldPromptGuestMigration,
 } from "./migration.mjs"
+import { createOfflineAccountStorage } from "./offline-account-storage.mjs"
 import {
   createWebDraftStorage,
   publishAuthScopeChange,
   subscribeAuthScopeChanges,
 } from "./scoped-drafts.mjs"
 
-function buildStorageCopy(user, authStatus) {
+const EMPTY_SYNC_STATUS = {
+  items: [],
+  totalCount: 0,
+  pendingCount: 0,
+  syncingCount: 0,
+  retryingCount: 0,
+  failedCount: 0,
+  sourceDeletedCount: 0,
+  authPausedCount: 0,
+  sourceDeletedGroups: [],
+  isOffline: false,
+  lastSyncedAt: null,
+  lastError: null,
+}
+
+function downloadJsonFile(json, filename) {
+  const blob = new Blob([json], { type: "application/json" })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function buildStorageCopy(user, authStatus, syncStatus) {
   if (user) {
+    const offline = authStatus === "offline-authenticated" || syncStatus?.isOffline
+    const pendingSuffix =
+      syncStatus?.totalCount > 0 ? `（当前有 ${syncStatus.totalCount} 条离线实战待同步）` : ""
+    if (offline) {
+      return {
+        saveHint: `当前处于离线模式：套路修改保留在本账号（${user.name || user.email}）的本机草稿中，联网后再保存同步；新增实战会自动排队补传。`,
+        libraryHint: `离线模式 · 账号：${user.name || user.email} · 正在读取本机账号缓存${pendingSuffix}。`,
+        preferencesHint: "离线模式读取本账号缓存的接法偏好，联网后可修改并同步云端。",
+        aboutHint: "已启用账号离线缓存与实战持久补传队列。离线新增实战会在恢复联网后自动补传并按 ID 去重；离线套路编辑保留为本机草稿。",
+      }
+    }
     return {
       saveHint: `保存后将同步到当前账号（${user.name || user.email}）的云端套路库。`,
-      libraryHint: `当前账号：${user.name || user.email} · 套路、笔记与实战记录已开启云端同步，并兼容 v1–v7 JSON 备份。`,
-      preferencesHint: "接法偏好随当前已验证账号同步到云端，并与本机游客偏好隔离。",
-      aboutHint: "已登录独立站云端同步。跨站迁移或备份可在「套路笔记本」导出或导入 JSON（兼容 v1–v7）。",
+      libraryHint: `当前账号：${user.name || user.email} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
+      preferencesHint: "接法偏好随当前已验证账号同步到云端并缓存在本机，与游客偏好严格隔离。",
+      aboutHint: "已登录独立站云端同步，支持离线缓存回看、实战持久排队补传，并兼容 v1–v7 JSON 备份。",
     }
   }
-  const suffix = authStatus === "disabled" || authStatus === "unavailable"
-    ? "当前为本机游客模式（离线/本地单机可用），随时可导出 JSON 备份。"
-    : "当前为本机游客模式（IndexedDB 本地保存），登录后可选择是否迁入云端，默认保留本机副本。"
+  const suffix =
+    authStatus === "disabled" || authStatus === "unavailable"
+      ? "当前为本机游客模式（离线/本地单机可用），随时可导出 JSON 备份。"
+      : "当前为本机游客模式（IndexedDB 本地保存），登录后可选择是否迁入云端，默认保留本机副本。"
   return {
     saveHint: "保存在当前浏览器的本机游客库（IndexedDB），可随时导出 JSON 备份，或登录后选择迁入云端。",
     libraryHint: suffix,
@@ -49,12 +114,31 @@ function summarizeGuestData(snapshot) {
   return parts.join("与 ")
 }
 
-function formatSessionTime(isoOrMs) {
+function formatTime(isoOrMs) {
   if (!isoOrMs) return ""
   try {
     return new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" }).format(new Date(isoOrMs))
   } catch {
     return ""
+  }
+}
+
+function queueStatusLabel(status, attempts) {
+  switch (status) {
+    case QUEUE_STATUS.PENDING:
+      return "待传"
+    case QUEUE_STATUS.SYNCING:
+      return "补传中"
+    case QUEUE_STATUS.RETRYING:
+      return `等待重试（第 ${attempts || 1} 次）`
+    case QUEUE_STATUS.FAILED:
+      return "补传失败"
+    case QUEUE_STATUS.SOURCE_DELETED:
+      return "源套路已删除"
+    case QUEUE_STATUS.AUTH_PAUSED:
+      return "待原账号重登"
+    default:
+      return "待传"
   }
 }
 
@@ -183,16 +267,635 @@ function MigrationModal({
   )
 }
 
+function SyncQueueModal({
+  user,
+  syncStatus,
+  offlineStorage,
+  isOffline,
+  onClose,
+  onBanner,
+}) {
+  const [busyKey, setBusyKey] = useState("")
+  const [error, setError] = useState("")
+  const [feedback, setFeedback] = useState("")
+  const [confirmDiscardId, setConfirmDiscardId] = useState("")
+
+  const regularItems = useMemo(
+    () => (syncStatus?.items ?? []).filter((item) => item.status !== QUEUE_STATUS.SOURCE_DELETED),
+    [syncStatus],
+  )
+  const deletedGroups = syncStatus?.sourceDeletedGroups ?? []
+
+  async function handleRetryAll() {
+    if (busyKey) return
+    setBusyKey("retry-all")
+    setError("")
+    setFeedback("")
+    try {
+      const result = await offlineStorage.flushQueue({ manual: true, resumeAuthPaused: true })
+      if (result.uploadedCount > 0 && result.remainingCount === 0) {
+        setFeedback(`已成功补传 ${result.uploadedCount} 条实战记录。`)
+      } else if (result.uploadedCount > 0) {
+        setFeedback(`已补传 ${result.uploadedCount} 条，剩余 ${result.remainingCount} 条待处理。`)
+      } else if (result.sourceDeletedCount > 0) {
+        setError("部分实战记录对应的远端套路已删除，请在下方选择恢复另存或导出备份。")
+      } else if (result.transientError) {
+        setError("网络仍未恢复，待传队列已安全保留，稍后将自动重试。")
+      } else if (result.remainingCount === 0) {
+        setFeedback("所有实战记录已同步完成。")
+      }
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "补传失败，请稍后重试。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleRestoreDeleted(routineId) {
+    if (busyKey) return
+    setBusyKey(`restore:${routineId}`)
+    setError("")
+    setFeedback("")
+    try {
+      const result = await offlineStorage.restoreDeletedRoutineAsNew(routineId)
+      const msg = `已将原套路与 ${result.recoveredRounds} 条待传实战恢复另存为新套路。`
+      setFeedback(msg)
+      onBanner?.(msg)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "恢复另存失败，请联网后重试或先导出备份。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleExportDeleted(routineId) {
+    if (busyKey) return
+    setBusyKey(`export:${routineId}`)
+    setError("")
+    setFeedback("")
+    try {
+      const exported = await offlineStorage.buildRecoveryBackupJson(routineId)
+      if (!exported) {
+        setError("没有可导出的待恢复记录。")
+        return
+      }
+      downloadJsonFile(exported.json, exported.filename)
+      setFeedback(`已导出包含 ${exported.roundCount} 条实战记录的 JSON 备份（${exported.filename}）。`)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "导出备份失败。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleDiscardDeleted(routineId) {
+    if (busyKey) return
+    setBusyKey(`discard:${routineId}`)
+    setError("")
+    setFeedback("")
+    try {
+      const removed = await offlineStorage.discardDeletedRoutineGroup(routineId)
+      setConfirmDiscardId("")
+      setFeedback(`已放弃 ${removed} 条对应的待恢复实战记录。`)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "放弃记录失败。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleDiscardSingle(queueId) {
+    if (busyKey) return
+    setBusyKey(`discard-item:${queueId}`)
+    setError("")
+    try {
+      await offlineStorage.discardQueueItems([queueId])
+      setConfirmDiscardId("")
+      setFeedback("已移除该条失败记录。")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "移除失败。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleExportFullBackup() {
+    if (busyKey) return
+    setBusyKey("export-all")
+    setError("")
+    try {
+      const exported = await offlineStorage.buildFullLocalExportJson()
+      downloadJsonFile(exported.json, exported.filename)
+      setFeedback(`已导出本机账号备份（${exported.routineCount} 条套路，含 ${exported.queuedReviewCount} 条待传实战）。`)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "导出备份失败。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  return (
+    <Modal title="离线缓存与实战补传队列" close={busyKey ? () => {} : onClose}>
+      <div className="web-modal-body">
+        <div className="web-status-card">
+          <span className="web-status-badge" data-tone={isOffline ? "warm" : undefined}>
+            {isOffline ? <CloudOff size={13} aria-hidden="true"/> : <Cloud size={13} aria-hidden="true"/>}
+            {isOffline ? "当前离线 · 使用本地缓存" : "在线 · 已连接云端"}
+          </span>
+          <strong>{user.name || user.email}</strong>
+          <p>
+            待传队列：{syncStatus.totalCount} 条
+            {syncStatus.lastSyncedAt ? ` · 最近同步：${formatTime(syncStatus.lastSyncedAt)}` : ""}
+          </p>
+        </div>
+
+        {deletedGroups.length > 0 && (
+          <section className="web-queue-section" aria-label="源套路已删除恢复">
+            <h3 className="web-queue-heading">
+              <AlertTriangle size={15} aria-hidden="true"/>远端源套路已删除（{deletedGroups.length} 组）
+            </h3>
+            <p className="web-migration-note">
+              以下离线记录的实战所对应的云端套路已被删除，数据已安全保留在本机。请选择「恢复另存为新套路」或「导出 JSON 备份」避免数据丢失。
+            </p>
+            {deletedGroups.map((group) => (
+              <div key={group.routineId} className="web-queue-card" data-tone="danger">
+                <div className="web-queue-card-head">
+                  <strong>{group.title}</strong>
+                  <span className="web-queue-pill" data-status="source_deleted">
+                    {group.items.length} 条待恢复实战
+                  </span>
+                </div>
+                <ul className="web-queue-rounds">
+                  {group.items.map((item) => (
+                    <li key={item.queueId}>
+                      <span>{formatTime(item.round.recordedAt)}</span>
+                      <small>{item.round.summary || `包含 ${item.round.entries?.length ?? 0} 项实战数据`}</small>
+                    </li>
+                  ))}
+                </ul>
+                <div className="web-inline-actions">
+                  <button
+                    type="button"
+                    className="rally-button primary"
+                    disabled={Boolean(busyKey) || isOffline || !group.routineSnapshot}
+                    onClick={() => handleRestoreDeleted(group.routineId)}
+                  >
+                    <RotateCcw size={14} aria-hidden="true"/>
+                    {busyKey === `restore:${group.routineId}` ? "恢复中…" : "恢复并另存为新套路"}
+                  </button>
+                  <button
+                    type="button"
+                    className="rally-button"
+                    disabled={Boolean(busyKey)}
+                    onClick={() => handleExportDeleted(group.routineId)}
+                  >
+                    <Download size={14} aria-hidden="true"/>导出 JSON 备份
+                  </button>
+                  {confirmDiscardId === group.routineId ? (
+                    <button
+                      type="button"
+                      className="rally-button web-danger-btn"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => handleDiscardDeleted(group.routineId)}
+                    >
+                      <Trash2 size={14} aria-hidden="true"/>确认放弃
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="rally-link-button"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => setConfirmDiscardId(group.routineId)}
+                    >
+                      放弃
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        <section className="web-queue-section" aria-label="待补传实战队列">
+          <div className="web-queue-head-row">
+            <h3 className="web-queue-heading">实战补传队列（{regularItems.length}）</h3>
+            <div className="web-inline-actions">
+              <button
+                type="button"
+                className="rally-button"
+                disabled={Boolean(busyKey)}
+                onClick={handleExportFullBackup}
+              >
+                <Download size={14} aria-hidden="true"/>导出本机备份
+              </button>
+              {regularItems.length > 0 && (
+                <button
+                  type="button"
+                  className="rally-button primary"
+                  disabled={Boolean(busyKey)}
+                  onClick={handleRetryAll}
+                >
+                  <RefreshCw size={14} aria-hidden="true"/>
+                  {busyKey === "retry-all" ? "补传中…" : "立即重试"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {regularItems.length === 0 ? (
+            <p className="rally-muted">当前没有待补传的实战记录。</p>
+          ) : (
+            <div className="web-queue-list">
+              {regularItems.map((item) => (
+                <div key={item.queueId} className="web-queue-card">
+                  <div className="web-queue-card-head">
+                    <strong>{item.routineSnapshot?.title || "套路实战记录"}</strong>
+                    <span className="web-queue-pill" data-status={item.status}>
+                      {queueStatusLabel(item.status, item.attempts)}
+                    </span>
+                  </div>
+                  <p className="web-queue-meta">
+                    记录于 {formatTime(item.round.recordedAt)}
+                    {item.round.summary ? ` · ${item.round.summary}` : ""}
+                  </p>
+                  {item.lastError && <p className="web-queue-error">{item.lastError}</p>}
+                  {item.status === QUEUE_STATUS.FAILED && (
+                    <div className="web-inline-actions">
+                      {confirmDiscardId === item.queueId ? (
+                        <button
+                          type="button"
+                          className="rally-button web-danger-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => handleDiscardSingle(item.queueId)}
+                        >
+                          确认移除该失败项
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rally-link-button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => setConfirmDiscardId(item.queueId)}
+                        >
+                          移除该条
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {feedback && <p className="web-feedback" role="status">{feedback}</p>}
+        {error && <p className="web-error" role="alert">{error}</p>}
+
+        <div className="web-actions">
+          <button type="button" className="rally-button primary" disabled={Boolean(busyKey)} onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function LogoutModal({
+  user,
+  offlineStorage,
+  authClient,
+  isOffline,
+  onClose,
+  onCompleted,
+  onSignedOutLocked,
+  onOpenQueue,
+}) {
+  const [inspection, setInspection] = useState(null)
+  const [inspectError, setInspectError] = useState("")
+  const [mode, setMode] = useState(LOGOUT_MODES.SYNC)
+  const [exportReceipt, setExportReceipt] = useState(null)
+  const [confirmedExportSaved, setConfirmedExportSaved] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  const applyInspection = useCallback(
+    (info) => {
+      setInspection(info)
+      setExportReceipt(null)
+      setConfirmedExportSaved(false)
+      if (!info.hasUnsynced) {
+        setMode(LOGOUT_MODES.DISCARD)
+      } else if (!isOffline && info.sourceDeletedCount === 0 && info.totalCount > 0 && !info.draftsInfo.hasUnsaved) {
+        setMode(LOGOUT_MODES.SYNC)
+      } else if (info.canExportCompletely) {
+        setMode(LOGOUT_MODES.EXPORT)
+      } else {
+        setMode(LOGOUT_MODES.SYNC)
+      }
+    },
+    [isOffline],
+  )
+
+  useEffect(() => {
+    let active = true
+    void offlineStorage
+      .inspectUnsyncedChanges()
+      .then((info) => {
+        if (!active) return
+        setInspectError("")
+        applyInspection(info)
+      })
+      .catch((problem) => {
+        if (!active) return
+        setInspectError(
+          problem instanceof Error
+            ? problem.message
+            : "无法完整读取本机账号缓存或待传队列，已阻止退出以防误删数据。",
+        )
+      })
+    return () => {
+      active = false
+    }
+  }, [offlineStorage, applyInspection])
+
+  async function handleDownloadExport() {
+    if (busy || !inspection) return
+    setBusy(true)
+    setError("")
+    try {
+      const receipt = await prepareLogoutExport({
+        offlineStorage,
+        onDownloadBackup: (json, filename) => downloadJsonFile(json, filename),
+      })
+      if (receipt.snapshotHash !== inspection.snapshotHash) {
+        const latest = await offlineStorage.inspectUnsyncedChanges()
+        applyInspection(latest)
+        setExportReceipt(receipt.snapshotHash === latest.snapshotHash ? receipt : null)
+        setError("导出时检测到本机数据刚有更新，已刷新最新清单，请确认文件已保存后再执行退出。")
+      } else {
+        setExportReceipt(receipt)
+        setConfirmedExportSaved(false)
+      }
+    } catch (problem) {
+      setExportReceipt(null)
+      setConfirmedExportSaved(false)
+      setError(problem instanceof Error ? problem.message : "导出备份失败，已保留本机数据。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault()
+    if (busy || !inspection || inspectError) return
+    if (mode === LOGOUT_MODES.EXPORT && (!exportReceipt || !confirmedExportSaved)) {
+      setError("请先下载备份文件并勾选确认已妥善保存，再执行退出清理。")
+      return
+    }
+    setBusy(true)
+    setError("")
+    try {
+      const result = await executeProtectedLogout({
+        mode,
+        accountId: user.id,
+        expectedSnapshotHash:
+          mode === LOGOUT_MODES.EXPORT ? exportReceipt.snapshotHash : inspection.snapshotHash,
+        confirmedExportSaved: mode === LOGOUT_MODES.EXPORT ? confirmedExportSaved : false,
+        exportedMeta: mode === LOGOUT_MODES.EXPORT ? exportReceipt : null,
+        offlineStorage,
+        authClient,
+      })
+      await onCompleted(result)
+    } catch (problem) {
+      if (problem?.code === "LOCAL_STATE_CHANGED_AFTER_SIGNOUT") {
+        onSignedOutLocked?.({
+          accountId: user.id,
+          name: user.name,
+          email: user.email,
+          pendingCount: problem.pendingCount ?? 0,
+          message: problem.message,
+        })
+        return
+      }
+      if (problem?.latestInspection) {
+        applyInspection(problem.latestInspection)
+      } else if (problem?.code === "LOCAL_STATE_CHANGED") {
+        setExportReceipt(null)
+        setConfirmedExportSaved(false)
+      }
+      setError(problem instanceof Error ? problem.message : "退出登录失败，本地数据未清除，请重试。")
+      setBusy(false)
+    }
+  }
+
+  const exportReady =
+    mode !== LOGOUT_MODES.EXPORT ||
+    Boolean(exportReceipt && confirmedExportSaved && inspection && exportReceipt.snapshotHash === inspection.snapshotHash)
+
+  return (
+    <Modal title="退出登录前确认" close={busy ? () => {} : onClose}>
+      <form className="web-modal-body" onSubmit={submit}>
+        <div className="web-status-card">
+          <span className="web-status-badge" data-tone={inspection?.hasUnsynced || inspectError ? "warm" : undefined}>
+            <LogOut size={13} aria-hidden="true"/>
+            {inspectError
+              ? "读取本机状态失败（已保护本地数据）"
+              : inspection?.hasUnsynced
+                ? "检测到本机未同步变更"
+                : "退出并清理本机账号缓存"}
+          </span>
+          <strong>{user.name || "已验证球友"}（{user.email}）</strong>
+          {inspectError ? (
+            <p className="web-error" role="alert">{inspectError}</p>
+          ) : inspection ? (
+            <p>
+              待补传实战：{inspection.totalCount} 条
+              {inspection.sourceDeletedCount > 0 ? `（含 ${inspection.sourceDeletedCount} 条源套路已删）` : ""}
+              {" · "}未保存草稿：{inspection.draftsInfo.count} 份
+              {inspection.draftsInfo.incompleteCount > 0 ? `（其中 ${inspection.draftsInfo.incompleteCount} 份未选完线路）` : ""}
+              {" · "}本机缓存套路：{inspection.cachedRoutineCount} 条
+            </p>
+          ) : (
+            <p>正在核查本机待传队列与未保存草稿…</p>
+          )}
+        </div>
+
+        {inspection && !inspectError && (
+          <fieldset className="web-migration-options" disabled={busy}>
+            <legend>请选择退出方式（清理前将核查本机数据未变动，绝不静默丢弃）</legend>
+
+            <label className="web-migration-option" data-selected={mode === LOGOUT_MODES.SYNC}>
+              <input
+                type="radio"
+                name="logout-mode"
+                value={LOGOUT_MODES.SYNC}
+                checked={mode === LOGOUT_MODES.SYNC}
+                onChange={() => {
+                  setMode(LOGOUT_MODES.SYNC)
+                  setError("")
+                }}
+              />
+              <div>
+                <strong>先同步待传实战后再退出</strong>
+                <span>
+                  {inspection.totalCount > 0
+                    ? "立即补传待传实战队列；若补传未完成、存在源套路已删或仍有未保存草稿，将中止退出并保留数据。"
+                    : "确认云端无待补传记录后退出并清除本机缓存；若有未保存草稿将中止提醒。"}
+                </span>
+              </div>
+            </label>
+
+            <label className="web-migration-option" data-selected={mode === LOGOUT_MODES.EXPORT}>
+              <input
+                type="radio"
+                name="logout-mode"
+                value={LOGOUT_MODES.EXPORT}
+                checked={mode === LOGOUT_MODES.EXPORT}
+                onChange={() => {
+                  setMode(LOGOUT_MODES.EXPORT)
+                  setError("")
+                }}
+              />
+              <div>
+                <strong>先导出 JSON 备份并确认已保存后再退出</strong>
+                <span>
+                  分两步执行：先下载完整 v1–v7 JSON 备份，由您确认文件已妥善保存并核查无新变动后，再清理本机缓存退出。
+                </span>
+              </div>
+            </label>
+
+            <label className="web-migration-option" data-selected={mode === LOGOUT_MODES.DISCARD}>
+              <input
+                type="radio"
+                name="logout-mode"
+                value={LOGOUT_MODES.DISCARD}
+                checked={mode === LOGOUT_MODES.DISCARD}
+                onChange={() => {
+                  setMode(LOGOUT_MODES.DISCARD)
+                  setError("")
+                }}
+              />
+              <div>
+                <strong>{inspection.hasUnsynced ? "放弃本机未同步变更并退出" : "直接退出并清理本机缓存"}</strong>
+                <span>
+                  {inspection.hasUnsynced
+                    ? "不上传也不导出，彻底清除当前账号在本机的缓存、待传队列与未保存草稿后切回游客。"
+                    : "核查当前仍无新增未同步内容后，彻底清除本机账号缓存并切回游客，不影响游客或其他账号。"}
+                </span>
+              </div>
+            </label>
+          </fieldset>
+        )}
+
+        {inspection && !inspectError && mode === LOGOUT_MODES.EXPORT && (
+          <div className="web-status-card" data-tone={!inspection.canExportCompletely ? "danger" : undefined}>
+            {!inspection.canExportCompletely ? (
+              <>
+                <strong>当前无法生成完整 v1–v7 备份，已阻止以此方式清理：</strong>
+                <ul className="web-queue-rounds">
+                  {inspection.exportBlockers.map((reason, idx) => (
+                    <li key={idx}>{reason}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>
+                <div className="web-inline-actions">
+                  <button
+                    type="button"
+                    className="rally-button"
+                    disabled={busy}
+                    onClick={handleDownloadExport}
+                  >
+                    <Download size={14} aria-hidden="true"/>
+                    {exportReceipt ? "重新下载备份文件" : "第一步：下载 JSON 备份文件"}
+                  </button>
+                </div>
+                {exportReceipt ? (
+                  <>
+                    <p className="web-feedback" role="status">
+                      已触发下载 {exportReceipt.filename}（含 {exportReceipt.routineCount} 条套路、{exportReceipt.queuedReviewCount} 条待传实战）。请先确认文件已妥善保存。
+                    </p>
+                    <label className="web-confirm-check">
+                      <input
+                        type="checkbox"
+                        checked={confirmedExportSaved}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setConfirmedExportSaved(event.target.checked)
+                          setError("")
+                        }}
+                      />
+                      <span>第二步：我已确认备份文件下载成功并妥善保存，允许清除本机缓存并退出</span>
+                    </label>
+                  </>
+                ) : (
+                  <p>点击上方按钮下载完整备份文件后，勾选确认框才可执行退出清理。</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        <p className="web-migration-note">
+          隐私与防误删保障：清理前将在跨标签锁内复核数据快照未发生新变动；若其他标签页刚新增了记录或草稿，将立即中止并刷新清单。
+        </p>
+
+        {error && (
+          <div className="web-error" role="alert">
+            <span>{error}</span>
+            {(inspection?.sourceDeletedCount > 0 || inspection?.orphanWithoutSnapshotCount > 0) && (
+              <div className="web-inline-actions" style={{ marginTop: 8 }}>
+                <button type="button" className="rally-button" onClick={onOpenQueue}>
+                  前往同步队列处理
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="web-actions">
+          <button type="button" className="rally-button" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="submit"
+            className="rally-button primary"
+            disabled={
+              busy ||
+              !inspection ||
+              Boolean(inspectError) ||
+              (mode === LOGOUT_MODES.EXPORT && (!inspection.canExportCompletely || !exportReady))
+            }
+          >
+            {busy
+              ? "正在处理…"
+              : mode === LOGOUT_MODES.SYNC
+                ? "同步并退出"
+                : mode === LOGOUT_MODES.EXPORT
+                  ? "确认已保存并退出清理"
+                  : "确认退出"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 function AccountModal({
   authState,
   guestSnapshot,
+  syncStatus,
+  expiredAccountNotice,
   authClient,
   initialTab = "signin",
   initialResetToken = "",
   onClose,
   onSignedIn,
-  onSignedOut,
+  onRequestLogout,
   onOpenMigration,
+  onOpenSyncQueue,
 }) {
   const [tab, setTab] = useState(initialResetToken ? "reset" : initialTab)
   const [busy, setBusy] = useState(false)
@@ -201,7 +904,7 @@ function AccountModal({
   const [needsVerifyEmail, setNeedsVerifyEmail] = useState("")
 
   // Sign-in fields
-  const [loginEmail, setLoginEmail] = useState("")
+  const [loginEmail, setLoginEmail] = useState(expiredAccountNotice?.email || "")
   const [loginPassword, setLoginPassword] = useState("")
 
   // Sign-up fields
@@ -220,12 +923,13 @@ function AccountModal({
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [sessionsError, setSessionsError] = useState("")
 
-  const user = authState.user
+  const user = authState.status === "authenticated" || authState.status === "offline-authenticated" ? authState.user : null
+  const isOfflineAccount = authState.status === "offline-authenticated" || syncStatus?.isOffline
   const guestSummaryText = summarizeGuestData(guestSnapshot)
   const authDisabled = authState.status === "disabled" || authState.status === "unavailable"
 
   const loadSessions = useCallback(async () => {
-    if (!user) return
+    if (!user || isOfflineAccount) return
     setSessionsLoading(true)
     setSessionsError("")
     try {
@@ -236,7 +940,7 @@ function AccountModal({
     } finally {
       setSessionsLoading(false)
     }
-  }, [authClient, user])
+  }, [authClient, user, isOfflineAccount])
 
   async function handleSignIn(event) {
     event.preventDefault()
@@ -331,29 +1035,16 @@ function AccountModal({
     }
   }
 
-  async function handleSignOut() {
-    if (busy) return
-    setBusy(true)
-    setError("")
-    try {
-      await authClient.signOut()
-      await onSignedOut()
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "退出登录失败，请重试。")
-      setBusy(false)
-    }
-  }
-
   async function handleRevokeSession(sessionId, isCurrent) {
+    if (isCurrent) {
+      onRequestLogout()
+      return
+    }
     if (busy) return
     setBusy(true)
     setSessionsError("")
     try {
       await authClient.revokeSession(sessionId)
-      if (isCurrent) {
-        await onSignedOut()
-        return
-      }
       await loadSessions()
     } catch (problem) {
       setSessionsError(problem instanceof Error ? problem.message : "撤销会话失败。")
@@ -382,15 +1073,42 @@ function AccountModal({
       <Modal title="账号与云端同步" close={busy ? () => {} : onClose}>
         <div className="web-modal-body">
           <div className="web-status-card">
-            <span className="web-status-badge">
-              <Cloud size={13} aria-hidden="true"/>云端同步已开启
+            <span className="web-status-badge" data-tone={isOfflineAccount ? "warm" : undefined}>
+              {isOfflineAccount ? <CloudOff size={13} aria-hidden="true"/> : <Cloud size={13} aria-hidden="true"/>}
+              {isOfflineAccount ? "离线模式 · 已载入本机账号缓存" : "云端同步与离线缓存已开启"}
             </span>
             <strong>{user.name || "已验证球友"}</strong>
             <p>{user.email}</p>
-            <p>未保存草稿按当前账号独立保存在本机，不会与游客或其他账号混用。</p>
+            <p>
+              离线缓存、待传实战队列与未保存草稿均按当前账号严格隔离保存在本机，不会与游客或其他账号混用。
+            </p>
           </div>
 
-          {guestSnapshot?.hasGuestData && (
+          <div className="web-status-card">
+            <span
+              className="web-status-badge"
+              data-tone={syncStatus?.sourceDeletedCount > 0 || syncStatus?.failedCount > 0 || syncStatus?.totalCount > 0 ? "warm" : undefined}
+            >
+              {syncStatus?.sourceDeletedCount > 0 ? <AlertTriangle size={13} aria-hidden="true"/> : <RefreshCw size={13} aria-hidden="true"/>}
+              {syncStatus?.totalCount > 0
+                ? `待处理离线实战 ${syncStatus.totalCount} 条`
+                : "离线补传队列已清空"}
+            </span>
+            <p>
+              {syncStatus?.sourceDeletedCount > 0
+                ? `其中 ${syncStatus.sourceDeletedCount} 条对应的远端套路已删除，请打开队列恢复或导出备份。`
+                : syncStatus?.totalCount > 0
+                  ? "恢复联网或回到前台后将自动补传并按实战 ID 去重，也可立即手动重试。"
+                  : "离线状态仍可查看本机缓存套路、记实战与保留套路编辑草稿。"}
+            </p>
+            <div className="web-inline-actions">
+              <button type="button" className="rally-button" disabled={busy} onClick={onOpenSyncQueue}>
+                管理离线队列与缓存…
+              </button>
+            </div>
+          </div>
+
+          {guestSnapshot?.hasGuestData && !isOfflineAccount && (
             <div className="web-status-card">
               <span className="web-status-badge" data-tone="warm">
                 <Upload size={13} aria-hidden="true"/>本机存在游客数据
@@ -408,41 +1126,47 @@ function AccountModal({
           <details
             className="web-sessions-disclosure"
             onToggle={(event) => {
-              if (event.currentTarget.open) void loadSessions()
+              if (event.currentTarget.open && !isOfflineAccount) void loadSessions()
             }}
           >
             <summary>已登录设备与会话管理</summary>
             <div className="web-sessions-list">
-              <div className="web-inline-actions">
-                <button type="button" className="rally-button" disabled={sessionsLoading || busy} onClick={loadSessions}>
-                  <RefreshCw size={14} aria-hidden="true"/>刷新设备
-                </button>
-                {sessions.some((item) => !item.isCurrent) && (
-                  <button type="button" className="rally-button" disabled={sessionsLoading || busy} onClick={handleRevokeOtherSessions}>
-                    下线其他设备
-                  </button>
-                )}
-              </div>
-              {sessionsError && <p className="web-error" role="alert">{sessionsError}</p>}
-              {sessionsLoading && !sessions.length && <p className="rally-muted">正在读取设备会话…</p>}
-              {sessions.map((item) => (
-                <div key={item.id} className="web-session-row">
-                  <div className="web-session-meta">
-                    <strong>
-                      <Laptop size={13} aria-hidden="true"/> {item.isCurrent ? "当前设备" : (item.userAgent || "已登录设备")}
-                    </strong>
-                    <small>到期：{formatSessionTime(item.expiresAt)}</small>
+              {isOfflineAccount ? (
+                <p className="rally-muted">当前处于离线状态，联网后可查看与管理已登录设备会话。</p>
+              ) : (
+                <>
+                  <div className="web-inline-actions">
+                    <button type="button" className="rally-button" disabled={sessionsLoading || busy} onClick={loadSessions}>
+                      <RefreshCw size={14} aria-hidden="true"/>刷新设备
+                    </button>
+                    {sessions.some((item) => !item.isCurrent) && (
+                      <button type="button" className="rally-button" disabled={sessionsLoading || busy} onClick={handleRevokeOtherSessions}>
+                        下线其他设备
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="rally-button"
-                    disabled={busy}
-                    onClick={() => handleRevokeSession(item.id, item.isCurrent)}
-                  >
-                    {item.isCurrent ? "退出本机" : "撤销"}
-                  </button>
-                </div>
-              ))}
+                  {sessionsError && <p className="web-error" role="alert">{sessionsError}</p>}
+                  {sessionsLoading && !sessions.length && <p className="rally-muted">正在读取设备会话…</p>}
+                  {sessions.map((item) => (
+                    <div key={item.id} className="web-session-row">
+                      <div className="web-session-meta">
+                        <strong>
+                          <Laptop size={13} aria-hidden="true"/> {item.isCurrent ? "当前设备" : (item.userAgent || "已登录设备")}
+                        </strong>
+                        <small>到期：{formatTime(item.expiresAt)}</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="rally-button"
+                        disabled={busy}
+                        onClick={() => handleRevokeSession(item.id, item.isCurrent)}
+                      >
+                        {item.isCurrent ? "退出本机" : "撤销"}
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           </details>
 
@@ -450,7 +1174,7 @@ function AccountModal({
           {error && <p className="web-error" role="alert">{error}</p>}
 
           <div className="web-actions">
-            <button type="button" className="rally-button" disabled={busy} onClick={handleSignOut}>
+            <button type="button" className="rally-button" disabled={busy} onClick={onRequestLogout}>
               <LogOut size={15} aria-hidden="true"/>退出登录（切回游客）
             </button>
             <button type="button" className="rally-button primary" disabled={busy} onClick={onClose}>完成</button>
@@ -463,16 +1187,30 @@ function AccountModal({
   return (
     <Modal title="游客模式与账号登录" close={busy ? () => {} : onClose}>
       <div className="web-modal-body">
+        {expiredAccountNotice && (
+          <div className="web-status-card" data-tone="danger">
+            <span className="web-status-badge" data-tone="warm">
+              <AlertTriangle size={13} aria-hidden="true"/>原账号登录会话已过期
+            </span>
+            <strong>{expiredAccountNotice.name || expiredAccountNotice.email}</strong>
+            <p>
+              {expiredAccountNotice.pendingCount > 0
+                ? `该账号仍有 ${expiredAccountNotice.pendingCount} 条待补传实战已严格锁定保存在本机；仅重新登录原账号后自动补传，切换其他账号无法读取或提交。`
+                : "该账号的本机草稿与队列已严格隔离保护；重新登录原账号可继续使用，切换其他账号不会串用。"}
+            </p>
+          </div>
+        )}
+
         <div className="web-status-card">
           <span className="web-status-badge" data-tone="warm">
             {authDisabled ? <CloudOff size={13} aria-hidden="true"/> : <ShieldCheck size={13} aria-hidden="true"/>}
-            {authDisabled ? "本机游客模式（云端认证未启用）" : "本机游客模式（IndexedDB）"}
+            {authDisabled ? "本机游客模式（云端认证未启用或离线）" : "本机游客模式（IndexedDB）"}
           </span>
           <strong>{guestSummaryText ? `本机已存 ${guestSummaryText}` : "无需登录即可完整分析、记笔记与记实战"}</strong>
           <p>
             {authDisabled
               ? "本地后端认证当前未开启或不可达。您仍可完整使用全部功能，并在「套路笔记本」导出/导入 v1–v7 JSON 备份。"
-              : "登录已验证账号后可开启云端同步；检测到本机游客数据时会由您明确选择迁入策略（默认保留本机副本）。"}
+              : "登录已验证账号后可开启云端同步与离线缓存；检测到本机游客数据时会由您明确选择迁入策略（默认保留本机副本）。"}
           </p>
         </div>
 
@@ -656,6 +1394,8 @@ export default function WebApp() {
 
   const [authState, setAuthState] = useState({ status: "loading", user: null, session: null })
   const [guestSnapshot, setGuestSnapshot] = useState(null)
+  const [syncStatusState, setSyncStatusState] = useState({ accountId: null, status: EMPTY_SYNC_STATUS })
+  const [expiredAccountNotice, setExpiredAccountNotice] = useState(null)
   const [resetTokenFromUrl] = useState(() => {
     try {
       const url = new URL(window.location.href)
@@ -670,10 +1410,13 @@ export default function WebApp() {
     }
   })
   const [accountModalOpen, setAccountModalOpen] = useState(() => Boolean(resetTokenFromUrl))
+  const [syncQueueModalOpen, setSyncQueueModalOpen] = useState(false)
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false)
   const [migrationPrompt, setMigrationPrompt] = useState(null)
   const [banner, setBanner] = useState("")
 
   const activeUserIdRef = useRef(null)
+  const activeStorageRef = useRef(null)
   const sessionRequestSeq = useRef(0)
 
   const refreshGuestSnapshot = useCallback(async () => {
@@ -687,38 +1430,187 @@ export default function WebApp() {
     }
   }, [guestStore])
 
+  const pauseAndCountExpiredAccount = useCallback(async (expiredId) => {
+    let pendingCount = 0
+    if (activeStorageRef.current?.accountId === expiredId) {
+      try {
+        await activeStorageRef.current.pauseQueueForAuthExpiry()
+        const status = await activeStorageRef.current.getSyncStatus()
+        pendingCount = status.totalCount
+      } catch { /* Ignore. */ }
+      activeStorageRef.current.dispose()
+      return pendingCount
+    }
+    try {
+      const tempBackend = createIndexedDbAccountBackend({ accountId: expiredId })
+      const queued = await tempBackend.listQueue()
+      pendingCount = queued.length
+      for (const entry of queued) {
+        if (
+          entry.status === QUEUE_STATUS.PENDING ||
+          entry.status === QUEUE_STATUS.SYNCING ||
+          entry.status === QUEUE_STATUS.RETRYING
+        ) {
+          await tempBackend.updateQueueItem(entry.queueId, (current) => ({
+            ...current,
+            status: QUEUE_STATUS.AUTH_PAUSED,
+            lastError: "登录会话已过期，待原账号重新登录后自动补传。",
+            lastStatus: 401,
+            updatedAt: Date.now(),
+          }))
+        }
+      }
+    } catch { /* Ignore IndexedDB unavailability. */ }
+    return pendingCount
+  }, [])
+
   const reconcileSession = useCallback(
     async ({ promptIfEligible = false, showSwitchNotice = false } = {}) => {
       const seq = ++sessionRequestSeq.current
       const previousUserId = activeUserIdRef.current
-      const next = await authClient.getSession()
+
+      // Safely reconcile any deferred offline server sign-out WITHOUT revoking a newer account!
+      const pendingResolution = await reconcilePendingServerSignOut({ authClient })
+      if (seq !== sessionRequestSeq.current) return pendingResolution.session
+      if (pendingResolution.hadPending && pendingResolution.stillOffline) {
+        activeUserIdRef.current = null
+        setAuthState({ status: "guest", user: null, session: null })
+        await refreshGuestSnapshot()
+        return { status: "guest", user: null, session: null }
+      }
+
+      const next =
+        pendingResolution.hadPending && pendingResolution.session
+          ? pendingResolution.session
+          : await authClient.getSession()
       if (seq !== sessionRequestSeq.current) return next
 
-      const nextUserId = next.status === "authenticated" ? next.user.id : null
-      activeUserIdRef.current = nextUserId
-      setAuthState(next)
+      // Offline reopen continuity: enforce persisted sessionExpiresAt (fail-closed if expired or missing)!
+      if (next.status === "unavailable") {
+        const last = readLastAccount()
+        if (last?.active && !isLastAccountSessionExpired(last)) {
+          const offlineState = {
+            status: "offline-authenticated",
+            user: {
+              id: last.accountId,
+              name: last.name,
+              email: last.email,
+              emailVerified: true,
+            },
+            session: {
+              expiresAt: last.sessionExpiresAt,
+            },
+          }
+          activeUserIdRef.current = last.accountId
+          setAuthState(offlineState)
+          await refreshGuestSnapshot()
+          return offlineState
+        }
 
-      if (previousUserId !== null && previousUserId !== nextUserId) {
+        // Known expired offline session: lock cached reads and retain pending queue bound to original account!
+        if (last && (last.active || last.expired) && isLastAccountSessionExpired(last)) {
+          const pendingCount = await pauseAndCountExpiredAccount(last.accountId)
+          if (seq !== sessionRequestSeq.current) return next
+          if (last.active) {
+            markAccountExpired(last.accountId)
+            setBanner(
+              pendingCount > 0
+                ? `原账号（${last.name || last.email}）会话已过期，离线缓存已锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+                : `原账号（${last.name || last.email}）会话已过期，离线缓存已锁定，请联网后重新登录。`,
+            )
+          }
+          if (last.active || pendingCount > 0) {
+            setExpiredAccountNotice({
+              accountId: last.accountId,
+              name: last.name,
+              email: last.email,
+              pendingCount,
+            })
+          }
+        }
+
+        activeUserIdRef.current = null
         setMigrationPrompt(null)
-        if (showSwitchNotice) {
-          setBanner(nextUserId ? "检测到账号已切换，已重新加载对应账号数据并隔离本地草稿。" : "登录会话已结束，已切回本机游客模式。")
+        setSyncQueueModalOpen(false)
+        setLogoutModalOpen(false)
+        setAuthState(next)
+        await refreshGuestSnapshot()
+        return next
+      }
+
+      if (next.status === "authenticated") {
+        const nextUserId = next.user.id
+        writeActiveAccount(next.user, next.session)
+        activeUserIdRef.current = nextUserId
+        setExpiredAccountNotice(null)
+        setAuthState(next)
+
+        if (previousUserId !== null && previousUserId !== nextUserId) {
+          activeStorageRef.current?.dispose?.()
+          setMigrationPrompt(null)
+          setSyncQueueModalOpen(false)
+          setLogoutModalOpen(false)
+          if (showSwitchNotice) {
+            setBanner("检测到账号已切换，已隔离原账号缓存与草稿并加载当前账号数据。")
+          }
+        }
+
+        const snapshot = await refreshGuestSnapshot()
+        if (seq !== sessionRequestSeq.current) return next
+
+        if (
+          promptIfEligible &&
+          snapshot?.hasGuestData &&
+          shouldPromptGuestMigration(nextUserId, snapshot)
+        ) {
+          setMigrationPrompt({ user: next.user, snapshot })
+        }
+        return next
+      }
+
+      // Online response confirms no active authenticated session (guest / unverified / disabled).
+      const last = readLastAccount()
+      const expiredId = previousUserId || (last?.active || last?.expired ? last.accountId : null)
+
+      if (expiredId) {
+        const pendingCount = await pauseAndCountExpiredAccount(expiredId)
+        if (seq !== sessionRequestSeq.current) return next
+
+        // Only surface expired notice if the user did not intentionally sign out.
+        if (last?.accountId === expiredId && last.active) {
+          markAccountExpired(expiredId)
+          setExpiredAccountNotice({
+            accountId: expiredId,
+            name: last.name,
+            email: last.email,
+            pendingCount,
+          })
+          setBanner(
+            pendingCount > 0
+              ? `账号（${last.name || last.email}）会话已过期，${pendingCount} 条待补传实战已严格绑定原账号保留，仅原账号重登后可补传。`
+              : `账号（${last.name || last.email}）登录会话已过期，已安全切回游客模式并隔离原账号本地数据。`,
+          )
+        } else if (last?.accountId === expiredId && last.expired && pendingCount > 0) {
+          setExpiredAccountNotice({
+            accountId: expiredId,
+            name: last.name,
+            email: last.email,
+            pendingCount,
+          })
+        } else if (showSwitchNotice && previousUserId !== null) {
+          setBanner("登录会话已结束，已切回本机游客模式。")
         }
       }
 
-      const snapshot = await refreshGuestSnapshot()
-      if (seq !== sessionRequestSeq.current) return next
-
-      if (
-        promptIfEligible &&
-        next.status === "authenticated" &&
-        snapshot?.hasGuestData &&
-        shouldPromptGuestMigration(next.user.id, snapshot)
-      ) {
-        setMigrationPrompt({ user: next.user, snapshot })
-      }
+      activeUserIdRef.current = null
+      setMigrationPrompt(null)
+      setSyncQueueModalOpen(false)
+      setLogoutModalOpen(false)
+      setAuthState(next)
+      await refreshGuestSnapshot()
       return next
     },
-    [authClient, refreshGuestSnapshot],
+    [authClient, pauseAndCountExpiredAccount, refreshGuestSnapshot],
   )
 
   useEffect(() => {
@@ -735,25 +1627,51 @@ export default function WebApp() {
     const unsubscribeGuest = guestStore.subscribeRoutines(() => {
       void refreshGuestSnapshot()
     })
-    const unsubscribeAuth = subscribeAuthScopeChanges(() => {
+    const unsubscribeAuth = subscribeAuthScopeChanges((event) => {
+      // Immediately dispose current account storage & close account-bound modals on cross-tab switch/sign-out/expiry
+      // so no delayed in-flight response can pollute cache or UI.
+      if (activeUserIdRef.current && event?.accountId !== activeUserIdRef.current) {
+        activeStorageRef.current?.dispose?.()
+        setLogoutModalOpen(false)
+        setSyncQueueModalOpen(false)
+        setMigrationPrompt(null)
+      }
+      if (event?.reason === "sign-out" && event?.previousAccountId) {
+        clearLastAccount(event.previousAccountId)
+      } else if (event?.reason === "session-expired" && event?.previousAccountId) {
+        markAccountExpired(event.previousAccountId)
+      }
       void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
     })
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true }).then((state) => {
+          if (state?.status === "authenticated" && activeStorageRef.current?.accountId === state.user.id) {
+            void activeStorageRef.current.flushQueue({ manual: false })
+          }
+        })
       }
     }
+    const onOnline = () => {
+      void reconcileSession({ promptIfEligible: false, showSwitchNotice: true }).then((state) => {
+        if (state?.status === "authenticated" && activeStorageRef.current?.accountId === state.user.id) {
+          void activeStorageRef.current.flushQueue({ manual: false, resumeAuthPaused: true })
+        }
+      })
+    }
     document.addEventListener("visibilitychange", onVisible)
+    window.addEventListener("online", onOnline)
     return () => {
       unsubscribeGuest()
       unsubscribeAuth()
       document.removeEventListener("visibilitychange", onVisible)
+      window.removeEventListener("online", onOnline)
     }
   }, [guestStore, reconcileSession, refreshGuestSnapshot])
 
   useEffect(() => {
     if (!banner) return
-    const timer = setTimeout(() => setBanner(""), 6500)
+    const timer = setTimeout(() => setBanner(""), 7000)
     return () => clearTimeout(timer)
   }, [banner])
 
@@ -762,30 +1680,175 @@ export default function WebApp() {
     void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
   }, [reconcileSession])
 
-  const user = authState.status === "authenticated" ? authState.user : null
+  const user =
+    authState.status === "authenticated" || authState.status === "offline-authenticated"
+      ? authState.user
+      : null
   const activeAccountId = user?.id ?? null
 
-  const cloudStorage = useMemo(() => {
+  const offlineAccountStorage = useMemo(() => {
     if (!activeAccountId) return null
-    return createCloudStorage({ accountId: activeAccountId })
+    return createOfflineAccountStorage({ accountId: activeAccountId })
   }, [activeAccountId])
 
+  const syncStatus =
+    activeAccountId && syncStatusState.accountId === activeAccountId
+      ? syncStatusState.status
+      : EMPTY_SYNC_STATUS
+
+  const activeSessionExpiresAt = parseSessionExpiresAt(authState.session?.expiresAt)
+
   useEffect(() => {
-    if (!cloudStorage) return
-    cloudStorage.setAuthMismatchHandler(handleAuthMismatch)
-    return () => cloudStorage.setAuthMismatchHandler(null)
-  }, [cloudStorage, handleAuthMismatch])
+    if (!offlineAccountStorage) return
+    offlineAccountStorage.setSessionExpiresAt(activeSessionExpiresAt)
+  }, [offlineAccountStorage, activeSessionExpiresAt])
+
+  const lockOpenExpiredOfflineAccount = useCallback(
+    async (expiredAccountId) => {
+      if (!expiredAccountId || activeUserIdRef.current !== expiredAccountId) return
+      const seq = ++sessionRequestSeq.current
+      const last = readLastAccount()
+      const pendingCount = await pauseAndCountExpiredAccount(expiredAccountId)
+      if (seq !== sessionRequestSeq.current) return
+      markAccountExpired(expiredAccountId)
+      activeUserIdRef.current = null
+      setLogoutModalOpen(false)
+      setSyncQueueModalOpen(false)
+      setMigrationPrompt(null)
+      setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
+      setAuthState({ status: "unavailable", user: null, session: null })
+      const displayName = last?.accountId === expiredAccountId ? (last.name || last.email) : ""
+      setExpiredAccountNotice({
+        accountId: expiredAccountId,
+        name: last?.accountId === expiredAccountId ? last.name : "",
+        email: last?.accountId === expiredAccountId ? last.email : "",
+        pendingCount,
+      })
+      setBanner(
+        pendingCount > 0
+          ? `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+          : `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定，请联网后重新登录。`,
+      )
+      await refreshGuestSnapshot()
+    },
+    [pauseAndCountExpiredAccount, refreshGuestSnapshot],
+  )
+
+  // Live expiry enforcement for pages that stay open offline past sessionExpiresAt!
+  // Uses clamped <= 1h chunks to avoid 32-bit setTimeout overflow on 30-day sessions.
+  useEffect(() => {
+    if (!activeAccountId || !Number.isFinite(activeSessionExpiresAt)) return
+    const MAX_TIMER_DELAY_MS = 60 * 60 * 1000
+    let timerId = null
+    let cancelled = false
+
+    const handleDue = () => {
+      if (cancelled || activeUserIdRef.current !== activeAccountId) return
+      const offlineNow =
+        authState.status === "offline-authenticated" ||
+        syncStatus.isOffline ||
+        (typeof navigator !== "undefined" && navigator.onLine === false)
+      if (offlineNow) {
+        void lockOpenExpiredOfflineAccount(activeAccountId)
+      } else {
+        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+      }
+    }
+
+    const scheduleCheck = () => {
+      if (cancelled) return
+      if (timerId !== null) {
+        clearTimeout(timerId)
+        timerId = null
+      }
+      const remaining = activeSessionExpiresAt - Date.now()
+      if (remaining <= 0) {
+        handleDue()
+        return
+      }
+      const delay = Math.min(remaining, MAX_TIMER_DELAY_MS)
+      timerId = setTimeout(() => {
+        timerId = null
+        scheduleCheck()
+      }, delay)
+    }
+
+    const onWake = () => {
+      if (Date.now() >= activeSessionExpiresAt) handleDue()
+    }
+
+    scheduleCheck()
+    window.addEventListener("focus", onWake)
+    window.addEventListener("offline", onWake)
+    document.addEventListener("visibilitychange", onWake)
+    return () => {
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
+      window.removeEventListener("focus", onWake)
+      window.removeEventListener("offline", onWake)
+      document.removeEventListener("visibilitychange", onWake)
+    }
+  }, [
+    activeAccountId,
+    activeSessionExpiresAt,
+    authState.status,
+    syncStatus.isOffline,
+    lockOpenExpiredOfflineAccount,
+    reconcileSession,
+  ])
+
+  useEffect(() => {
+    activeStorageRef.current = offlineAccountStorage
+    if (!offlineAccountStorage) return
+    offlineAccountStorage.setAuthMismatchHandler(handleAuthMismatch)
+    const unsubscribeSync = offlineAccountStorage.subscribeSyncStatus((status) => {
+      setSyncStatusState({ accountId: offlineAccountStorage.accountId, status })
+    })
+    return () => {
+      unsubscribeSync()
+      offlineAccountStorage.dispose()
+      if (activeStorageRef.current === offlineAccountStorage) {
+        activeStorageRef.current = null
+      }
+    }
+  }, [offlineAccountStorage, handleAuthMismatch])
+
+  // Trigger automatic flush once online authenticated session is active (including after original account re-login).
+  useEffect(() => {
+    if (authState.status !== "authenticated" || !offlineAccountStorage) return
+    if (offlineAccountStorage.accountId !== authState.user.id) return
+    void offlineAccountStorage.flushQueue({ manual: false, resumeAuthPaused: true }).then((result) => {
+      if (result?.uploadedCount > 0) {
+        setBanner(`已自动补传 ${result.uploadedCount} 条离线实战记录（按实战 ID 去重）。`)
+      } else if (result?.sourceDeletedCount > 0) {
+        setBanner("有离线实战对应的远端套路已删除，请点击顶部提示恢复另存或导出备份。")
+      }
+    })
+  }, [authState, offlineAccountStorage])
 
   const activeDraftStore = useMemo(() => createWebDraftStorage(activeAccountId), [activeAccountId])
-  const activeRoutines = cloudStorage ?? guestStore
-  const activePreferencesAdapter = cloudStorage ? cloudStorage.preferencesAdapter : guestStore.preferencesAdapter
-  const activeStorageCopy = useMemo(() => buildStorageCopy(user, authState.status), [user, authState.status])
+  const activeRoutines = offlineAccountStorage ?? guestStore
+  const activePreferencesAdapter = offlineAccountStorage
+    ? offlineAccountStorage.preferencesAdapter
+    : guestStore.preferencesAdapter
+  const activeStorageCopy = useMemo(
+    () => buildStorageCopy(user, authState.status, syncStatus),
+    [user, authState.status, syncStatus],
+  )
 
   async function handleSignedIn(nextSession) {
+    sessionRequestSeq.current += 1
+    const previousUserId = activeUserIdRef.current
     const nextUserId = nextSession.user.id
+    if (previousUserId && previousUserId !== nextUserId) {
+      activeStorageRef.current?.dispose?.()
+    }
+    writeActiveAccount(nextSession.user, nextSession.session)
+    clearPendingServerSignOut()
     activeUserIdRef.current = nextUserId
+    setExpiredAccountNotice(null)
     setAuthState(nextSession)
-    publishAuthScopeChange(nextUserId)
+    publishAuthScopeChange(nextUserId, { reason: "sign-in", previousAccountId: previousUserId })
     setAccountModalOpen(false)
 
     const snapshot = await refreshGuestSnapshot()
@@ -794,18 +1857,57 @@ export default function WebApp() {
     } else if (snapshot?.hasGuestData) {
       setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}。本机仍有游客副本，可在账号弹窗中随时迁入。`)
     } else {
-      setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}，云端同步已开启。`)
+      setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}，云端同步与离线缓存已开启。`)
     }
   }
 
-  async function handleSignedOut() {
+  async function handleLogoutSignedOutLocked({ accountId, name, email, pendingCount, message }) {
+    sessionRequestSeq.current += 1
     activeUserIdRef.current = null
+    setLogoutModalOpen(false)
+    setSyncQueueModalOpen(false)
     setMigrationPrompt(null)
     setAccountModalOpen(false)
+    setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
     setAuthState({ status: "guest", user: null, session: null })
-    publishAuthScopeChange(null)
+    setExpiredAccountNotice({
+      accountId,
+      name: name ?? "",
+      email: email ?? "",
+      pendingCount: pendingCount ?? 0,
+    })
     await refreshGuestSnapshot()
-    setBanner("已退出登录，当前为本机游客模式。")
+    setBanner(
+      message ||
+        "退出期间检测到本机新增变更，已保留全部本机数据并锁定原账号，请重新登录原账号。",
+    )
+  }
+
+  async function handleLogoutCompleted(result) {
+    setLogoutModalOpen(false)
+    setSyncQueueModalOpen(false)
+    setMigrationPrompt(null)
+    setAccountModalOpen(false)
+    setExpiredAccountNotice(null)
+    setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
+
+    if (result.accountSwitched) {
+      // Another tab had already switched to a new account: reconcile cleanly to that new account without signing it out!
+      await reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+      setBanner("已清理原账号本机缓存；检测到另一标签页已切换新账号，已保留新账号会话。")
+      return
+    }
+
+    sessionRequestSeq.current += 1
+    activeUserIdRef.current = null
+    setAuthState({ status: "guest", user: null, session: null })
+    await refreshGuestSnapshot()
+
+    const parts = ["已退出登录并彻底清除本机账号缓存与草稿"]
+    if (result.syncedCount > 0) parts.unshift(`已先同步 ${result.syncedCount} 条实战`)
+    if (result.exported) parts.unshift(`已确认备份保存（${result.exported.routineCount} 条套路）`)
+    if (result.pendingServerSignOut) parts.push("恢复联网后将自动核对并注销原账号服务端会话")
+    setBanner(`${parts.join("，")}，当前为本机游客模式。`)
   }
 
   async function openManualMigration() {
@@ -839,20 +1941,22 @@ export default function WebApp() {
     if (result.prefsMigrated) {
       parts.push("已同步游客对手接法偏好")
     } else if (result.prefsPreservedExisting) {
-      const reason = result.prefsSkipReason === "conflict_409"
-        ? "其他设备同时更新了云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
-        : "当前账号已有云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
+      const reason =
+        result.prefsSkipReason === "conflict_409"
+          ? "其他设备同时更新了云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
+          : "当前账号已有云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
       parts.push(reason)
     }
 
     const summaryPrefix = parts.length ? `${parts.join("；")}。` : "游客数据已核对完成。"
     if (result.mode === MIGRATION_MODES.CLEAR) {
       const preservedTotal = result.preservedCount + result.newlyAddedCount
-      const detail = preservedTotal > 0
-        ? `已清理 ${result.deletedCount} 条未变游客套路，安全保留了期间改动/新增的 ${preservedTotal} 条本机记录。`
-        : result.deletedCount > 0 || result.prefsCleared
-          ? `已确认云端写入并清理 ${result.deletedCount} 条本机游客套路${result.prefsCleared ? "及游客偏好" : ""}。`
-          : ""
+      const detail =
+        preservedTotal > 0
+          ? `已清理 ${result.deletedCount} 条未变游客套路，安全保留了期间改动/新增的 ${preservedTotal} 条本机记录。`
+          : result.deletedCount > 0 || result.prefsCleared
+            ? `已确认云端写入并清理 ${result.deletedCount} 条本机游客套路${result.prefsCleared ? "及游客偏好" : ""}。`
+            : ""
       setBanner(`${summaryPrefix}${detail}`)
       return
     }
@@ -873,27 +1977,103 @@ export default function WebApp() {
     return <div className="web-boot" role="status">正在连接账号与本机套路库…</div>
   }
 
-  const hasPendingGuestDot = Boolean(user && guestSnapshot?.hasGuestData)
+  const isOfflineAccount = Boolean(user && (authState.status === "offline-authenticated" || syncStatus.isOffline))
+  const hasAttentionQueue = Boolean(user && (syncStatus.sourceDeletedCount > 0 || syncStatus.failedCount > 0))
+  const hasPendingQueue = Boolean(user && syncStatus.totalCount > 0)
+  const hasPendingGuestDot = Boolean(user && !isOfflineAccount && guestSnapshot?.hasGuestData)
+
   const accountButton = (
     <button
       type="button"
       className="web-account-button"
       data-signed-in={Boolean(user)}
-      aria-label={user ? `账号：${user.name || user.email}，点击管理云端同步` : "当前游客模式，点击登录或注册"}
+      data-offline={isOfflineAccount ? "true" : undefined}
+      data-attention={hasAttentionQueue ? "true" : undefined}
+      aria-label={
+        user
+          ? `账号：${user.name || user.email}${isOfflineAccount ? "（离线缓存）" : ""}${hasPendingQueue ? `，${syncStatus.totalCount} 条实战待同步` : ""}，点击管理同步`
+          : expiredAccountNotice
+            ? "原账号会话已过期，点击重新登录"
+            : "当前游客模式，点击登录或注册"
+      }
       onClick={() => {
         void refreshGuestSnapshot()
         setAccountModalOpen(true)
       }}
     >
-      {user ? <UserCheck size={16} aria-hidden="true"/> : <User size={16} aria-hidden="true"/>}
-      <span className="web-account-label">{user ? (user.name || "已登录") : "登录"}</span>
-      {hasPendingGuestDot && <span className="web-account-dot" aria-hidden="true"/>}
-      {user && !hasPendingGuestDot && <span className="web-account-dot" data-kind="synced" aria-hidden="true"/>}
+      {hasAttentionQueue ? (
+        <AlertTriangle size={16} aria-hidden="true"/>
+      ) : isOfflineAccount ? (
+        <CloudOff size={16} aria-hidden="true"/>
+      ) : user ? (
+        <UserCheck size={16} aria-hidden="true"/>
+      ) : (
+        <User size={16} aria-hidden="true"/>
+      )}
+      <span className="web-account-label">
+        {user ? (user.name || "已登录") : "登录"}
+      </span>
+      {hasPendingQueue && (
+        <span className="web-queue-count" aria-hidden="true">{syncStatus.totalCount}</span>
+      )}
+      {!hasPendingQueue && (hasPendingGuestDot || Boolean(expiredAccountNotice)) && (
+        <span className="web-account-dot" aria-hidden="true"/>
+      )}
+      {user && !isOfflineAccount && !hasPendingQueue && !hasPendingGuestDot && (
+        <span className="web-account-dot" data-kind="synced" aria-hidden="true"/>
+      )}
     </button>
   )
 
+  let syncStripText = ""
+  let syncStripTone = "warm"
+  if (user) {
+    if (syncStatus.sourceDeletedCount > 0) {
+      syncStripText = `有 ${syncStatus.sourceDeletedCount} 条离线实战的远端源套路已删除，请处理恢复或导出`
+      syncStripTone = "danger"
+    } else if (syncStatus.syncingCount > 0) {
+      syncStripText = `正在补传离线实战记录（队列共 ${syncStatus.totalCount} 条）…`
+      syncStripTone = "sync"
+    } else if (syncStatus.failedCount > 0) {
+      syncStripText = `有 ${syncStatus.failedCount} 条离线实战补传失败，可手动重试或导出备份`
+      syncStripTone = "danger"
+    } else if (isOfflineAccount) {
+      syncStripText =
+        syncStatus.totalCount > 0
+          ? `离线模式 · 本地缓存可用 · ${syncStatus.totalCount} 条实战待联网补传`
+          : "离线模式 · 已载入本机账号缓存，可回看套路、记实战与保留编辑草稿"
+      syncStripTone = "warm"
+    } else if (syncStatus.retryingCount > 0 || syncStatus.pendingCount > 0) {
+      syncStripText = `有 ${syncStatus.totalCount} 条离线实战等待补传（恢复后自动重试并按 ID 去重）`
+      syncStripTone = "warm"
+    }
+  }
+
   return (
     <div className="web-shell">
+      {syncStripText && (
+        <div className="web-sync-strip" data-tone={syncStripTone} role="status">
+          <span>{syncStripText}</span>
+          <button type="button" onClick={() => setSyncQueueModalOpen(true)}>
+            {syncStatus.sourceDeletedCount > 0 ? "处理恢复" : "查看队列"}
+          </button>
+        </div>
+      )}
+
+      {!user && expiredAccountNotice && (
+        <div className="web-sync-strip" data-tone="danger" role="status">
+          <span>
+            原账号（{expiredAccountNotice.name || expiredAccountNotice.email}）会话已过期
+            {expiredAccountNotice.pendingCount > 0
+              ? ` · ${expiredAccountNotice.pendingCount} 条待传实战已锁定保留`
+              : ""}
+          </span>
+          <button type="button" onClick={() => setAccountModalOpen(true)}>
+            重新登录
+          </button>
+        </div>
+      )}
+
       <RallyWorkbench
         key={activeAccountId ? `user:${activeAccountId}` : "guest"}
         routines={activeRoutines}
@@ -907,22 +2087,58 @@ export default function WebApp() {
         <AccountModal
           authState={authState}
           guestSnapshot={guestSnapshot}
+          syncStatus={syncStatus}
+          expiredAccountNotice={expiredAccountNotice}
           authClient={authClient}
           initialResetToken={resetTokenFromUrl}
           onClose={() => setAccountModalOpen(false)}
           onSignedIn={handleSignedIn}
-          onSignedOut={handleSignedOut}
+          onRequestLogout={() => {
+            setAccountModalOpen(false)
+            setLogoutModalOpen(true)
+          }}
           onOpenMigration={openManualMigration}
+          onOpenSyncQueue={() => {
+            setAccountModalOpen(false)
+            setSyncQueueModalOpen(true)
+          }}
         />
       )}
 
-      {migrationPrompt && user && cloudStorage && migrationPrompt.user.id === user.id && (
+      {syncQueueModalOpen && user && offlineAccountStorage && (
+        <SyncQueueModal
+          user={user}
+          syncStatus={syncStatus}
+          offlineStorage={offlineAccountStorage}
+          isOffline={isOfflineAccount}
+          onClose={() => setSyncQueueModalOpen(false)}
+          onBanner={setBanner}
+        />
+      )}
+
+      {logoutModalOpen && user && offlineAccountStorage && (
+        <LogoutModal
+          user={user}
+          offlineStorage={offlineAccountStorage}
+          authClient={authClient}
+          isOffline={isOfflineAccount}
+          onClose={() => setLogoutModalOpen(false)}
+          onCompleted={handleLogoutCompleted}
+          onSignedOutLocked={handleLogoutSignedOutLocked}
+          onOpenQueue={() => {
+            setLogoutModalOpen(false)
+            setSyncQueueModalOpen(true)
+          }}
+        />
+      )}
+
+      {migrationPrompt && user && offlineAccountStorage && migrationPrompt.user.id === user.id && (
         <MigrationModal
           user={user}
           snapshot={migrationPrompt.snapshot}
           coordinator={migrationCoordinator}
           guestStore={guestStore}
-          cloudStorage={cloudStorage}
+          cloudStorage={offlineAccountStorage}
           authClient={authClient}
           onClose={() => setMigrationPrompt(null)}
           onCompleted={handleMigrationCompleted}

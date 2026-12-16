@@ -1068,3 +1068,64 @@ test("same-origin checks, rate limits, failed-login alerts, and zero secret leak
     assert.equal(dbDump.includes(secretValue), false, "SQLite DB must never store plaintext token/link/secret")
   }
 })
+
+test("POST /api/auth/sign-out honors X-TT-Expected-Account and refuses to revoke a different active account", async (t) => {
+  const h = createAuthTestHarness(t)
+  const invite = h.authService.invites.createInvite({ maxUses: 2, expiresInMs: 600_000 })
+
+  await h.registerAndVerify({
+    name: "甲",
+    email: "signout-a@example.test",
+    password: "StrongPassword!123",
+    inviteCode: invite.code,
+  })
+  await h.registerAndVerify({
+    name: "乙",
+    email: "signout-b@example.test",
+    password: "StrongPassword!456",
+    inviteCode: invite.code,
+  })
+
+  const jar = makeCookieJar()
+  const signInA = await h.req("/api/auth/sign-in/email", {
+    method: "POST",
+    jar,
+    body: { email: "signout-a@example.test", password: "StrongPassword!123" },
+  })
+  assert.equal(signInA.status, 200)
+  const userAId = signInA.json.user.id
+
+  // Account B takes over the browser session
+  const signInB = await h.req("/api/auth/sign-in/email", {
+    method: "POST",
+    jar,
+    body: { email: "signout-b@example.test", password: "StrongPassword!456" },
+  })
+  assert.equal(signInB.status, 200)
+  const userBId = signInB.json.user.id
+  assert.notEqual(userAId, userBId)
+
+  // Stale deferred/cross-tab sign-out for Account A MUST return 409 ACCOUNT_MISMATCH and preserve Account B!
+  const staleSignOut = await h.req("/api/auth/sign-out", {
+    method: "POST",
+    jar,
+    headers: { "X-TT-Expected-Account": userAId },
+  })
+  assert.equal(staleSignOut.status, 409)
+  assert.equal(staleSignOut.json.code, "ACCOUNT_MISMATCH")
+
+  // Account B's session is still alive and can access /api/routines!
+  const sessionStillB = await h.req("/api/auth/get-session", { jar })
+  assert.equal(sessionStillB.status, 200)
+  assert.equal(sessionStillB.json.user.id, userBId)
+
+  // Matching X-TT-Expected-Account for B signs B out cleanly
+  const okSignOut = await h.req("/api/auth/sign-out", {
+    method: "POST",
+    jar,
+    headers: { "X-TT-Expected-Account": userBId },
+  })
+  assert.equal(okSignOut.status, 200)
+  const afterSignOut = await h.req("/api/auth/get-session", { jar })
+  assert.equal(afterSignOut.json, null)
+})

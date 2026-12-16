@@ -223,7 +223,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
             .get()
 
           if (!current) {
-            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+            return { status: 404, code: "ROUTINE_NOT_FOUND", error: "这条套路已删除，请刷新笔记本。" }
           }
 
           const existingReviews = Array.isArray(current.reviews) ? current.reviews : []
@@ -255,7 +255,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
             .get()
 
           if (!current) {
-            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+            return { status: 404, code: "ROUTINE_NOT_FOUND", error: "这条套路已删除，请刷新笔记本。" }
           }
 
           const existingReviews = Array.isArray(current.reviews) ? current.reviews : []
@@ -296,7 +296,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
             .get()
 
           if (!current) {
-            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+            return { status: 404, code: "ROUTINE_NOT_FOUND", error: "这条套路已删除，请刷新笔记本。" }
           }
 
           const existingReviews = Array.isArray(current.reviews) ? current.reviews : []

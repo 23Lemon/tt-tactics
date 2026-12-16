@@ -12,19 +12,30 @@ function makeAuthError(status, payload, fallback) {
 }
 
 export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
-  async function requestJson(path, { method = "GET", body } = {}, fallbackError = "请求失败，请稍后重试。") {
+  async function requestJson(path, { method = "GET", body, headers: extraHeaders } = {}, fallbackError = "请求失败，请稍后重试。") {
     let response
+    const headers = {
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(extraHeaders ?? {}),
+    }
     try {
       response = await fetchImpl(path, {
         method,
         credentials: "same-origin",
         cache: "no-store",
-        headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+        headers: Object.keys(headers).length ? headers : undefined,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
     } catch {
       const error = new Error("无法连接本地服务，请稍后重试。")
       error.status = 0
+      error.code = "NETWORK_ERROR"
+      throw error
+    }
+
+    if (response.status === 502 || response.status === 504) {
+      const error = new Error("当前无法连接本地服务，请稍后重试。")
+      error.status = response.status
       error.code = "NETWORK_ERROR"
       throw error
     }
@@ -48,6 +59,9 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
       return { status: "unavailable", user: null, session: null }
     }
 
+    if (response.status === 502 || response.status === 504) {
+      return { status: "unavailable", user: null, session: null }
+    }
     if (response.status === 503) {
       return { status: "disabled", user: null, session: null }
     }
@@ -127,8 +141,12 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     )
   }
 
-  async function signOut() {
-    await requestJson("/api/auth/sign-out", { method: "POST" }, "退出登录失败，请重试。")
+  async function signOut({ expectedAccountId } = {}) {
+    const headers =
+      typeof expectedAccountId === "string" && expectedAccountId.trim()
+        ? { "X-TT-Expected-Account": expectedAccountId.trim() }
+        : undefined
+    await requestJson("/api/auth/sign-out", { method: "POST", headers }, "退出登录失败，请重试。")
   }
 
   async function listSessions() {

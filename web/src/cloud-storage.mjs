@@ -5,6 +5,19 @@ import { exportRoutine, importRoutine } from "../../lib/table-tennis/sharing.mjs
 
 export const EXPECTED_ACCOUNT_HEADER = "X-TT-Expected-Account"
 
+export function isTransientNetworkError(error) {
+  if (!error) return false
+  if (error.code === "NETWORK_ERROR" || error.code === "REQUEST_TIMEOUT") return true
+  if (error.status === 0 || error.status === 408 || error.status === 429) return true
+  if (error.status === 500 || error.status === 502 || error.status === 503 || error.status === 504) return true
+  return false
+}
+
+export function isAuthFailureError(error) {
+  if (!error) return false
+  return error.status === 401 || error.code === "ACCOUNT_MISMATCH" || error.code === "SESSION_DISPOSED"
+}
+
 function isAccountPreference(data) {
   return (
     typeof data?.account === "string" &&
@@ -30,12 +43,36 @@ export function createCloudStorage({
   const changeEvent = `tt-tactics:web:cloud:${expectedAccount}:changed`
   const channelName = `tt-tactics:web:cloud:${expectedAccount}`
   let authMismatchHandler = onAuthMismatch
+  let disposed = false
+  const inFlightControllers = new Set()
+
+  function assertActive() {
+    if (!disposed) return
+    const error = new Error("当前账号会话已切换或已退出，已拦截过期请求。")
+    error.status = 409
+    error.code = "SESSION_DISPOSED"
+    throw error
+  }
+
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    authMismatchHandler = () => {}
+    for (const controller of inFlightControllers) {
+      try {
+        controller.abort()
+      } catch { /* Ignore abort failures. */ }
+    }
+    inFlightControllers.clear()
+  }
 
   function notifyAuthMismatch(info) {
+    if (disposed) return
     authMismatchHandler?.(info)
   }
 
   function notify() {
+    if (disposed) return
     const win = targetWindow()
     try {
       win?.dispatchEvent?.(new Event(changeEvent))
@@ -51,10 +88,14 @@ export function createCloudStorage({
   }
 
   async function requestJson(method = "GET", body, path = "/api/routines") {
+    assertActive()
     const headers = {
       [EXPECTED_ACCOUNT_HEADER]: expectedAccount,
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null
+    if (controller) inFlightControllers.add(controller)
 
     let response
     try {
@@ -63,16 +104,29 @@ export function createCloudStorage({
         credentials: "same-origin",
         cache: "no-store",
         headers,
+        ...(controller ? { signal: controller.signal } : {}),
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
     } catch {
+      if (disposed) assertActive()
       const error = new Error("网络连接失败，请稍后重试。")
       error.status = 0
+      error.code = "NETWORK_ERROR"
+      throw error
+    } finally {
+      if (controller) inFlightControllers.delete(controller)
+    }
+
+    assertActive()
+    if (response.status === 502 || response.status === 504) {
+      const error = new Error("当前无法连接本地服务，请稍后重试。")
+      error.status = response.status
       error.code = "NETWORK_ERROR"
       throw error
     }
 
     const payload = await response.json().catch(() => ({}))
+    assertActive()
     if (!response.ok) {
       const error = new Error(payload?.error || "暂时无法同步套路，请稍后重试。")
       error.status = response.status
@@ -239,5 +293,7 @@ export function createCloudStorage({
     setAuthMismatchHandler(handler) {
       authMismatchHandler = typeof handler === "function" ? handler : () => {}
     },
+    dispose,
+    isDisposed: () => disposed,
   }
 }

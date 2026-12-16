@@ -9,9 +9,13 @@ function draftSnapshot(draft) {
   return { ...draft, saved: { id, revision, title, mode, myHand, hand, steps, note, category, status } }
 }
 
+export function draftStorageKey(scope, mode) {
+  return `tt-tactics:draft:v1:${scope}:${mode}`
+}
+
 export function createDraftStorage(getStorage, getScope) {
   function draftKey(mode) {
-    return `tt-tactics:draft:v1:${getScope()}:${mode}`
+    return draftStorageKey(getScope(), mode)
   }
 
   function readDraft(mode) {

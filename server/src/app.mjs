@@ -711,9 +711,21 @@ export function createApp({
       return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
     }
 
-    // Sign out current device and revoke bound short admin session
+    // Sign out current device and revoke bound short admin session.
+    // When X-TT-Expected-Account is supplied (e.g. deferred offline logout or cross-tab logout),
+    // refuse with 409 ACCOUNT_MISMATCH if a different account is currently signed in!
     if (pathname === "/api/auth/sign-out" && method === "POST") {
       const current = await authService.resolveSession(c.req.raw.headers)
+      const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+      if (expectedAccount && current?.user?.id && current.user.id !== expectedAccount) {
+        return c.json(
+          {
+            error: "当前登录账号已切换，已阻止注销新账号会话。",
+            code: "ACCOUNT_MISMATCH",
+          },
+          409,
+        )
+      }
       if (current?.session?.id) {
         authService.adminAuth.revokeAdminSessionsForAuthSession(current.session.id)
       }
@@ -1070,7 +1082,7 @@ export function createApp({
       const validation = validateRoundLastReplyUpdatePayload(data)
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundLastReply(owner, validation.value)
-      if (result.error) return c.json({ error: result.error }, result.status)
+      if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1078,7 +1090,7 @@ export function createApp({
       const validation = validateRoundSummaryUpdatePayload(data)
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundSummary(owner, validation.value)
-      if (result.error) return c.json({ error: result.error }, result.status)
+      if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1089,7 +1101,7 @@ export function createApp({
     if (!validation.ok) return c.json({ error: validation.error }, 400)
 
     const result = store.appendRoundReview(owner, data.id, validation.value)
-    if (result.error) return c.json({ error: result.error }, result.status)
+    if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
     return c.json({ reviews: result.reviews }, result.status)
   })
 
