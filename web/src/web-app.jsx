@@ -883,10 +883,609 @@ function LogoutModal({
   )
 }
 
+function formatRemainingDuration(targetMs) {
+  if (!Number.isFinite(targetMs)) return ""
+  const diff = Math.max(0, targetMs - Date.now())
+  if (diff <= 0) return "即将到期清理"
+  const days = Math.floor(diff / (24 * 60 * 60 * 1000))
+  const hours = Math.floor((diff % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000))
+  if (days >= 1) return `剩余约 ${days} 天 ${hours} 小时`
+  const mins = Math.max(1, Math.ceil(diff / (60 * 1000)))
+  if (hours >= 1) return `剩余约 ${hours} 小时`
+  return `剩余约 ${mins} 分钟`
+}
+
+function TrashModal({
+  user,
+  offlineStorage,
+  isOffline,
+  onClose,
+  onBanner,
+  onAuthMismatch,
+}) {
+  const [items, setItems] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [busyKey, setBusyKey] = useState("")
+  const [error, setError] = useState("")
+  const [feedback, setFeedback] = useState("")
+  const [confirmDeleteId, setConfirmDeleteId] = useState("")
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
+
+  const loadTrash = useCallback(async () => {
+    if (isOffline) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError("")
+    try {
+      const result = await offlineStorage.listTrashedRoutines()
+      setItems(result.items ?? [])
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "无法加载回收站，请稍后重试。")
+    } finally {
+      setLoading(false)
+    }
+  }, [offlineStorage, isOffline, onAuthMismatch])
+
+  useEffect(() => {
+    void loadTrash()
+  }, [loadTrash])
+
+  async function handleRestore(item) {
+    if (busyKey || isOffline) return
+    setBusyKey(`restore:${item.id}`)
+    setError("")
+    setFeedback("")
+    try {
+      await offlineStorage.restoreTrashedRoutine(item)
+      setItems((prev) => prev.filter((entry) => entry.id !== item.id))
+      const msg = `已从回收站恢复套路「${item.title}」。`
+      setFeedback(msg)
+      onBanner?.(msg)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "恢复套路失败，请刷新后重试。")
+      if (problem?.status === 410 || problem?.status === 404) {
+        void loadTrash()
+      }
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handlePermanentDelete(item) {
+    if (busyKey || isOffline) return
+    setBusyKey(`purge:${item.id}`)
+    setError("")
+    setFeedback("")
+    try {
+      await offlineStorage.permanentlyDeleteTrashedRoutine(item)
+      setItems((prev) => prev.filter((entry) => entry.id !== item.id))
+      setConfirmDeleteId("")
+      setFeedback(`已彻底删除套路「${item.title}」（不可恢复）。`)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "彻底删除失败，请刷新后重试。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleEmptyTrash() {
+    if (busyKey || isOffline) return
+    setBusyKey("empty")
+    setError("")
+    setFeedback("")
+    try {
+      const result = await offlineStorage.emptyTrash()
+      setItems([])
+      setConfirmEmpty(false)
+      setFeedback(`已清空回收站，彻底删除 ${result.purgedCount ?? 0} 条套路。`)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "清空回收站失败，请稍后重试。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  return (
+    <Modal title="30 天回收站" close={busyKey ? () => {} : onClose}>
+      <div className="web-modal-body">
+        <div className="web-status-card">
+          <span className="web-status-badge" data-tone={isOffline ? "warm" : undefined}>
+            <Trash2 size={13} aria-hidden="true"/>
+            {isOffline ? "离线模式 · 回收站需联网操作" : "删除套路保留 30 天，到期自动彻底清理"}
+          </span>
+          <strong>{user.name || user.email}</strong>
+          <p>
+            回收站严格按账号隔离，不会影响在用套路；恢复后原套路、笔记与全部实战记录会完整回到套路笔记本。
+          </p>
+        </div>
+
+        {isOffline ? (
+          <p className="web-migration-note">
+            当前处于离线状态，查看回收站、一键恢复与彻底删除均需在恢复联网后执行。
+          </p>
+        ) : (
+          <>
+            <div className="web-queue-head-row">
+              <h3 className="web-queue-heading">已删除套路（{items.length}）</h3>
+              <div className="web-inline-actions">
+                <button
+                  type="button"
+                  className="rally-button"
+                  disabled={loading || Boolean(busyKey)}
+                  onClick={() => void loadTrash()}
+                >
+                  <RefreshCw size={14} aria-hidden="true"/>刷新
+                </button>
+                {items.length > 0 && (
+                  confirmEmpty ? (
+                    <button
+                      type="button"
+                      className="rally-button web-danger-btn"
+                      disabled={Boolean(busyKey)}
+                      onClick={handleEmptyTrash}
+                    >
+                      {busyKey === "empty" ? "清空中…" : "确认彻底清空"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="rally-button"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => setConfirmEmpty(true)}
+                    >
+                      清空回收站
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
+            {loading ? (
+              <p className="rally-muted">正在读取回收站…</p>
+            ) : items.length === 0 ? (
+              <p className="rally-muted">回收站为空。删除云端套路后将在这里保留 30 天，期间可一键恢复。</p>
+            ) : (
+              <div className="web-queue-list">
+                {items.map((item) => (
+                  <div key={item.id} className="web-queue-card">
+                    <div className="web-queue-card-head">
+                      <strong>{item.title}</strong>
+                      <span className="web-queue-pill">
+                        {formatRemainingDuration(item.purgeAfter)}
+                      </span>
+                    </div>
+                    <p className="web-queue-meta">
+                      {item.mode === "serve" ? "我发球" : "我接发"}
+                      {item.category ? ` · ${item.category}` : ""}
+                      {Array.isArray(item.reviews) && item.reviews.length > 0 ? ` · ${item.reviews.length} 条实战` : ""}
+                      {item.deletedAt ? ` · 删除于 ${formatTime(item.deletedAt)}` : ""}
+                    </p>
+                    {item.purgeAfter && (
+                      <p className="web-queue-meta">
+                        自动彻底清理时间：{formatTime(item.purgeAfter)}
+                      </p>
+                    )}
+                    <div className="web-inline-actions">
+                      <button
+                        type="button"
+                        className="rally-button primary"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleRestore(item)}
+                      >
+                        <RotateCcw size={14} aria-hidden="true"/>
+                        {busyKey === `restore:${item.id}` ? "恢复中…" : "一键恢复"}
+                      </button>
+                      {confirmDeleteId === item.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="rally-button web-danger-btn"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => void handlePermanentDelete(item)}
+                          >
+                            {busyKey === `purge:${item.id}` ? "删除中…" : "确认彻底删除"}
+                          </button>
+                          <button
+                            type="button"
+                            className="rally-link-button"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => setConfirmDeleteId("")}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rally-link-button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => setConfirmDeleteId(item.id)}
+                        >
+                          彻底删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {feedback && <p className="web-feedback" role="status">{feedback}</p>}
+        {error && <p className="web-error" role="alert">{error}</p>}
+
+        <div className="web-actions">
+          <button type="button" className="rally-button primary" disabled={Boolean(busyKey)} onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function AccountDeletionModal({
+  user,
+  deletionStatus,
+  offlineStorage,
+  isOffline,
+  onClose,
+  onStatusChanged,
+  onBanner,
+  onAuthMismatch,
+}) {
+  const [status, setStatus] = useState(deletionStatus ?? { status: "active" })
+  const [loadingStatus, setLoadingStatus] = useState(!isOffline)
+  const [busyKey, setBusyKey] = useState("")
+  const [error, setError] = useState("")
+  const [feedback, setFeedback] = useState("")
+  const [exportReceipt, setExportReceipt] = useState(null)
+
+  const [currentPassword, setCurrentPassword] = useState("")
+  const [confirmEmail, setConfirmEmail] = useState("")
+  const [totpCode, setTotpCode] = useState("")
+  const [reason, setReason] = useState("")
+  const [acknowledged, setAcknowledged] = useState(false)
+
+  const onStatusChangedRef = useRef(onStatusChanged)
+  const onAuthMismatchRef = useRef(onAuthMismatch)
+  useEffect(() => {
+    onStatusChangedRef.current = onStatusChanged
+    onAuthMismatchRef.current = onAuthMismatch
+  }, [onStatusChanged, onAuthMismatch])
+
+  useEffect(() => {
+    if (isOffline) {
+      setLoadingStatus(false)
+      return
+    }
+    let active = true
+    setLoadingStatus(true)
+    void offlineStorage
+      .getAccountDeletionStatus()
+      .then((live) => {
+        if (!active) return
+        setStatus(live)
+        onStatusChangedRef.current?.(live)
+      })
+      .catch((problem) => {
+        if (!active) return
+        if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+          onAuthMismatchRef.current?.(problem)
+          return
+        }
+        setError(problem instanceof Error ? problem.message : "无法读取账号注销状态。")
+      })
+      .finally(() => {
+        if (active) setLoadingStatus(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [offlineStorage, isOffline])
+
+  async function handleExportFull(kind = "full") {
+    if (busyKey || isOffline) return
+    setBusyKey(`export:${kind}`)
+    setError("")
+    setFeedback("")
+    try {
+      const archive = await offlineStorage.exportAccountArchive()
+      if (kind === "library") {
+        downloadJsonFile(archive.libraryJson, archive.libraryFilename)
+        setFeedback(`已导出标准 v1–v7 套路库备份（${archive.summary.activeRoutineCount} 条在用套路），可直接导入 GitHub Pages 或其他账号。`)
+      } else {
+        downloadJsonFile(archive.json, archive.filename)
+        setFeedback(
+          `已导出完整账号 JSON（含 ${archive.summary.activeRoutineCount} 条在用套路、${archive.summary.trashedRoutineCount} 条回收站套路、${archive.summary.reviewCount} 条实战记录与接法偏好）。`,
+        )
+      }
+      setExportReceipt(archive)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "导出完整账号数据失败，请稍后重试。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleRequestDeletion(event) {
+    event.preventDefault()
+    if (busyKey || isOffline) return
+    if (!acknowledged) {
+      setError("请先勾选确认了解 7 天冷静期与到期彻底清理规则。")
+      return
+    }
+    setBusyKey("request")
+    setError("")
+    setFeedback("")
+    try {
+      const next = await offlineStorage.requestAccountDeletion({
+        currentPassword,
+        confirmEmail: confirmEmail.trim(),
+        ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+        reason: reason.trim(),
+      })
+      setStatus(next)
+      setCurrentPassword("")
+      setTotpCode("")
+      onStatusChanged?.(next)
+      const msg = "已提交账号注销申请并进入 7 天冷静期（其他设备已下线），冷静期内随时可撤销。"
+      setFeedback(msg)
+      onBanner?.(msg)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        if (problem?.code !== "INVALID_PASSWORD" && problem?.code !== "INVALID_TOTP" && problem?.code !== "INVALID_RECOVERY_CODE") {
+          onAuthMismatch?.(problem)
+          return
+        }
+      }
+      setError(problem instanceof Error ? problem.message : "发起注销申请失败，请检查密码与确认邮箱。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  async function handleCancelDeletion() {
+    if (busyKey || isOffline) return
+    setBusyKey("cancel")
+    setError("")
+    setFeedback("")
+    try {
+      const next = await offlineStorage.cancelAccountDeletion()
+      setStatus(next)
+      onStatusChanged?.(next)
+      const msg = "已撤销账号注销申请，账号与云端数据将继续保留。"
+      setFeedback(msg)
+      onBanner?.(msg)
+    } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      setError(problem instanceof Error ? problem.message : "撤销注销申请失败，请稍后重试。")
+    } finally {
+      setBusyKey("")
+    }
+  }
+
+  const isPending = status?.status === "pending"
+
+  return (
+    <Modal title="数据导出与账号注销" close={busyKey ? () => {} : onClose}>
+      <div className="web-modal-body">
+        <div className="web-status-card" data-tone={isPending ? "danger" : undefined}>
+          <span className="web-status-badge" data-tone={isPending || isOffline ? "warm" : undefined}>
+            <AlertTriangle size={13} aria-hidden="true"/>
+            {isOffline
+              ? "离线模式 · 注销与撤销需联网"
+              : isPending
+                ? "账号处于 7 天注销冷静期"
+                : "注销前请先导出完整 JSON 数据"}
+          </span>
+          <strong>{user.name || "已验证球友"}（{user.email}）</strong>
+          {isPending ? (
+            <>
+              <p>
+                申请时间：{formatTime(status.requestedAt)} · 预计彻底清理：{formatTime(status.scheduledPurgeAt)}
+                （{formatRemainingDuration(status.scheduledPurgeAt)}）
+              </p>
+              <p>
+                冷静期内您仍可导出全部数据或一键撤销注销；到期后将彻底删除账号、在用套路、回收站、复盘与偏好，并写入独立防复活撤销记录，即使回滚历史热备也不会复活。
+              </p>
+            </>
+          ) : (
+            <p>
+              提交注销需重新验证当前密码并进入 7 天冷静期（冷静期内可随时撤销）。其他设备会话将立即下线。
+            </p>
+          )}
+        </div>
+
+        {isOffline ? (
+          <p className="web-migration-note">
+            当前处于离线状态，发起注销、撤销注销与导出云端完整数据均需联网执行；如需保存本机离线记录，请先在「离线队列」导出本机备份。
+          </p>
+        ) : loadingStatus ? (
+          <p className="rally-muted">正在核查账号注销状态…</p>
+        ) : (
+          <>
+            <section className="web-queue-section" aria-label="注销前完整数据导出">
+              <h3 className="web-queue-heading">
+                <Download size={15} aria-hidden="true"/>第一步：导出完整账号数据（JSON）
+              </h3>
+              <p className="web-queue-meta">
+                完整账号 JSON 包含在用套路（标准 v1–v7 格式）、回收站套路、全部实战记录、笔记与接法偏好，且不含密码或会话令牌。
+              </p>
+              <div className="web-inline-actions">
+                <button
+                  type="button"
+                  className="rally-button primary"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handleExportFull("full")}
+                >
+                  <Download size={14} aria-hidden="true"/>
+                  {busyKey === "export:full" ? "导出中…" : "下载完整账号 JSON"}
+                </button>
+                <button
+                  type="button"
+                  className="rally-button"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handleExportFull("library")}
+                >
+                  下载标准 v1–v7 套路库
+                </button>
+              </div>
+              {exportReceipt && (
+                <p className="web-feedback" role="status">
+                  已下载导出文件（含 {exportReceipt.summary.activeRoutineCount} 条在用套路、{exportReceipt.summary.trashedRoutineCount} 条回收站套路、{exportReceipt.summary.reviewCount} 条实战）。
+                </p>
+              )}
+            </section>
+
+            {isPending ? (
+              <div className="web-status-card">
+                <strong>冷静期内随时可撤销</strong>
+                <p>若您改变主意，点击下方按钮立即撤销注销申请，恢复正常云端同步状态。</p>
+                <div className="web-inline-actions">
+                  <button
+                    type="button"
+                    className="rally-button primary"
+                    disabled={Boolean(busyKey)}
+                    onClick={() => void handleCancelDeletion()}
+                  >
+                    <RotateCcw size={14} aria-hidden="true"/>
+                    {busyKey === "cancel" ? "正在撤销…" : "撤销注销申请"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form className="web-form" onSubmit={handleRequestDeletion}>
+                <h3 className="web-queue-heading">第二步：重新验证身份并进入 7 天冷静期</h3>
+                <label className="web-field">
+                  <span>当前登录密码</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    disabled={Boolean(busyKey)}
+                    value={currentPassword}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    placeholder="请输入当前密码完成身份重验"
+                  />
+                </label>
+                <label className="web-field">
+                  <span>输入当前邮箱确认注销 <small>须与 {user.email} 一致</small></span>
+                  <input
+                    type="email"
+                    autoComplete="off"
+                    required
+                    disabled={Boolean(busyKey)}
+                    value={confirmEmail}
+                    onChange={(event) => setConfirmEmail(event.target.value)}
+                    placeholder={user.email}
+                  />
+                </label>
+                <details className="web-sessions-disclosure">
+                  <summary>可选：备注或管理员动态验证码</summary>
+                  <div className="web-form" style={{ marginTop: 10 }}>
+                    <label className="web-field">
+                      <span>注销备注 <small>可选，最多 200 字</small></span>
+                      <input
+                        type="text"
+                        maxLength={200}
+                        disabled={Boolean(busyKey)}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        placeholder="可留空"
+                      />
+                    </label>
+                    <label className="web-field">
+                      <span>管理员 TOTP 验证码 <small>仅已启用 TOTP 的管理员需要填写</small></span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        disabled={Boolean(busyKey)}
+                        value={totpCode}
+                        onChange={(event) => setTotpCode(event.target.value)}
+                        placeholder="6 位动态验证码（普通用户留空）"
+                      />
+                    </label>
+                  </div>
+                </details>
+                <label className="web-confirm-check">
+                  <input
+                    type="checkbox"
+                    checked={acknowledged}
+                    disabled={Boolean(busyKey)}
+                    onChange={(event) => {
+                      setAcknowledged(event.target.checked)
+                      setError("")
+                    }}
+                  />
+                  <span>
+                    我已了解：提交后立即进入 7 天冷静期并下线其他设备；冷静期满后账号及全部云端数据将彻底清理且不可恢复。
+                  </span>
+                </label>
+                <div className="web-actions">
+                  <button type="button" className="rally-button" disabled={Boolean(busyKey)} onClick={onClose}>
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="rally-button web-danger-btn"
+                    disabled={Boolean(busyKey) || !currentPassword || !confirmEmail.trim() || !acknowledged}
+                  >
+                    {busyKey === "request" ? "正在提交…" : "确认进入 7 天注销冷静期"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+
+        {feedback && <p className="web-feedback" role="status">{feedback}</p>}
+        {error && <p className="web-error" role="alert">{error}</p>}
+
+        {(isPending || isOffline || loadingStatus) && (
+          <div className="web-actions">
+            <button type="button" className="rally-button" disabled={Boolean(busyKey)} onClick={onClose}>
+              关闭
+            </button>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 function AccountModal({
   authState,
   guestSnapshot,
   syncStatus,
+  accountDeletion,
   expiredAccountNotice,
   authClient,
   initialTab = "signin",
@@ -896,6 +1495,8 @@ function AccountModal({
   onRequestLogout,
   onOpenMigration,
   onOpenSyncQueue,
+  onOpenTrash,
+  onOpenDeletion,
 }) {
   const [tab, setTab] = useState(initialResetToken ? "reset" : initialTab)
   const [busy, setBusy] = useState(false)
@@ -1104,6 +1705,46 @@ function AccountModal({
             <div className="web-inline-actions">
               <button type="button" className="rally-button" disabled={busy} onClick={onOpenSyncQueue}>
                 管理离线队列与缓存…
+              </button>
+            </div>
+          </div>
+
+          <div className="web-status-card">
+            <span className="web-status-badge">
+              <Trash2 size={13} aria-hidden="true"/>30 天回收站
+            </span>
+            <p>已删除的云端套路会在回收站保留 30 天，期间可一键恢复或主动彻底删除，到期自动清理。</p>
+            <div className="web-inline-actions">
+              <button type="button" className="rally-button" disabled={busy} onClick={onOpenTrash}>
+                打开 30 天回收站…
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="web-status-card"
+            data-tone={accountDeletion?.status === "pending" ? "danger" : undefined}
+          >
+            <span
+              className="web-status-badge"
+              data-tone={accountDeletion?.status === "pending" ? "warm" : undefined}
+            >
+              <AlertTriangle size={13} aria-hidden="true"/>
+              {accountDeletion?.status === "pending" ? "账号处于 7 天注销冷静期" : "数据导出与账号注销"}
+            </span>
+            <p>
+              {accountDeletion?.status === "pending"
+                ? `预计彻底清理时间：${formatTime(accountDeletion.scheduledPurgeAt)}（${formatRemainingDuration(accountDeletion.scheduledPurgeAt)}）。冷静期内可随时撤销或导出完整 JSON 数据。`
+                : "注销账号前可导出完整 JSON 数据，重验密码后进入 7 天冷静期（期间可撤销），到期彻底清理并防热备复活。"}
+            </p>
+            <div className="web-inline-actions">
+              <button
+                type="button"
+                className={accountDeletion?.status === "pending" ? "rally-button web-danger-btn" : "rally-button"}
+                disabled={busy}
+                onClick={onOpenDeletion}
+              >
+                {accountDeletion?.status === "pending" ? "管理冷静期 / 撤销注销…" : "导出全部数据 / 注销账号…"}
               </button>
             </div>
           </div>
@@ -1411,8 +2052,11 @@ export default function WebApp() {
   })
   const [accountModalOpen, setAccountModalOpen] = useState(() => Boolean(resetTokenFromUrl))
   const [syncQueueModalOpen, setSyncQueueModalOpen] = useState(false)
+  const [trashModalOpen, setTrashModalOpen] = useState(false)
+  const [deletionModalOpen, setDeletionModalOpen] = useState(false)
   const [logoutModalOpen, setLogoutModalOpen] = useState(false)
   const [migrationPrompt, setMigrationPrompt] = useState(null)
+  const [accountDeletionState, setAccountDeletionState] = useState({ accountId: null, status: null })
   const [banner, setBanner] = useState("")
 
   const activeUserIdRef = useRef(null)
@@ -1532,7 +2176,10 @@ export default function WebApp() {
         activeUserIdRef.current = null
         setMigrationPrompt(null)
         setSyncQueueModalOpen(false)
+        setTrashModalOpen(false)
+        setDeletionModalOpen(false)
         setLogoutModalOpen(false)
+        setAccountDeletionState({ accountId: null, status: null })
         setAuthState(next)
         await refreshGuestSnapshot()
         return next
@@ -1543,12 +2190,18 @@ export default function WebApp() {
         writeActiveAccount(next.user, next.session)
         activeUserIdRef.current = nextUserId
         setExpiredAccountNotice(null)
+        setAccountDeletionState({
+          accountId: nextUserId,
+          status: next.accountDeletion?.status === "pending" ? next.accountDeletion : null,
+        })
         setAuthState(next)
 
         if (previousUserId !== null && previousUserId !== nextUserId) {
           activeStorageRef.current?.dispose?.()
           setMigrationPrompt(null)
           setSyncQueueModalOpen(false)
+          setTrashModalOpen(false)
+          setDeletionModalOpen(false)
           setLogoutModalOpen(false)
           if (showSwitchNotice) {
             setBanner("检测到账号已切换，已隔离原账号缓存与草稿并加载当前账号数据。")
@@ -1566,6 +2219,35 @@ export default function WebApp() {
           setMigrationPrompt({ user: next.user, snapshot })
         }
         return next
+      }
+
+      // Account permanently deleted (7-day grace period completed): purge local cache & drafts cleanly!
+      if (next.status === "deleted") {
+        const last = readLastAccount()
+        const deletedId = previousUserId || last?.accountId || null
+        if (deletedId) {
+          if (activeStorageRef.current?.accountId === deletedId) {
+            await activeStorageRef.current.purgeLocalAccountData().catch(() => {})
+          } else {
+            clearLastAccount(deletedId)
+            try {
+              const tempBackend = createIndexedDbAccountBackend({ accountId: deletedId })
+              await tempBackend.purgeAccountDatabase()
+            } catch { /* ignore */ }
+          }
+        }
+        activeUserIdRef.current = null
+        setMigrationPrompt(null)
+        setSyncQueueModalOpen(false)
+        setTrashModalOpen(false)
+        setDeletionModalOpen(false)
+        setLogoutModalOpen(false)
+        setAccountDeletionState({ accountId: null, status: null })
+        setExpiredAccountNotice(null)
+        setAuthState({ status: "guest", user: null, session: null })
+        setBanner("该账号已完成注销彻底清理，已清除本机残留缓存并切回游客模式。")
+        await refreshGuestSnapshot()
+        return { status: "guest", user: null, session: null }
       }
 
       // Online response confirms no active authenticated session (guest / unverified / disabled).
@@ -1605,7 +2287,10 @@ export default function WebApp() {
       activeUserIdRef.current = null
       setMigrationPrompt(null)
       setSyncQueueModalOpen(false)
+      setTrashModalOpen(false)
+      setDeletionModalOpen(false)
       setLogoutModalOpen(false)
+      setAccountDeletionState({ accountId: null, status: null })
       setAuthState(next)
       await refreshGuestSnapshot()
       return next
@@ -1634,7 +2319,10 @@ export default function WebApp() {
         activeStorageRef.current?.dispose?.()
         setLogoutModalOpen(false)
         setSyncQueueModalOpen(false)
+        setTrashModalOpen(false)
+        setDeletionModalOpen(false)
         setMigrationPrompt(null)
+        setAccountDeletionState({ accountId: null, status: null })
       }
       if (event?.reason === "sign-out" && event?.previousAccountId) {
         clearLastAccount(event.previousAccountId)
@@ -1675,8 +2363,13 @@ export default function WebApp() {
     return () => clearTimeout(timer)
   }, [banner])
 
-  const handleAuthMismatch = useCallback(() => {
+  const handleAuthMismatch = useCallback((info) => {
     setMigrationPrompt(null)
+    setTrashModalOpen(false)
+    setDeletionModalOpen(false)
+    if (info?.code === "ACCOUNT_DELETED" && activeStorageRef.current) {
+      void activeStorageRef.current.purgeLocalAccountData().catch(() => {})
+    }
     void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
   }, [reconcileSession])
 
@@ -1695,6 +2388,10 @@ export default function WebApp() {
     activeAccountId && syncStatusState.accountId === activeAccountId
       ? syncStatusState.status
       : EMPTY_SYNC_STATUS
+  const activeAccountDeletion =
+    activeAccountId && accountDeletionState.accountId === activeAccountId
+      ? accountDeletionState.status
+      : null
 
   const activeSessionExpiresAt = parseSessionExpiresAt(authState.session?.expiresAt)
 
@@ -1714,7 +2411,10 @@ export default function WebApp() {
       activeUserIdRef.current = null
       setLogoutModalOpen(false)
       setSyncQueueModalOpen(false)
+      setTrashModalOpen(false)
+      setDeletionModalOpen(false)
       setMigrationPrompt(null)
+      setAccountDeletionState({ accountId: null, status: null })
       setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
       setAuthState({ status: "unavailable", user: null, session: null })
       const displayName = last?.accountId === expiredAccountId ? (last.name || last.email) : ""
@@ -1801,6 +2501,9 @@ export default function WebApp() {
     activeStorageRef.current = offlineAccountStorage
     if (!offlineAccountStorage) return
     offlineAccountStorage.setAuthMismatchHandler(handleAuthMismatch)
+    offlineAccountStorage.setRoutineTrashedHandler((item) => {
+      setBanner(`套路「${item?.title || "未命名"}」已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。`)
+    })
     const unsubscribeSync = offlineAccountStorage.subscribeSyncStatus((status) => {
       setSyncStatusState({ accountId: offlineAccountStorage.accountId, status })
     })
@@ -1847,6 +2550,10 @@ export default function WebApp() {
     clearPendingServerSignOut()
     activeUserIdRef.current = nextUserId
     setExpiredAccountNotice(null)
+    setAccountDeletionState({
+      accountId: nextUserId,
+      status: nextSession.accountDeletion?.status === "pending" ? nextSession.accountDeletion : null,
+    })
     setAuthState(nextSession)
     publishAuthScopeChange(nextUserId, { reason: "sign-in", previousAccountId: previousUserId })
     setAccountModalOpen(false)
@@ -1866,8 +2573,11 @@ export default function WebApp() {
     activeUserIdRef.current = null
     setLogoutModalOpen(false)
     setSyncQueueModalOpen(false)
+    setTrashModalOpen(false)
+    setDeletionModalOpen(false)
     setMigrationPrompt(null)
     setAccountModalOpen(false)
+    setAccountDeletionState({ accountId: null, status: null })
     setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
     setAuthState({ status: "guest", user: null, session: null })
     setExpiredAccountNotice({
@@ -1886,9 +2596,12 @@ export default function WebApp() {
   async function handleLogoutCompleted(result) {
     setLogoutModalOpen(false)
     setSyncQueueModalOpen(false)
+    setTrashModalOpen(false)
+    setDeletionModalOpen(false)
     setMigrationPrompt(null)
     setAccountModalOpen(false)
     setExpiredAccountNotice(null)
+    setAccountDeletionState({ accountId: null, status: null })
     setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
 
     if (result.accountSwitched) {
@@ -2051,6 +2764,18 @@ export default function WebApp() {
 
   return (
     <div className="web-shell">
+      {user && activeAccountDeletion?.status === "pending" && (
+        <div className="web-sync-strip" data-tone="danger" role="status">
+          <span>
+            账号处于 7 天注销冷静期，将于 {formatTime(activeAccountDeletion.scheduledPurgeAt)} 彻底清理（
+            {formatRemainingDuration(activeAccountDeletion.scheduledPurgeAt)}）
+          </span>
+          <button type="button" onClick={() => setDeletionModalOpen(true)}>
+            管理或撤销注销
+          </button>
+        </div>
+      )}
+
       {syncStripText && (
         <div className="web-sync-strip" data-tone={syncStripTone} role="status">
           <span>{syncStripText}</span>
@@ -2088,6 +2813,7 @@ export default function WebApp() {
           authState={authState}
           guestSnapshot={guestSnapshot}
           syncStatus={syncStatus}
+          accountDeletion={activeAccountDeletion}
           expiredAccountNotice={expiredAccountNotice}
           authClient={authClient}
           initialResetToken={resetTokenFromUrl}
@@ -2102,6 +2828,43 @@ export default function WebApp() {
             setAccountModalOpen(false)
             setSyncQueueModalOpen(true)
           }}
+          onOpenTrash={() => {
+            setAccountModalOpen(false)
+            setTrashModalOpen(true)
+          }}
+          onOpenDeletion={() => {
+            setAccountModalOpen(false)
+            setDeletionModalOpen(true)
+          }}
+        />
+      )}
+
+      {trashModalOpen && user && offlineAccountStorage && (
+        <TrashModal
+          user={user}
+          offlineStorage={offlineAccountStorage}
+          isOffline={isOfflineAccount}
+          onClose={() => setTrashModalOpen(false)}
+          onBanner={setBanner}
+          onAuthMismatch={handleAuthMismatch}
+        />
+      )}
+
+      {deletionModalOpen && user && offlineAccountStorage && (
+        <AccountDeletionModal
+          user={user}
+          deletionStatus={activeAccountDeletion}
+          offlineStorage={offlineAccountStorage}
+          isOffline={isOfflineAccount}
+          onClose={() => setDeletionModalOpen(false)}
+          onStatusChanged={(next) =>
+            setAccountDeletionState({
+              accountId: user.id,
+              status: next?.status === "pending" ? next : null,
+            })
+          }
+          onBanner={setBanner}
+          onAuthMismatch={handleAuthMismatch}
         />
       )}
 

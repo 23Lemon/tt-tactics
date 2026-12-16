@@ -70,11 +70,14 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     }
 
     const data = await response.json().catch(() => null)
+    if (data?.accountDeleted === true) {
+      return { status: "deleted", user: null, session: null, accountDeletion: null }
+    }
     if (!data?.user?.id || !data?.session?.id) {
-      return { status: "guest", user: null, session: null }
+      return { status: "guest", user: null, session: null, accountDeletion: null }
     }
     if (data.user.emailVerified !== true) {
-      return { status: "unverified", user: data.user, session: null }
+      return { status: "unverified", user: data.user, session: null, accountDeletion: null }
     }
     return {
       status: "authenticated",
@@ -88,6 +91,7 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
         id: data.session.id,
         expiresAt: data.session.expiresAt,
       },
+      accountDeletion: data.accountDeletion ?? null,
     }
   }
 

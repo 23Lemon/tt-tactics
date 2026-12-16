@@ -1,5 +1,6 @@
-import { and, desc, eq, getTableColumns } from "drizzle-orm"
+import { and, desc, eq, getTableColumns, gt, isNotNull, isNull, lte } from "drizzle-orm"
 import { createHash } from "node:crypto"
+import { DEFAULT_TRASH_RETENTION_SECONDS } from "./config.mjs"
 import {
   changeRoundLastReply,
   changeRoundSummary,
@@ -10,7 +11,15 @@ import {
 } from "./contracts.mjs"
 import { playerPreferences, routineImports, routines } from "./db/schema.mjs"
 
-const { owner: _routineOwner, ...routinePublicFields } = getTableColumns(routines)
+const {
+  owner: _routineOwner,
+  deletedAt: _routineDeletedAt,
+  purgeAfter: _routinePurgeAfter,
+  ...routinePublicFields
+} = getTableColumns(routines)
+
+const { owner: _trashOwner, ...trashPublicFields } = getTableColumns(routines)
+
 const { owner: _prefOwner, updatedAt: _prefUpdatedAt, ...preferencePublicFields } =
   getTableColumns(playerPreferences)
 
@@ -70,14 +79,44 @@ function deriveImportPrefix(owner, importId) {
   ].join("-")
 }
 
-export function createSyncStore(db, { now = () => Date.now() } = {}) {
+export function createSyncStore(
+  db,
+  {
+    now = () => Date.now(),
+    trashRetentionMs = DEFAULT_TRASH_RETENTION_SECONDS * 1000,
+  } = {},
+) {
+  const effectiveTrashRetentionMs =
+    Number.isSafeInteger(trashRetentionMs) && trashRetentionMs > 0
+      ? trashRetentionMs
+      : DEFAULT_TRASH_RETENTION_SECONDS * 1000
+
   return {
+    trashRetentionMs: effectiveTrashRetentionMs,
+
     listRoutines(owner) {
       const items = db
         .select(routinePublicFields)
         .from(routines)
-        .where(eq(routines.owner, owner))
+        .where(and(eq(routines.owner, owner), isNull(routines.deletedAt)))
         .orderBy(desc(routines.updatedAt))
+        .all()
+      return items.map(normalizeRoutineRow)
+    },
+
+    listTrashedRoutines(owner) {
+      const currentTime = now()
+      const items = db
+        .select(trashPublicFields)
+        .from(routines)
+        .where(
+          and(
+            eq(routines.owner, owner),
+            isNotNull(routines.deletedAt),
+            gt(routines.purgeAfter, currentTime),
+          ),
+        )
+        .orderBy(desc(routines.deletedAt))
         .all()
       return items.map(normalizeRoutineRow)
     },
@@ -102,6 +141,8 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
               status: data.status,
               revision: 1,
               updatedAt,
+              deletedAt: null,
+              purgeAfter: null,
             })
             .onConflictDoNothing()
             .returning(routinePublicFields)
@@ -112,13 +153,21 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           }
 
           const existing = tx
-            .select(routinePublicFields)
+            .select(trashPublicFields)
             .from(routines)
             .where(and(eq(routines.owner, owner), eq(routines.id, data.id)))
             .get()
 
           if (existing) {
-            return { status: 200, item: normalizeRoutineRow(existing) }
+            if (existing.deletedAt !== null) {
+              return {
+                status: 409,
+                code: "ROUTINE_IN_TRASH",
+                error: "该套路编号位于回收站中，请从回收站恢复或另存为新套路。",
+              }
+            }
+            const { deletedAt: _d, purgeAfter: _p, ...activeRow } = existing
+            return { status: 200, item: normalizeRoutineRow(activeRow) }
           }
 
           return { status: 409, error: "保存失败，请重试。" }
@@ -152,6 +201,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                 eq(routines.owner, owner),
                 eq(routines.id, data.id),
                 eq(routines.revision, data.revision),
+                isNull(routines.deletedAt),
               ),
             )
             .returning(routinePublicFields)
@@ -178,7 +228,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
             const existing = tx
               .select({ revision: routines.revision })
               .from(routines)
-              .where(and(eq(routines.owner, owner), eq(routines.id, record.id)))
+              .where(
+                and(
+                  eq(routines.owner, owner),
+                  eq(routines.id, record.id),
+                  isNull(routines.deletedAt),
+                ),
+              )
               .get()
             if (!existing || existing.revision !== record.revision) {
               return { status: 409, error: "所选套路已在另一处更新，请刷新后重试。" }
@@ -198,6 +254,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                   eq(routines.owner, owner),
                   eq(routines.id, record.id),
                   eq(routines.revision, record.revision),
+                  isNull(routines.deletedAt),
                 ),
               )
               .returning({ id: routines.id })
@@ -219,7 +276,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const current = tx
             .select({ reviews: routines.reviews })
             .from(routines)
-            .where(and(eq(routines.owner, owner), eq(routines.id, routineId)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, routineId),
+                isNull(routines.deletedAt),
+              ),
+            )
             .get()
 
           if (!current) {
@@ -235,7 +298,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const updated = tx
             .update(routines)
             .set({ reviews: nextReviews })
-            .where(and(eq(routines.owner, owner), eq(routines.id, routineId)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, routineId),
+                isNull(routines.deletedAt),
+              ),
+            )
             .returning({ reviews: routines.reviews })
             .get()
 
@@ -251,7 +320,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const current = tx
             .select({ reviews: routines.reviews })
             .from(routines)
-            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNull(routines.deletedAt),
+              ),
+            )
             .get()
 
           if (!current) {
@@ -276,7 +351,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const updated = tx
             .update(routines)
             .set({ reviews: nextReviews })
-            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNull(routines.deletedAt),
+              ),
+            )
             .returning({ reviews: routines.reviews })
             .get()
 
@@ -292,7 +373,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const current = tx
             .select({ reviews: routines.reviews })
             .from(routines)
-            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNull(routines.deletedAt),
+              ),
+            )
             .get()
 
           if (!current) {
@@ -317,7 +404,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
           const updated = tx
             .update(routines)
             .set({ reviews: nextReviews })
-            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNull(routines.deletedAt),
+              ),
+            )
             .returning({ reviews: routines.reviews })
             .get()
 
@@ -327,6 +420,9 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
       )
     },
 
+    /**
+     * Soft-delete an active routine into the 30-day trash (retaining mandatory dual-version verification).
+     */
     deleteRoutine(owner, { id, revision, reviewRevision }) {
       if (
         !Number.isSafeInteger(revision) ||
@@ -336,12 +432,21 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
         return { status: 400, error: "请从套路库重新打开这条套路。" }
       }
 
+      const deletedAt = now()
+      const purgeAfter = deletedAt + effectiveTrashRetentionMs
+
       return db.transaction(
         (tx) => {
           const current = tx
             .select({ revision: routines.revision, reviews: routines.reviews })
             .from(routines)
-            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNull(routines.deletedAt),
+              ),
+            )
             .get()
 
           if (!current || current.revision !== revision) {
@@ -353,6 +458,162 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
             return { status: 409, error: "确认删除前有新的实战改动。请刷新套路库后再确认。" }
           }
 
+          const moved = tx
+            .update(routines)
+            .set({
+              deletedAt,
+              purgeAfter,
+              revision: revision + 1,
+              updatedAt: deletedAt,
+            })
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                eq(routines.revision, revision),
+                isNull(routines.deletedAt),
+              ),
+            )
+            .returning({
+              id: routines.id,
+              deletedAt: routines.deletedAt,
+              purgeAfter: routines.purgeAfter,
+            })
+            .get()
+
+          if (!moved) {
+            return { status: 409, error: "这条套路已变更，请刷新套路库。" }
+          }
+
+          return {
+            status: 200,
+            id: moved.id,
+            deletedAt: moved.deletedAt,
+            purgeAfter: moved.purgeAfter,
+          }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    restoreTrashedRoutine(owner, { id, revision } = {}) {
+      const currentTime = now()
+      return db.transaction(
+        (tx) => {
+          const existing = tx
+            .select({
+              id: routines.id,
+              revision: routines.revision,
+              deletedAt: routines.deletedAt,
+              purgeAfter: routines.purgeAfter,
+            })
+            .from(routines)
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNotNull(routines.deletedAt),
+              ),
+            )
+            .get()
+
+          if (!existing) {
+            return { status: 404, code: "TRASH_ITEM_NOT_FOUND", error: "回收站中未找到该套路，可能已恢复或彻底清理。" }
+          }
+
+          if (existing.purgeAfter !== null && existing.purgeAfter <= currentTime) {
+            // 30-day boundary reached: refuse restoration and purge expired row immediately.
+            tx.delete(routines)
+              .where(
+                and(
+                  eq(routines.owner, owner),
+                  eq(routines.id, id),
+                  isNotNull(routines.deletedAt),
+                  lte(routines.purgeAfter, currentTime),
+                ),
+              )
+              .run()
+            return {
+              status: 410,
+              code: "TRASH_ITEM_EXPIRED",
+              error: "该套路已超过 30 天回收站保留期，已被彻底清理，无法恢复。",
+            }
+          }
+
+          if (revision !== undefined && existing.revision !== revision) {
+            return { status: 409, code: "TRASH_VERSION_CONFLICT", error: "该回收站套路状态已变更，请刷新后重试。" }
+          }
+
+          const restored = tx
+            .update(routines)
+            .set({
+              deletedAt: null,
+              purgeAfter: null,
+              revision: existing.revision + 1,
+              updatedAt: currentTime,
+            })
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                eq(routines.revision, existing.revision),
+                isNotNull(routines.deletedAt),
+                gt(routines.purgeAfter, currentTime),
+              ),
+            )
+            .returning(routinePublicFields)
+            .get()
+
+          if (!restored) {
+            return { status: 409, code: "TRASH_VERSION_CONFLICT", error: "该回收站套路状态已变更，请刷新后重试。" }
+          }
+
+          return { status: 200, item: normalizeRoutineRow(restored) }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    permanentlyDeleteTrashedRoutine(owner, { id, revision, reviewRevision }) {
+      if (
+        !Number.isSafeInteger(revision) ||
+        revision < 1 ||
+        !isValidReviewRevision(reviewRevision)
+      ) {
+        return { status: 400, error: "请刷新回收站后重新确认彻底删除。" }
+      }
+
+      return db.transaction(
+        (tx) => {
+          const current = tx
+            .select({
+              revision: routines.revision,
+              reviews: routines.reviews,
+              deletedAt: routines.deletedAt,
+            })
+            .from(routines)
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                isNotNull(routines.deletedAt),
+              ),
+            )
+            .get()
+
+          if (!current) {
+            return { status: 404, code: "TRASH_ITEM_NOT_FOUND", error: "回收站中未找到该套路，可能已清理或已恢复。" }
+          }
+
+          if (current.revision !== revision) {
+            return { status: 409, error: "该回收站套路已变更，请刷新后重试。" }
+          }
+
+          const actualReviewRevision = computeReviewRevisionSync(current.reviews ?? [])
+          if (actualReviewRevision !== reviewRevision) {
+            return { status: 409, error: "该套路的实战记录校验不匹配，请刷新回收站后重试。" }
+          }
+
           const removed = tx
             .delete(routines)
             .where(
@@ -360,16 +621,52 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                 eq(routines.owner, owner),
                 eq(routines.id, id),
                 eq(routines.revision, revision),
+                isNotNull(routines.deletedAt),
               ),
             )
             .returning({ id: routines.id })
             .get()
 
           if (!removed) {
-            return { status: 409, error: "这条套路已变更，请刷新套路库。" }
+            return { status: 409, error: "该回收站套路已变更，请刷新后重试。" }
           }
 
-          return { status: 200, id: removed.id }
+          return { status: 200, id: removed.id, permanentlyDeleted: true }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    emptyTrash(owner) {
+      return db.transaction(
+        (tx) => {
+          const removed = tx
+            .delete(routines)
+            .where(and(eq(routines.owner, owner), isNotNull(routines.deletedAt)))
+            .returning({ id: routines.id })
+            .all()
+          return { status: 200, purgedCount: removed.length }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    cleanupExpiredTrash() {
+      const currentTime = now()
+      return db.transaction(
+        (tx) => {
+          const removed = tx
+            .delete(routines)
+            .where(
+              and(
+                isNotNull(routines.deletedAt),
+                isNotNull(routines.purgeAfter),
+                lte(routines.purgeAfter, currentTime),
+              ),
+            )
+            .returning({ id: routines.id })
+            .all()
+          return { purgedCount: removed.length, checkedAt: currentTime }
         },
         { behavior: "immediate" },
       )
@@ -413,7 +710,13 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                 const currentRow = tx
                   .select(routinePublicFields)
                   .from(routines)
-                  .where(and(eq(routines.owner, owner), eq(routines.id, expectedId)))
+                  .where(
+                    and(
+                      eq(routines.owner, owner),
+                      eq(routines.id, expectedId),
+                      isNull(routines.deletedAt),
+                    ),
+                  )
                   .get()
                 if (!currentRow) {
                   missingCount += 1
@@ -468,6 +771,8 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                   status: item.status,
                   revision: 1,
                   updatedAt: timestamp,
+                  deletedAt: null,
+                  purgeAfter: null,
                 })
                 .run()
             }

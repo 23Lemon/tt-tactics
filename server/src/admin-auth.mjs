@@ -9,6 +9,7 @@ import {
   hmacSha256Hex,
 } from "./crypto-utils.mjs"
 import { adminMfa, adminRecoveryCodes, adminSessions } from "./db/schema.mjs"
+import { RevocationLedgerError, syncMainDbLedgerStateTx } from "./revocation-ledger.mjs"
 
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const RECOVERY_CODE_COUNT = 10
@@ -53,6 +54,7 @@ export function createAdminAuth(
     now = () => Date.now(),
     mailer = null,
     recordSecurityEvent = null,
+    ledger = null,
   },
 ) {
   const configuredAdminIds = new Set(
@@ -338,6 +340,50 @@ export function createAdminAuth(
       }
 
       const codeHash = hashRecoveryCode(normalizedRecovery)
+      if (ledger?.isAdminRecoveryCodeConsumed(userId, codeHash)) {
+        await recordFailure()
+        return { ok: false, status: 401, code: "INVALID_RECOVERY_CODE", error: "恢复码无效或已使用。" }
+      }
+
+      const matchingCode = db
+        .select({ id: adminRecoveryCodes.id })
+        .from(adminRecoveryCodes)
+        .where(
+          and(
+            eq(adminRecoveryCodes.userId, userId),
+            eq(adminRecoveryCodes.codeHash, codeHash),
+            isNull(adminRecoveryCodes.usedAt),
+          ),
+        )
+        .get()
+
+      if (!matchingCode) {
+        await recordFailure()
+        return { ok: false, status: 401, code: "INVALID_RECOVERY_CODE", error: "恢复码无效或已使用。" }
+      }
+
+      // Persist recovery-code consumption to independent revocation ledger FIRST (fail-closed).
+      let ledgerHead = null
+      if (ledger) {
+        try {
+          ledgerHead = ledger.recordAdminRecoveryCodeConsumed({
+            userId,
+            codeHash,
+            effectiveAt: currentTime,
+          })
+        } catch (error) {
+          if (error instanceof RevocationLedgerError) {
+            return {
+              ok: false,
+              status: 503,
+              code: "REVOCATION_LEDGER_UNAVAILABLE",
+              error: "独立撤销记录不可用，已拒绝恢复码校验。",
+            }
+          }
+          throw error
+        }
+      }
+
       const consumed = db.transaction(
         (tx) => {
           const updated = tx
@@ -361,6 +407,9 @@ export function createAdminAuth(
             })
             .where(eq(adminMfa.userId, userId))
             .run()
+          if (ledgerHead) {
+            syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+          }
           return true
         },
         { behavior: "immediate" },
@@ -410,6 +459,7 @@ export function createAdminAuth(
           userId: adminSessions.userId,
           authSessionId: adminSessions.authSessionId,
           expiresAt: adminSessions.expiresAt,
+          createdAt: adminSessions.createdAt,
         })
         .from(adminSessions)
         .where(
@@ -425,22 +475,100 @@ export function createAdminAuth(
       if (!row) {
         return { ok: false, status: 403, code: "ADMIN_MFA_REQUIRED", error: "管理员会话无效或已过期，请重新完成 TOTP 校验。" }
       }
+      if (ledger?.isAdminSessionRevoked(userId, tokenHash, row.createdAt)) {
+        return { ok: false, status: 403, code: "ADMIN_MFA_REQUIRED", error: "管理员会话已撤销，请重新完成 TOTP 校验。" }
+      }
       return { ok: true, session: row }
     },
 
-    revokeAdminSessionByToken(adminToken) {
+    revokeAdminSessionByToken(adminToken, { userId = null, recordInLedger = true } = {}) {
       if (typeof adminToken !== "string" || !adminToken.trim()) return
-      db.delete(adminSessions)
-        .where(eq(adminSessions.tokenHash, hashAdminSessionToken(adminToken.trim())))
-        .run()
+      const tokenHash = hashAdminSessionToken(adminToken.trim())
+      const existing = db
+        .select({ id: adminSessions.id, userId: adminSessions.userId, tokenHash: adminSessions.tokenHash })
+        .from(adminSessions)
+        .where(eq(adminSessions.tokenHash, tokenHash))
+        .get()
+      const effectiveUserId = userId ?? existing?.userId ?? null
+      let ledgerHead = null
+      if (ledger && recordInLedger && effectiveUserId) {
+        ledgerHead = ledger.recordAdminSessionRevoked({
+          userId: effectiveUserId,
+          adminTokenHash: tokenHash,
+          effectiveAt: now(),
+        })
+      }
+      db.transaction(
+        (tx) => {
+          tx.delete(adminSessions).where(eq(adminSessions.tokenHash, tokenHash)).run()
+          if (ledgerHead) syncMainDbLedgerStateTx(tx, ledgerHead, now())
+        },
+        { behavior: "immediate" },
+      )
     },
 
-    revokeAdminSessionsForUser(userId) {
-      db.delete(adminSessions).where(eq(adminSessions.userId, userId)).run()
+    listAdminSessionTokenHashesForUser(userId) {
+      return db
+        .select({ tokenHash: adminSessions.tokenHash })
+        .from(adminSessions)
+        .where(eq(adminSessions.userId, userId))
+        .all()
+        .map((row) => row.tokenHash)
     },
 
-    revokeAdminSessionsForAuthSession(authSessionId) {
-      db.delete(adminSessions).where(eq(adminSessions.authSessionId, authSessionId)).run()
+    listAdminSessionTokenHashesForAuthSession(authSessionId) {
+      return db
+        .select({ tokenHash: adminSessions.tokenHash })
+        .from(adminSessions)
+        .where(eq(adminSessions.authSessionId, authSessionId))
+        .all()
+        .map((row) => row.tokenHash)
+    },
+
+    revokeAdminSessionsForUser(userId, { recordInLedger = true } = {}) {
+      const currentTime = now()
+      let ledgerHead = null
+      if (ledger && recordInLedger) {
+        const hashes = this.listAdminSessionTokenHashesForUser(userId)
+        ledgerHead = ledger.recordSessionsRevoked({
+          userId,
+          revokedAdminTokenHashes: hashes,
+          revokeAdminWatermark: true,
+          effectiveAt: currentTime,
+        })
+      }
+      db.transaction(
+        (tx) => {
+          tx.delete(adminSessions).where(eq(adminSessions.userId, userId)).run()
+          if (ledgerHead) syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    revokeAdminSessionsForAuthSession(authSessionId, { userId = null, recordInLedger = true } = {}) {
+      const rows = db
+        .select({ userId: adminSessions.userId, tokenHash: adminSessions.tokenHash })
+        .from(adminSessions)
+        .where(eq(adminSessions.authSessionId, authSessionId))
+        .all()
+      const currentTime = now()
+      let ledgerHead = null
+      if (ledger && recordInLedger && rows.length > 0) {
+        const ownerId = userId ?? rows[0].userId
+        ledgerHead = ledger.recordSessionsRevoked({
+          userId: ownerId,
+          revokedAdminTokenHashes: rows.map((row) => row.tokenHash),
+          effectiveAt: currentTime,
+        })
+      }
+      db.transaction(
+        (tx) => {
+          tx.delete(adminSessions).where(eq(adminSessions.authSessionId, authSessionId)).run()
+          if (ledgerHead) syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+        },
+        { behavior: "immediate" },
+      )
     },
   }
 }

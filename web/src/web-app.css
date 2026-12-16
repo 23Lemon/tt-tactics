@@ -158,6 +158,7 @@
 
 .web-queue-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -166,6 +167,8 @@
 .web-queue-card-head strong {
   font-size: 14px;
   color: var(--rally-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .web-queue-pill {
@@ -580,5 +583,21 @@
   .web-shell .rally-library-button {
     padding: 6px 9px;
     font-size: 13px;
+  }
+
+  .web-sync-strip {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .web-status-card p,
+  .web-status-card strong,
+  .web-queue-meta {
+    overflow-wrap: anywhere;
+  }
+
+  .web-inline-actions button,
+  .web-actions button {
+    min-height: 36px;
   }
 }

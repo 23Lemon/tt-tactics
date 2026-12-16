@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node src/index.mjs",
     "test": "node --test test/*.test.mjs",
-    "sim:auth": "node scripts/local-auth-sim.mjs"
+    "sim:auth": "node scripts/local-auth-sim.mjs",
+    "verify:restore": "node scripts/verify-restore.mjs"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.30",

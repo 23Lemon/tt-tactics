@@ -3,26 +3,45 @@ import { betterAuth, APIError } from "better-auth"
 import { verifyJWT, verifyPassword } from "better-auth/crypto"
 import { and, desc, eq, gt, lte, ne } from "drizzle-orm"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
+import { createAccountDeletionService } from "./account-deletion.mjs"
 import { createAdminAuth } from "./admin-auth.mjs"
+import { DEFAULT_DELETION_GRACE_SECONDS } from "./config.mjs"
 import { deriveSubkey, hmacSha256Hex, sha256Hex } from "./crypto-utils.mjs"
 import {
   account,
+  adminSessions,
   consumedTokens,
+  ledgerSyncState,
   schema,
   securityEvents,
   session as sessionTable,
   user as userTable,
+  verification as verificationTable,
 } from "./db/schema.mjs"
 import { createInviteStore } from "./invites.mjs"
 import { createLocalMockMailer } from "./mailer.mjs"
 import { createRateLimiter } from "./rate-limit.mjs"
+import {
+  REVOCATION_KIND,
+  RevocationLedgerError,
+  deriveSiblingLedgerPath,
+  openRevocationLedger,
+  syncMainDbLedgerStateTx,
+  verifyAndReplayRevocationLedger,
+} from "./revocation-ledger.mjs"
 
 const SESSION_TOKEN_DIGEST_PREFIX = "sha256:"
 const FAILED_LOGIN_ALERT_THRESHOLD = 3
 
 function isSessionDigest(value) {
   return typeof value === "string" && value.startsWith(SESSION_TOKEN_DIGEST_PREFIX)
+}
+
+export function hashBetterAuthVerificationIdentifier(identifier) {
+  return createHash("sha256").update(String(identifier), "utf8").digest("base64url")
 }
 
 function createSessionTokenHasher(secret) {
@@ -187,6 +206,14 @@ function wrapAdapterWithHashedSessionTokens(baseAdapterFactory, toStoredToken) {
   }
 }
 
+function resolveMainDbFilePath(db) {
+  const clientName = db?.$client?.name
+  if (typeof clientName === "string" && clientName.trim() && clientName.trim() !== ":memory:") {
+    return path.resolve(clientName.trim())
+  }
+  return null
+}
+
 export function createAuthService({
   db,
   authConfig,
@@ -194,12 +221,67 @@ export function createAuthService({
   rateLimits = {},
   now = () => Date.now(),
   onLog = null,
+  revocationLedger = null,
+  revocationLedgerPath = null,
+  requireExistingRevocationLedger = false,
+  skipInitialReplay = false,
 }) {
   if (!db) {
     throw new Error("Database instance is required to initialize auth service.")
   }
   if (!authConfig || !authConfig.enabled || !authConfig.secret || !authConfig.appOrigin) {
     throw new Error("Valid enabled authConfig is required to initialize auth service.")
+  }
+
+  const mainDbPath = resolveMainDbFilePath(db)
+  let ownedLedger = null
+  let ledger = revocationLedger
+
+  if (!ledger) {
+    const resolvedLedgerPath =
+      revocationLedgerPath ??
+      authConfig.revocationLedgerPath ??
+      (mainDbPath ? deriveSiblingLedgerPath(mainDbPath) : null)
+
+    if (!resolvedLedgerPath) {
+      throw new RevocationLedgerError("INVALID_LEDGER_PATH", "无法确定独立持久撤销记录文件路径。")
+    }
+
+    // Fail closed if main DB already recorded a ledger sync binding but the ledger file is missing!
+    const existingSync = db
+      .select({ ledgerId: ledgerSyncState.ledgerId })
+      .from(ledgerSyncState)
+      .where(eq(ledgerSyncState.singleton, 1))
+      .get()
+    const mustExist =
+      Boolean(requireExistingRevocationLedger || authConfig.requireExistingRevocationLedger) ||
+      Boolean(existingSync)
+
+    if (mustExist && !fs.existsSync(resolvedLedgerPath)) {
+      throw new RevocationLedgerError(
+        "LEDGER_MISSING",
+        "未找到独立持久撤销记录文件（主库已绑定历史撤销记录或已启用恢复强制校验），拒绝开放访问。",
+      )
+    }
+
+    ownedLedger = openRevocationLedger({
+      ledgerPath: resolvedLedgerPath,
+      dbPath: mainDbPath,
+      secret: authConfig.secret,
+      requireExisting: mustExist,
+      now,
+    })
+    ledger = ownedLedger
+  }
+
+  let replayState = null
+  try {
+    if (!skipInitialReplay) {
+      replayState = verifyAndReplayRevocationLedger({ db, ledger, now })
+    }
+  } catch (error) {
+    ownedLedger?.close()
+    throw error
   }
 
   const effectiveMailer = mailer ?? createLocalMockMailer({ now })
@@ -248,6 +330,16 @@ export function createAuthService({
     now,
     mailer: effectiveMailer,
     recordSecurityEvent,
+    ledger,
+  })
+
+  const accountDeletion = createAccountDeletionService({
+    db,
+    ledger,
+    mailer: effectiveMailer,
+    recordSecurityEvent,
+    gracePeriodMs: (authConfig.accountDeletionGraceSeconds ?? DEFAULT_DELETION_GRACE_SECONDS) * 1000,
+    now,
   })
 
   const baseDrizzleAdapter = drizzleAdapter(db, {
@@ -291,7 +383,9 @@ export function createAuthService({
         })
       },
       async onPasswordReset({ user }) {
-        adminAuth.revokeAdminSessionsForUser(user.id)
+        // Admin sessions & ledger entries are already recorded before/during reset-password;
+        // ensure any residual admin_sessions rows in main DB are cleared cleanly.
+        adminAuth.revokeAdminSessionsForUser(user.id, { recordInLedger: false })
         recordSecurityEvent(user.id, "password_reset")
         await effectiveMailer.send({
           type: "security-alert",
@@ -448,6 +542,7 @@ export function createAuthService({
 
   function isTokenConsumed(rawToken) {
     if (typeof rawToken !== "string" || !rawToken) return false
+    if (ledger.isTokenConsumed(rawToken)) return true
     const tokenHash = sha256Hex(rawToken)
     const row = db
       .select({ tokenHash: consumedTokens.tokenHash })
@@ -457,13 +552,24 @@ export function createAuthService({
     return Boolean(row)
   }
 
-  function consumeToken(rawToken, { purpose, expiresAt }) {
+  function consumeToken(rawToken, { userId = "", purpose, expiresAt, verificationIdentifier = "" }) {
     if (typeof rawToken !== "string" || !rawToken) return false
     const currentTime = now()
     const tokenHash = sha256Hex(rawToken)
     const resolvedExpiresAt = Number.isFinite(expiresAt)
       ? Math.trunc(expiresAt)
       : currentTime + authConfig.emailVerificationTtlSeconds * 1000
+
+    if (isTokenConsumed(rawToken)) return false
+
+    // Write to independent revocation ledger FIRST (fail-closed if ledger fails!).
+    const ledgerHead = ledger.recordTokenConsumed({
+      userId,
+      rawToken,
+      verificationIdentifier,
+      expiresAt: resolvedExpiresAt,
+      effectiveAt: currentTime,
+    })
 
     return db.transaction(
       (tx) => {
@@ -479,26 +585,345 @@ export function createAuthService({
           .onConflictDoNothing()
           .returning({ tokenHash: consumedTokens.tokenHash })
           .get()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
         return Boolean(inserted)
       },
       { behavior: "immediate" },
     )
   }
 
-  async function verifyUserPassword(userId, plainPassword) {
-    if (typeof plainPassword !== "string" || !plainPassword) return false
+  function getUserCredentialHash(userId) {
     const credential = db
       .select({ password: account.password })
       .from(account)
       .where(and(eq(account.userId, userId), eq(account.providerId, "credential")))
       .get()
-    if (!credential?.password) return false
-    return verifyPassword({ hash: credential.password, password: plainPassword })
+    return credential?.password ?? null
+  }
+
+  function getSessionStoredToken(sessionId) {
+    if (!sessionId) return ""
+    const row = db
+      .select({ token: sessionTable.token })
+      .from(sessionTable)
+      .where(eq(sessionTable.id, sessionId))
+      .get()
+    return row?.token ?? ""
+  }
+
+  async function verifyUserPassword(userId, plainPassword) {
+    if (typeof plainPassword !== "string" || !plainPassword) return false
+    if (ledger.isAccountDeleted(userId)) return false
+    const credentialHash = getUserCredentialHash(userId)
+    if (!credentialHash) return false
+    if (ledger.isPasswordHashRevoked(userId, credentialHash)) return false
+    return verifyPassword({ hash: credentialHash, password: plainPassword })
   }
 
   async function inspectVerificationJwt(rawToken) {
     if (typeof rawToken !== "string" || !rawToken) return null
     return verifyJWT(rawToken, authConfig.secret)
+  }
+
+  async function checkAccountAllowedByEmail(email) {
+    const normalized = String(email ?? "").trim().toLowerCase()
+    if (!normalized) return { ok: true, user: null }
+    const existing = db
+      .select({
+        id: userTable.id,
+        email: userTable.email,
+        emailVerified: userTable.emailVerified,
+      })
+      .from(userTable)
+      .where(eq(userTable.email, normalized))
+      .get()
+    if (!existing) return { ok: true, user: null }
+
+    const expired = await accountDeletion.enforceIfExpired(existing.id)
+    if (expired.expired || ledger.isAccountDeleted(existing.id)) {
+      return {
+        ok: false,
+        status: 401,
+        code: "ACCOUNT_DELETED",
+        error: "该账号已注销并彻底清理，无法登录。",
+      }
+    }
+    if (ledger.isEmailRevoked(existing.id, existing.email)) {
+      return {
+        ok: false,
+        status: 401,
+        code: "EMAIL_REVOKED",
+        error: "该邮箱凭据已失效，请使用当前绑定邮箱。",
+      }
+    }
+    const credHash = getUserCredentialHash(existing.id)
+    if (!credHash || ledger.isPasswordHashRevoked(existing.id, credHash)) {
+      return {
+        ok: false,
+        status: 401,
+        code: "CREDENTIAL_REVOKED",
+        error: "旧密码凭据已撤销，请先通过重置密码设置新密码。",
+      }
+    }
+    return { ok: true, user: existing }
+  }
+
+  async function checkUserAllowedByEmailForReset(email) {
+    const normalized = String(email ?? "").trim().toLowerCase()
+    if (!normalized) return { blocked: false }
+    const existing = db
+      .select({ id: userTable.id, email: userTable.email })
+      .from(userTable)
+      .where(eq(userTable.email, normalized))
+      .get()
+    if (!existing) return { blocked: false }
+    const expired = await accountDeletion.enforceIfExpired(existing.id)
+    if (expired.expired || ledger.isAccountDeleted(existing.id)) {
+      return { blocked: true, reason: "ACCOUNT_DELETED" }
+    }
+    if (ledger.isEmailRevoked(existing.id, existing.email)) {
+      return { blocked: true, reason: "EMAIL_REVOKED" }
+    }
+    return { blocked: false }
+  }
+
+  function recordPasswordChangeInLedger({
+    userId,
+    revokeOtherSessions: shouldRevokeOthers = false,
+    currentSessionId = "",
+  }) {
+    const currentTime = now()
+    const wallCutoffMs = Date.now()
+    const oldPasswordHash = getUserCredentialHash(userId)
+    const keepStoredSessionToken = currentSessionId ? getSessionStoredToken(currentSessionId) : ""
+    const revokedSessions = shouldRevokeOthers
+      ? db
+          .select({ token: sessionTable.token })
+          .from(sessionTable)
+          .where(
+            currentSessionId
+              ? and(eq(sessionTable.userId, userId), ne(sessionTable.id, currentSessionId))
+              : eq(sessionTable.userId, userId),
+          )
+          .all()
+          .map((row) => row.token)
+      : []
+    const revokedAdminHashes = adminAuth.listAdminSessionTokenHashesForUser(userId)
+
+    const ledgerHead = ledger.recordPasswordRevoked({
+      userId,
+      oldPasswordHash,
+      revokedSessionTokens: revokedSessions,
+      revokedAdminTokenHashes: revokedAdminHashes,
+      revokeOtherSessions: shouldRevokeOthers,
+      keepStoredSessionToken,
+      effectiveAt: currentTime,
+      wallCutoffMs,
+    })
+
+    db.transaction(
+      (tx) => {
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+      },
+      { behavior: "immediate" },
+    )
+    return ledgerHead
+  }
+
+  async function preparePasswordResetRevocation(rawToken) {
+    if (typeof rawToken !== "string" || !rawToken.trim()) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "缺少密码重置令牌。" }
+    }
+    const token = rawToken.trim()
+    if (isTokenConsumed(token)) {
+      return { ok: false, status: 400, code: "TOKEN_ALREADY_USED", error: "密码重置链接已使用或无效。" }
+    }
+
+    const verificationIdentifier = hashBetterAuthVerificationIdentifier(`reset-password:${token}`)
+    const verificationRow = db
+      .select({
+        id: verificationTable.id,
+        value: verificationTable.value,
+        expiresAt: verificationTable.expiresAt,
+      })
+      .from(verificationTable)
+      .where(eq(verificationTable.identifier, verificationIdentifier))
+      .get()
+
+    if (!verificationRow) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "密码重置链接无效或已过期。" }
+    }
+
+    const expiresMs =
+      verificationRow.expiresAt instanceof Date
+        ? verificationRow.expiresAt.getTime()
+        : Number(verificationRow.expiresAt)
+    if (expiresMs <= Date.now()) {
+      return { ok: false, status: 400, code: "TOKEN_EXPIRED", error: "密码重置链接已过期。" }
+    }
+
+    const targetUserId = verificationRow.value
+    const expired = await accountDeletion.enforceIfExpired(targetUserId)
+    if (expired.expired || ledger.isAccountDeleted(targetUserId)) {
+      return { ok: false, status: 400, code: "ACCOUNT_DELETED", error: "该账号已注销，无法重置密码。" }
+    }
+
+    const targetUser = db
+      .select({ id: userTable.id, email: userTable.email })
+      .from(userTable)
+      .where(eq(userTable.id, targetUserId))
+      .get()
+    if (!targetUser) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "密码重置链接无效或已过期。" }
+    }
+
+    const currentTime = now()
+    const wallCutoffMs = Date.now()
+    const oldPasswordHash = getUserCredentialHash(targetUserId)
+    const activeSessions = db
+      .select({ token: sessionTable.token })
+      .from(sessionTable)
+      .where(eq(sessionTable.userId, targetUserId))
+      .all()
+      .map((row) => row.token)
+    const activeAdminHashes = adminAuth.listAdminSessionTokenHashesForUser(targetUserId)
+
+    // Write ALL reset revocations to the independent ledger FIRST (atomic, fail-closed).
+    const entries = [
+      {
+        kind: REVOCATION_KIND.TOKEN_CONSUMED,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: ledger.hashCredential(token),
+        effectiveAt: currentTime,
+        expiresAt: expiresMs,
+      },
+      {
+        kind: REVOCATION_KIND.VERIFICATION_REVOKED,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: ledger.hashCredential(verificationIdentifier),
+        effectiveAt: currentTime,
+        expiresAt: expiresMs,
+      },
+      {
+        kind: REVOCATION_KIND.USER_SESSIONS_REVOKED_BEFORE,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: "",
+        effectiveAt: wallCutoffMs,
+      },
+      {
+        kind: REVOCATION_KIND.ADMIN_SESSIONS_REVOKED_BEFORE,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: "",
+        effectiveAt: currentTime,
+      },
+    ]
+    if (oldPasswordHash) {
+      entries.push({
+        kind: REVOCATION_KIND.PASSWORD_REVOKED,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: ledger.hashCredential(oldPasswordHash),
+        effectiveAt: currentTime,
+      })
+    }
+    for (const sessToken of activeSessions) {
+      entries.push({
+        kind: REVOCATION_KIND.SESSION_REVOKED,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: ledger.hashCredential(sessToken),
+        effectiveAt: currentTime,
+      })
+    }
+    for (const adminHash of activeAdminHashes) {
+      entries.push({
+        kind: REVOCATION_KIND.ADMIN_SESSION_REVOKED,
+        subjectHash: ledger.hashSubject(targetUserId),
+        credentialHash: ledger.hashCredential(adminHash),
+        effectiveAt: currentTime,
+      })
+    }
+
+    const ledgerHead = ledger.appendEntries(entries)
+    db.transaction(
+      (tx) => {
+        tx.insert(consumedTokens)
+          .values({
+            tokenHash: sha256Hex(token),
+            purpose: "reset-password",
+            expiresAt: expiresMs,
+            consumedAt: currentTime,
+          })
+          .onConflictDoNothing()
+          .run()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+      },
+      { behavior: "immediate" },
+    )
+
+    return { ok: true, userId: targetUserId, ledgerHead }
+  }
+
+  function recordEmailChangeCompletion({ userId, oldEmail, keepSessionId = "" }) {
+    const currentTime = now()
+    const wallCutoffMs = Date.now()
+    const keepStoredSessionToken = keepSessionId ? getSessionStoredToken(keepSessionId) : ""
+    const otherSessions = db
+      .select({ id: sessionTable.id, token: sessionTable.token })
+      .from(sessionTable)
+      .where(
+        keepSessionId
+          ? and(eq(sessionTable.userId, userId), ne(sessionTable.id, keepSessionId))
+          : eq(sessionTable.userId, userId),
+      )
+      .all()
+    const adminHashes = adminAuth.listAdminSessionTokenHashesForUser(userId)
+
+    const ledgerHead = ledger.recordEmailRevoked({
+      userId,
+      oldEmail,
+      revokedSessionTokens: otherSessions.map((row) => row.token),
+      revokedAdminTokenHashes: adminHashes,
+      keepStoredSessionToken,
+      effectiveAt: currentTime,
+      wallCutoffMs,
+    })
+
+    db.transaction(
+      (tx) => {
+        if (keepSessionId) {
+          tx.delete(sessionTable)
+            .where(and(eq(sessionTable.userId, userId), ne(sessionTable.id, keepSessionId)))
+            .run()
+        } else {
+          tx.delete(sessionTable).where(eq(sessionTable.userId, userId)).run()
+        }
+        tx.delete(adminSessions).where(eq(adminSessions.userId, userId)).run()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+      },
+      { behavior: "immediate" },
+    )
+
+    return otherSessions.length
+  }
+
+  function recordSignOutInLedger(userId, sessionId) {
+    if (!userId || !sessionId) return null
+    const storedToken = getSessionStoredToken(sessionId)
+    const adminHashes = adminAuth.listAdminSessionTokenHashesForAuthSession(sessionId)
+    const currentTime = now()
+    const ledgerHead = ledger.recordSessionsRevoked({
+      userId,
+      revokedSessionTokens: storedToken ? [storedToken] : [],
+      revokedAdminTokenHashes: adminHashes,
+      effectiveAt: currentTime,
+    })
+    db.transaction(
+      (tx) => {
+        tx.delete(adminSessions).where(eq(adminSessions.authSessionId, sessionId)).run()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+      },
+      { behavior: "immediate" },
+    )
+    return ledgerHead
   }
 
   async function recordFailedLoginAttempt(email) {
@@ -514,7 +939,7 @@ export function createAuthService({
         .from(userTable)
         .where(eq(userTable.email, normalized))
         .get()
-      if (existing && existing.emailVerified) {
+      if (existing && existing.emailVerified && !ledger.isAccountDeleted(existing.id)) {
         recordSecurityEvent(existing.id, "failed_login_burst")
         await effectiveMailer.send({
           type: "security-alert",
@@ -533,15 +958,88 @@ export function createAuthService({
     failedLoginCounts.delete(hashAuditValue(normalized))
   }
 
+  function extractRawSessionTokenFromHeaders(headers) {
+    const cookieHeader =
+      typeof headers?.get === "function" ? headers.get("cookie") ?? "" : String(headers?.cookie ?? "")
+    if (!cookieHeader) return ""
+    for (const part of cookieHeader.split(";")) {
+      const idx = part.indexOf("=")
+      if (idx === -1) continue
+      const name = part.slice(0, idx).trim()
+      if (name !== "better-auth.session_token" && name !== "__Secure-better-auth.session_token") continue
+      const rawVal = part.slice(idx + 1).trim()
+      let decoded = rawVal
+      try {
+        decoded = decodeURIComponent(rawVal)
+      } catch { /* use raw */ }
+      const dotIdx = decoded.indexOf(".")
+      return dotIdx === -1 ? decoded : decoded.slice(0, dotIdx)
+    }
+    return ""
+  }
+
   async function resolveSession(headers) {
     const result = await auth.api.getSession({
       headers,
       returnHeaders: true,
     })
+    const sess = result?.response?.session ?? null
+    const usr = result?.response?.user ?? null
+    if (!sess || !usr) {
+      const rawCookieToken = extractRawSessionTokenFromHeaders(headers)
+      const deletedViaCookie = rawCookieToken
+        ? ledger.isSessionFromDeletedAccount(toStoredSessionToken(rawCookieToken))
+        : false
+      return {
+        session: null,
+        user: null,
+        headers: result?.headers ?? null,
+        accountDeleted: deletedViaCookie,
+      }
+    }
+
+    // Enforce 7-day deletion boundary immediately even before periodic cleanup fires.
+    const expiredCheck = await accountDeletion.enforceIfExpired(usr.id)
+    if (expiredCheck.expired || ledger.isAccountDeleted(usr.id)) {
+      return {
+        session: null,
+        user: null,
+        headers: null,
+        accountDeleted: true,
+      }
+    }
+
+    if (ledger.isEmailRevoked(usr.id, usr.email)) {
+      return {
+        session: null,
+        user: null,
+        headers: null,
+        accountDeleted: false,
+      }
+    }
+
+    const storedToken = getSessionStoredToken(sess.id) || (sess.token ? toStoredSessionToken(sess.token) : "")
+    const createdAtMs =
+      sess.createdAt instanceof Date
+        ? sess.createdAt.getTime()
+        : Number.isFinite(Date.parse(String(sess.createdAt ?? "")))
+          ? Date.parse(String(sess.createdAt))
+          : null
+
+    if (ledger.isSessionRevoked(usr.id, storedToken, createdAtMs)) {
+      return {
+        session: null,
+        user: null,
+        headers: null,
+        accountDeleted: false,
+      }
+    }
+
     return {
-      session: result?.response?.session ?? null,
-      user: result?.response?.user ?? null,
+      session: sess,
+      user: usr,
       headers: result?.headers ?? null,
+      accountDeleted: false,
     }
   }
 
@@ -582,37 +1080,123 @@ export function createAuthService({
 
     if (!condition) return { revoked: false, revokedSessionId: null }
 
-    const deleted = db
-      .delete(sessionTable)
+    const target = db
+      .select({ id: sessionTable.id, token: sessionTable.token })
+      .from(sessionTable)
       .where(condition)
-      .returning({ id: sessionTable.id })
       .get()
-    if (!deleted) return { revoked: false, revokedSessionId: null }
+    if (!target) return { revoked: false, revokedSessionId: null }
 
-    adminAuth.revokeAdminSessionsForAuthSession(deleted.id)
+    const currentTime = now()
+    const adminHashes = adminAuth.listAdminSessionTokenHashesForAuthSession(target.id)
+    const ledgerHead = ledger.recordSessionsRevoked({
+      userId,
+      revokedSessionTokens: [target.token],
+      revokedAdminTokenHashes: adminHashes,
+      effectiveAt: currentTime,
+    })
+
+    const deleted = db.transaction(
+      (tx) => {
+        tx.delete(adminSessions).where(eq(adminSessions.authSessionId, target.id)).run()
+        const removed = tx
+          .delete(sessionTable)
+          .where(and(eq(sessionTable.userId, userId), eq(sessionTable.id, target.id)))
+          .returning({ id: sessionTable.id })
+          .get()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+        return removed
+      },
+      { behavior: "immediate" },
+    )
+
+    if (!deleted) return { revoked: false, revokedSessionId: null }
     return { revoked: true, revokedSessionId: deleted.id }
   }
 
   function revokeOtherSessions(userId, currentSessionId) {
-    const removed = db
-      .delete(sessionTable)
-      .where(and(eq(sessionTable.userId, userId), ne(sessionTable.id, currentSessionId)))
-      .returning({ id: sessionTable.id })
+    const currentTime = now()
+    const wallCutoffMs = Date.now()
+    const keepStoredSessionToken = currentSessionId ? getSessionStoredToken(currentSessionId) : ""
+    const others = db
+      .select({ id: sessionTable.id, token: sessionTable.token })
+      .from(sessionTable)
+      .where(
+        currentSessionId
+          ? and(eq(sessionTable.userId, userId), ne(sessionTable.id, currentSessionId))
+          : eq(sessionTable.userId, userId),
+      )
       .all()
-    for (const row of removed) {
-      adminAuth.revokeAdminSessionsForAuthSession(row.id)
+
+    const adminHashes = []
+    for (const row of others) {
+      adminHashes.push(...adminAuth.listAdminSessionTokenHashesForAuthSession(row.id))
     }
-    return removed.length
+
+    const ledgerHead = ledger.recordSessionsRevoked({
+      userId,
+      revokedSessionTokens: others.map((row) => row.token),
+      revokedAdminTokenHashes: adminHashes,
+      includeWatermark: true,
+      keepStoredSessionToken,
+      effectiveAt: currentTime,
+      wallCutoffMs,
+    })
+
+    return db.transaction(
+      (tx) => {
+        for (const row of others) {
+          tx.delete(adminSessions).where(eq(adminSessions.authSessionId, row.id)).run()
+        }
+        const removed = tx
+          .delete(sessionTable)
+          .where(
+            currentSessionId
+              ? and(eq(sessionTable.userId, userId), ne(sessionTable.id, currentSessionId))
+              : eq(sessionTable.userId, userId),
+          )
+          .returning({ id: sessionTable.id })
+          .all()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+        return removed.length
+      },
+      { behavior: "immediate" },
+    )
   }
 
   function revokeAllSessions(userId) {
-    const removed = db
-      .delete(sessionTable)
+    const currentTime = now()
+    const wallCutoffMs = Date.now()
+    const allRows = db
+      .select({ id: sessionTable.id, token: sessionTable.token })
+      .from(sessionTable)
       .where(eq(sessionTable.userId, userId))
-      .returning({ id: sessionTable.id })
       .all()
-    adminAuth.revokeAdminSessionsForUser(userId)
-    return removed.length
+    const adminHashes = adminAuth.listAdminSessionTokenHashesForUser(userId)
+
+    const ledgerHead = ledger.recordSessionsRevoked({
+      userId,
+      revokedSessionTokens: allRows.map((row) => row.token),
+      revokedAdminTokenHashes: adminHashes,
+      includeWatermark: true,
+      revokeAdminWatermark: true,
+      effectiveAt: currentTime,
+      wallCutoffMs,
+    })
+
+    return db.transaction(
+      (tx) => {
+        tx.delete(adminSessions).where(eq(adminSessions.userId, userId)).run()
+        const removed = tx
+          .delete(sessionTable)
+          .where(eq(sessionTable.userId, userId))
+          .returning({ id: sessionTable.id })
+          .all()
+        syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
+        return removed.length
+      },
+      { behavior: "immediate" },
+    )
   }
 
   return {
@@ -622,12 +1206,23 @@ export function createAuthService({
     mailer: effectiveMailer,
     rateLimiter,
     adminAuth,
+    ledger,
+    accountDeletion,
+    replayState,
     signupContextStorage,
     toStoredSessionToken,
     isTokenConsumed,
     consumeToken,
+    getUserCredentialHash,
+    getSessionStoredToken,
     verifyUserPassword,
     inspectVerificationJwt,
+    checkAccountAllowedByEmail,
+    checkUserAllowedByEmailForReset,
+    recordPasswordChangeInLedger,
+    preparePasswordResetRevocation,
+    recordEmailChangeCompletion,
+    recordSignOutInLedger,
     recordSecurityEvent,
     recordFailedLoginAttempt,
     clearFailedLoginAttempts,
@@ -636,5 +1231,12 @@ export function createAuthService({
     revokeSingleSession,
     revokeOtherSessions,
     revokeAllSessions,
+    replayRevocationLedger() {
+      replayState = verifyAndReplayRevocationLedger({ db, ledger, now })
+      return replayState
+    },
+    close() {
+      ownedLedger?.close()
+    },
   }
 }

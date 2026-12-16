@@ -420,3 +420,73 @@ export function validateImportRequestPayload(input) {
     },
   }
 }
+
+export function validateRestoreRoutinePayload(input) {
+  if (!isPlainObject(input)) {
+    return { ok: false, code: "INVALID_RESTORE", error: "请选择要从回收站恢复的套路。" }
+  }
+  if (hasClientOwnerField(input)) {
+    return { ok: false, code: "FORBIDDEN_OWNER", error: "不允许由客户端指定账号归属。" }
+  }
+  if (!isValidUuid(input.id)) {
+    return { ok: false, code: "INVALID_ID", error: "套路 ID 格式无效。" }
+  }
+  if (input.revision !== undefined && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
+    return { ok: false, code: "INVALID_REVISION", error: "套路版本号无效。" }
+  }
+  return {
+    ok: true,
+    value: {
+      id: input.id,
+      ...(input.revision !== undefined ? { revision: input.revision } : {}),
+    },
+  }
+}
+
+export function validatePermanentDeleteRoutinePayload(input) {
+  return validateDeleteRoutinePayload(input)
+}
+
+export function validateAccountDeletionRequestPayload(input) {
+  if (!isPlainObject(input)) {
+    return { ok: false, code: "INVALID_DELETION_REQUEST", error: "请填写注销确认信息。" }
+  }
+  if (hasClientOwnerField(input)) {
+    return { ok: false, code: "FORBIDDEN_OWNER", error: "不允许由客户端指定账号归属。" }
+  }
+  const currentPassword = typeof input.currentPassword === "string" ? input.currentPassword : ""
+  if (!currentPassword) {
+    return { ok: false, code: "CURRENT_PASSWORD_REQUIRED", error: "申请注销账号前必须重新验证当前密码。" }
+  }
+  const confirmEmail = typeof input.confirmEmail === "string" ? input.confirmEmail.trim().toLowerCase() : ""
+  if (!confirmEmail) {
+    return { ok: false, code: "CONFIRM_EMAIL_REQUIRED", error: "请输入当前账号邮箱以确认注销。" }
+  }
+  const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+  if (reason.length > 200) {
+    return { ok: false, code: "INVALID_REASON", error: "注销备注最多 200 个字符。" }
+  }
+  const totpCode = typeof input.totpCode === "string" ? input.totpCode.trim() : ""
+  const recoveryCode = typeof input.recoveryCode === "string" ? input.recoveryCode.trim() : ""
+
+  return {
+    ok: true,
+    value: {
+      currentPassword,
+      confirmEmail,
+      reason,
+      ...(totpCode ? { totpCode } : {}),
+      ...(recoveryCode ? { recoveryCode } : {}),
+    },
+  }
+}
+
+export function validateAccountDeletionCancelPayload(input) {
+  if (input !== undefined && input !== null && !isPlainObject(input)) {
+    return { ok: false, code: "INVALID_REQUEST", error: "请求体必须是 JSON 对象。" }
+  }
+  if (input && hasClientOwnerField(input)) {
+    return { ok: false, code: "FORBIDDEN_OWNER", error: "不允许由客户端指定账号归属。" }
+  }
+  return { ok: true, value: {} }
+}

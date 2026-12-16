@@ -214,6 +214,7 @@ export function createOfflineAccountStorage({
   maxAutoAttempts = DEFAULT_MAX_AUTO_ATTEMPTS,
   onAuthMismatch = () => {},
   onSyncStateChange = () => {},
+  onRoutineTrashed = () => {},
 } = {}) {
   if (typeof accountId !== "string" || !accountId.trim()) {
     throw new Error("createOfflineAccountStorage requires a verified accountId.")
@@ -243,6 +244,7 @@ export function createOfflineAccountStorage({
       : null
   let authMismatchHandler = onAuthMismatch
   let syncStateHandler = onSyncStateChange
+  let routineTrashedHandler = onRoutineTrashed
   let isOffline = !isNavigatorOnline()
   let lastSyncedAt = null
   let lastError = null
@@ -852,11 +854,188 @@ export function createOfflineAccountStorage({
       await backend.deleteRoutineById(item.id)
       notifyLocalChange()
       await emitSyncState()
+      routineTrashedHandler?.(item)
     } catch (error) {
       if (isTransientNetworkError(error)) {
         isOffline = true
         await emitSyncState()
         throw new Error("当前处于离线状态，删除云端套路需在联网后执行。")
+      }
+      throw error
+    }
+  }
+
+  async function listTrashedRoutines() {
+    assertSessionNotKnownExpired()
+    try {
+      const result = await cloud.listTrashedRoutines()
+      assertActive()
+      isOffline = false
+      return result
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，查看回收站需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function restoreTrashedRoutine(item) {
+    assertSessionNotKnownExpired()
+    try {
+      const restored = await cloud.restoreTrashedRoutine(item)
+      assertActive()
+      isOffline = false
+      await backend.upsertRoutine(restored)
+      assertActive()
+      notifyLocalChange()
+      await emitSyncState()
+      return restored
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，恢复回收站套路需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function permanentlyDeleteTrashedRoutine(item) {
+    assertSessionNotKnownExpired()
+    try {
+      const result = await cloud.permanentlyDeleteTrashedRoutine(item)
+      assertActive()
+      isOffline = false
+      return result
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，彻底删除回收站套路需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function emptyTrash() {
+    assertSessionNotKnownExpired()
+    try {
+      const result = await cloud.emptyTrash()
+      assertActive()
+      isOffline = false
+      return result
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，清空回收站需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function exportAccountArchive() {
+    assertSessionNotKnownExpired()
+    try {
+      const data = await cloud.exportAccountArchive()
+      assertActive()
+      isOffline = false
+      const date = new Date(now()).toLocaleDateString("sv-SE")
+      return {
+        filename: `tt-tactics-account-export-${date}.json`,
+        libraryFilename: `tt-tactics-routine-library-${date}.json`,
+        data,
+        json: JSON.stringify(data, null, 2),
+        libraryJson: JSON.stringify(data.routineLibrary, null, 2),
+        summary: data.summary ?? {
+          activeRoutineCount: data.routineLibrary?.routines?.length ?? 0,
+          trashedRoutineCount: data.trashedRoutines?.length ?? 0,
+          reviewCount: 0,
+        },
+      }
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，导出云端完整账号数据需在联网后执行；您可在离线队列中导出本机备份。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function getAccountDeletionStatus() {
+    assertSessionNotKnownExpired()
+    try {
+      const status = await cloud.getAccountDeletionStatus()
+      assertActive()
+      isOffline = false
+      return status
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，查询账号注销状态需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function requestAccountDeletion(payload) {
+    assertSessionNotKnownExpired()
+    try {
+      const status = await cloud.requestAccountDeletion(payload)
+      assertActive()
+      isOffline = false
+      return status
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，申请注销账号需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
+      }
+      throw error
+    }
+  }
+
+  async function cancelAccountDeletion() {
+    assertSessionNotKnownExpired()
+    try {
+      const status = await cloud.cancelAccountDeletion()
+      assertActive()
+      isOffline = false
+      return status
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        isOffline = true
+        await emitSyncState()
+        const offlineError = new Error("当前处于离线状态，撤销注销申请需在联网后执行。")
+        offlineError.status = 0
+        offlineError.code = "OFFLINE_UNAVAILABLE"
+        throw offlineError
       }
       throw error
     }
@@ -1220,6 +1399,7 @@ export function createOfflineAccountStorage({
     clearRetryTimer()
     authMismatchHandler = () => {}
     syncStateHandler = () => {}
+    routineTrashedHandler = () => {}
     statusListeners.clear()
     cloud.dispose?.()
   }
@@ -1373,6 +1553,14 @@ export function createOfflineAccountStorage({
     updateRoundLastReply,
     setRoutineCategories,
     deleteRoutine,
+    listTrashedRoutines,
+    restoreTrashedRoutine,
+    permanentlyDeleteTrashedRoutine,
+    emptyTrash,
+    exportAccountArchive,
+    getAccountDeletionStatus,
+    requestAccountDeletion,
+    cancelAccountDeletion,
     restoreRoutineLibrary,
     importRoutineLibraryDetailed,
     subscribeRoutines,
@@ -1402,6 +1590,9 @@ export function createOfflineAccountStorage({
     },
     setSyncStateHandler(handler) {
       syncStateHandler = typeof handler === "function" ? handler : () => {}
+    },
+    setRoutineTrashedHandler(handler) {
+      routineTrashedHandler = typeof handler === "function" ? handler : () => {}
     },
   }
 }
