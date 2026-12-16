@@ -1,0 +1,19 @@
+# Server local dependencies
+node_modules/
+
+# Local environment files and secrets
+.env
+.env.*
+
+# Local SQLite database and runtime data
+data/
+backups/
+logs/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Test coverage and npm logs
+coverage/
+npm-debug.log*
