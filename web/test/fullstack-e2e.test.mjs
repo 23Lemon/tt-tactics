@@ -230,10 +230,10 @@ test("end-to-end web clients integrate with real Batch 3 auth + SQLite WAL sync,
   // Account B migrates guest data with CLEAR while guestR1 is edited concurrently
   const wrappedCloudB = {
     ...cloudB,
-    async restoreRoutineLibrary(backup, importId) {
-      const count = await cloudB.restoreRoutineLibrary(backup, importId)
+    async importRoutineLibraryDetailed(backup, importId) {
+      const res = await cloudB.importRoutineLibraryDetailed(backup, importId)
       await guestStore.saveRoutine({ ...guestR1, note: "迁入中途游客又修改了这条" })
-      return count
+      return res
     },
   }
   const clearB = await coordinator.execute({
@@ -256,6 +256,158 @@ test("end-to-end web clients integrate with real Batch 3 auth + SQLite WAL sync,
   const sessions = await authClient.listSessions()
   assert.equal(sessions.length, 1)
   assert.equal(sessions[0].isCurrent, true)
+})
+
+test("end-to-end regressions: keep->cloud delete/modify blocks clear, prefs preserved on conflict, prefs-only change does not duplicate routines, broken ledger stays idempotent", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-b4-reg-"))
+  const dbPath = path.join(tempDir, "reg.sqlite")
+  const database = openDatabase({ dbPath })
+  const mailer = createLocalMockMailer()
+  const secret = randomBytes(32).toString("hex")
+  const authConfig = resolveAuthConfig(
+    { AUTH_SECRET: secret, APP_ORIGIN: ORIGIN, AUTH_REGISTRATION_MODE: "invite-only" },
+    { host: "127.0.0.1", port: 18797 },
+  )
+  const authService = createAuthService({ db: database.db, authConfig, mailer })
+  const app = createApp({ db: database.db, auth: authService })
+
+  t.after(() => {
+    database.close()
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  const invite = authService.invites.createInvite({ maxUses: 2, expiresInMs: 60_000, label: "b4-reg" })
+  const jar = makeCookieJar()
+  const browserFetch = createInProcessFetch(app, jar)
+  const authClient = createAuthClient({ fetchImpl: browserFetch })
+
+  await authClient.signUp({ name: "复核球友", email: "rev@example.test", password: "StrongPassword!123", inviteCode: invite.code })
+  const mail = mailer.latestFor("rev@example.test", "verify-email")
+  await browserFetch(`/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)
+  const session = await authClient.signIn({ email: "rev@example.test", password: "StrongPassword!123" })
+  const cloud = createCloudStorage({
+    accountId: session.user.id,
+    fetchImpl: browserFetch,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+
+  // Pre-seed cloud preferences so account already has DIFFERENT preferences from guest
+  const initPrefs = await cloud.preferencesAdapter.load()
+  await cloud.preferencesAdapter.write(initPrefs, ["touch"])
+
+  const prefsStorage = memoryStorage()
+  const guestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => prefsStorage,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  await guestStore.saveRoutine(makeRoutine("serve", "本机原件甲"))
+  await guestStore.saveRoutine(makeRoutine("receive", "本机原件乙"))
+  await guestStore.preferencesAdapter.write(null, ["push"])
+
+  // Simulate broken ledger storage (throws QuotaExceededError on setItem)
+  const failingLedgerStorage = {
+    getItem: () => null,
+    setItem: () => {
+      const err = new Error("QuotaExceededError")
+      err.name = "QuotaExceededError"
+      throw err
+    },
+    removeItem: () => {},
+  }
+  const coordinator = createMigrationCoordinator({
+    getLocalStorage: () => failingLedgerStorage,
+    getLocks: () => null,
+  })
+
+  // 1. KEEP migrates both routines; existing cloud prefs ["short"] preserved, guest prefs ["push"] retained
+  const keepRes = await coordinator.execute({
+    mode: MIGRATION_MODES.KEEP,
+    expectedAccountId: session.user.id,
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => (await authClient.getSession()).user?.id ?? null,
+  })
+  assert.equal(keepRes.migratedCount, 2)
+  assert.equal(keepRes.prefsMigrated, false)
+  assert.equal(keepRes.prefsPreservedExisting, true)
+  assert.equal((await cloud.listRoutines()).length, 2)
+  assert.deepEqual((await cloud.preferencesAdapter.load()).groups, ["touch"])
+
+  // 2. Guest changes ONLY preferences -> re-run KEEP with failing ledger -> ZERO duplicate routines in SQLite!
+  await guestStore.preferencesAdapter.write(null, ["push", "flip"])
+  const afterPrefsEdit = await coordinator.execute({
+    mode: MIGRATION_MODES.KEEP,
+    expectedAccountId: session.user.id,
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => (await authClient.getSession()).user?.id ?? null,
+  })
+  assert.equal(afterPrefsEdit.routinesAlreadyImported, true)
+  assert.equal((await cloud.listRoutines()).length, 2, "prefs-only change must never duplicate cloud routines")
+
+  // 3. Edit one cloud routine -> manual CLEAR MUST be blocked and preserve BOTH local guest routines!
+  const cloudItems = await cloud.listRoutines()
+  const cloudFirst = cloudItems.find((item) => item.title === "本机原件甲")
+  const cloudSecond = cloudItems.find((item) => item.title === "本机原件乙")
+  const editedCloudFirst = await cloud.saveRoutine({ ...cloudFirst, note: "云端已修改" })
+
+  await assert.rejects(
+    () =>
+      coordinator.execute({
+        mode: MIGRATION_MODES.CLEAR,
+        expectedAccountId: session.user.id,
+        guestStore,
+        cloudStorage: cloud,
+        verifyActiveAccount: async () => (await authClient.getSession()).user?.id ?? null,
+      }),
+    (err) => err.code === "CLOUD_VERIFICATION_FAILED" && err.modifiedCount === 1,
+  )
+  assert.equal((await guestStore.listRoutines()).length, 2, "local copies must survive when cloud record was modified")
+
+  // 4. Delete the second cloud routine -> manual CLEAR MUST still be blocked (1 missing + 1 modified)!
+  await cloud.deleteRoutine(cloudSecond)
+  await assert.rejects(
+    () =>
+      coordinator.execute({
+        mode: MIGRATION_MODES.CLEAR,
+        expectedAccountId: session.user.id,
+        guestStore,
+        cloudStorage: cloud,
+        verifyActiveAccount: async () => (await authClient.getSession()).user?.id ?? null,
+      }),
+    (err) => err.code === "CLOUD_VERIFICATION_FAILED" && err.missingCount === 1 && err.modifiedCount === 1,
+  )
+  assert.equal((await guestStore.listRoutines()).length, 2, "local copies must survive when cloud record was deleted")
+
+  // 5. Restore a fresh guest routine and test CLEAR with existing cloud prefs -> routine cleared, guest prefs retained!
+  assert.ok(editedCloudFirst.id)
+  const freshGuestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => prefsStorage,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  await freshGuestStore.saveRoutine(makeRoutine("serve", "全新可清套路"))
+  const freshSnap = await freshGuestStore.snapshotForMigration()
+  const clearFresh = await coordinator.execute({
+    mode: MIGRATION_MODES.CLEAR,
+    expectedAccountId: session.user.id,
+    expectedSnapshotHash: freshSnap.snapshotHash,
+    guestStore: freshGuestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => (await authClient.getSession()).user?.id ?? null,
+  })
+  assert.equal(clearFresh.deletedCount, 1)
+  assert.equal(clearFresh.prefsMigrated, false)
+  assert.equal(clearFresh.prefsCleared, false)
+  assert.equal(clearFresh.prefsRetainedLocal, true)
+  assert.equal((await freshGuestStore.listRoutines()).length, 0)
+  assert.deepEqual((await freshGuestStore.preferencesAdapter.load()).groups, ["push", "flip"])
+  assert.deepEqual((await cloud.preferencesAdapter.load()).groups, ["touch"])
 })
 
 test("PWA service worker strictly bypasses /api/* and private/no-store responses", () => {

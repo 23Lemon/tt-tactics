@@ -58,7 +58,18 @@ function formatSessionTime(isoOrMs) {
   }
 }
 
-function MigrationModal({ user, snapshot, coordinator, guestStore, cloudStorage, authClient, onClose, onCompleted, onAuthMismatch }) {
+function MigrationModal({
+  user,
+  snapshot,
+  coordinator,
+  guestStore,
+  cloudStorage,
+  authClient,
+  onClose,
+  onCompleted,
+  onSnapshotChanged,
+  onAuthMismatch,
+}) {
   const [mode, setMode] = useState(DEFAULT_MIGRATION_MODE)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -73,6 +84,7 @@ function MigrationModal({ user, snapshot, coordinator, guestStore, cloudStorage,
       const result = await coordinator.execute({
         mode,
         expectedAccountId: user.id,
+        expectedSnapshotHash: snapshot.snapshotHash,
         guestStore,
         cloudStorage,
         verifyActiveAccount: async () => {
@@ -84,6 +96,12 @@ function MigrationModal({ user, snapshot, coordinator, guestStore, cloudStorage,
     } catch (problem) {
       if (problem?.code === "ACCOUNT_MISMATCH") {
         onAuthMismatch()
+        return
+      }
+      if (problem?.code === "SNAPSHOT_CHANGED") {
+        onSnapshotChanged?.(problem.latestSnapshot)
+        setError(problem.message)
+        setBusy(false)
         return
       }
       setError(problem instanceof Error ? problem.message : "迁入失败，未删除任何本机游客数据，请重试。")
@@ -808,18 +826,30 @@ export default function WebApp() {
       setBanner("已跳过迁入，本机游客数据完整保留。")
       return
     }
-    const migratedParts = []
-    if (result.migratedCount > 0) migratedParts.push(`${result.migratedCount} 条套路`)
-    if (result.prefsMigrated) migratedParts.push("对手接法偏好")
-    const summaryPrefix = migratedParts.length
-      ? `已迁入 ${migratedParts.join("与 ")}到当前账号。`
-      : result.prefsPreservedExisting
-        ? "当前账号已有云端接法偏好，已保留账号原有配置。"
-        : "游客数据已核对完成。"
+    const parts = []
+    if (result.migratedCount > 0) {
+      if (result.routinesAlreadyImported && !result.cloudIntact) {
+        parts.push(`该批 ${result.migratedCount} 条套路此前已导入过，但云端已有记录缺失或修改（未重复导入）`)
+      } else if (result.routinesAlreadyImported) {
+        parts.push(`该批 ${result.migratedCount} 条套路已在云端存在（未重复导入）`)
+      } else {
+        parts.push(`已迁入 ${result.migratedCount} 条套路到当前账号`)
+      }
+    }
+    if (result.prefsMigrated) {
+      parts.push("已同步游客对手接法偏好")
+    } else if (result.prefsPreservedExisting) {
+      const reason = result.prefsSkipReason === "conflict_409"
+        ? "其他设备同时更新了云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
+        : "当前账号已有云端接法偏好，未覆盖云端，本机游客偏好已保留未清除"
+      parts.push(reason)
+    }
+
+    const summaryPrefix = parts.length ? `${parts.join("；")}。` : "游客数据已核对完成。"
     if (result.mode === MIGRATION_MODES.CLEAR) {
       const preservedTotal = result.preservedCount + result.newlyAddedCount
       const detail = preservedTotal > 0
-        ? `已清理 ${result.deletedCount} 条未变游客记录，安全保留了期间改动/新增的 ${preservedTotal} 条本机记录。`
+        ? `已清理 ${result.deletedCount} 条未变游客套路，安全保留了期间改动/新增的 ${preservedTotal} 条本机记录。`
         : result.deletedCount > 0 || result.prefsCleared
           ? `已确认云端写入并清理 ${result.deletedCount} 条本机游客套路${result.prefsCleared ? "及游客偏好" : ""}。`
           : ""
@@ -827,6 +857,16 @@ export default function WebApp() {
       return
     }
     setBanner(`${summaryPrefix}已保留本机游客副本。`)
+  }
+
+  function handleMigrationSnapshotChanged(latestSnapshot) {
+    setGuestSnapshot(latestSnapshot)
+    if (!latestSnapshot?.hasGuestData) {
+      setMigrationPrompt(null)
+      setBanner("本机游客数据已为空，无需迁入。")
+      return
+    }
+    setMigrationPrompt((prev) => (prev ? { ...prev, snapshot: latestSnapshot } : null))
   }
 
   if (authState.status === "loading") {
@@ -886,6 +926,7 @@ export default function WebApp() {
           authClient={authClient}
           onClose={() => setMigrationPrompt(null)}
           onCompleted={handleMigrationCompleted}
+          onSnapshotChanged={handleMigrationSnapshotChanged}
           onAuthMismatch={handleAuthMismatch}
         />
       )}

@@ -1,4 +1,5 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
+import { computeRoutineContentFingerprint, deriveDeterministicUuid } from "./guest-store.mjs"
 
 export const MIGRATION_MODES = {
   KEEP: "keep",
@@ -11,6 +12,7 @@ export const DEFAULT_MIGRATION_MODE = MIGRATION_MODES.KEEP
 const MIGRATION_LEDGER_KEY = "tt-tactics:web:migration-ledger:v1"
 const MIGRATION_LOCK_KEY = "tt-tactics:web:migration-lock:v1"
 const MIGRATION_LOCK_NAME = "tt-tactics:web:guest-migration"
+const IMPORT_ID_NAMESPACE = "tt-tactics:web:migration-import-id:v1"
 const LOCK_TTL_MS = 60_000
 const MAX_LEDGER_ENTRIES = 50
 
@@ -30,7 +32,11 @@ function writeLedger(storage, ledger) {
       .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
       .slice(0, MAX_LEDGER_ENTRIES)
     storage?.setItem(MIGRATION_LEDGER_KEY, JSON.stringify(Object.fromEntries(entries)))
-  } catch { /* Ledger persistence is best-effort; in-memory retry still works. */ }
+    return true
+  } catch {
+    // Ledger is strictly a non-authoritative UI prompt hint; deterministic importId does not depend on it.
+    return false
+  }
 }
 
 export function migrationLedgerKey(accountId, snapshotHash) {
@@ -66,9 +72,53 @@ export function shouldPromptGuestMigration(accountId, snapshot, storage = global
   if (!accountId || !snapshot?.hasGuestData) return false
   const existing = getMigrationRecord(accountId, snapshot.snapshotHash, storage)
   if (!existing) return true
-  // Do not auto-prompt again for the exact same unchanged snapshot if user already migrated or skipped it.
-  // If guest data changes (new snapshotHash), auto-prompt triggers cleanly again.
   return existing.status !== "migrated" && existing.status !== "skipped"
+}
+
+/**
+ * Derive a deterministic RFC 4122 UUID strictly from (accountId, routinesHash).
+ * - Never depends on localStorage writability (safe under QuotaExceededError + network timeout retries).
+ * - Decoupled from preferences hash so preferences-only edits never trigger duplicate routine imports.
+ */
+export async function deriveMigrationImportId(accountId, routinesHash) {
+  if (typeof accountId !== "string" || !accountId.trim()) {
+    throw new Error("deriveMigrationImportId requires accountId.")
+  }
+  if (typeof routinesHash !== "string" || !routinesHash.trim()) {
+    throw new Error("deriveMigrationImportId requires routinesHash.")
+  }
+  return deriveDeterministicUuid(IMPORT_ID_NAMESPACE, [accountId.trim(), routinesHash.trim()])
+}
+
+function verifyLiveCloudMatchesSnapshot(snapshotEntries, liveCloudRoutines) {
+  const available = new Map()
+  for (const item of liveCloudRoutines) {
+    const fp = computeRoutineContentFingerprint(item)
+    available.set(fp, (available.get(fp) ?? 0) + 1)
+  }
+  let missingOrModified = 0
+  for (const entry of snapshotEntries) {
+    const fp = entry.contentFingerprint
+    const remaining = available.get(fp) ?? 0
+    if (remaining > 0) {
+      available.set(fp, remaining - 1)
+    } else {
+      missingOrModified += 1
+    }
+  }
+  return {
+    intact: missingOrModified === 0,
+    unmatchedCount: missingOrModified,
+  }
+}
+
+function buildCloudVerificationFailureMessage({ missingCount = 0, modifiedCount = 0, unmatchedCount = 0 }) {
+  const details = []
+  if (missingCount > 0) details.push(`缺失 ${missingCount} 条`)
+  if (modifiedCount > 0) details.push(`已修改 ${modifiedCount} 条`)
+  if (!details.length && unmatchedCount > 0) details.push(`${unmatchedCount} 条未在云端找到完整匹配记录`)
+  const suffix = details.length ? `（${details.join("，")}）` : ""
+  return `核验当前云端记录未通过${suffix}，为避免误删本机唯一原件，已阻止清除本机游客数据。如需重新同步，请先检查云端或通过 JSON 备份导入。`
 }
 
 export function createMigrationCoordinator({
@@ -107,7 +157,6 @@ export function createMigrationCoordinator({
       }
     }
 
-    // Fallback cross-tab lease using localStorage when Web Locks API is unavailable.
     const storage = getLocalStorage()
     const token = createRoutineId()
     const currentNow = now()
@@ -146,14 +195,18 @@ export function createMigrationCoordinator({
 
   /**
    * Execute guest-to-cloud migration with explicit mode:
-   * - "keep" (default): upload idempotently and retain local guest copy untouched.
-   * - "clear": upload idempotently; ONLY after confirmed success and verified account match,
-   *            clear migrated routines/preferences whose local fingerprint is STILL unchanged.
-   * - "skip": do not upload, do not delete, record skip for (accountId, snapshotHash).
+   * - "keep" (default): idempotently migrate using deterministic (accountId, routinesHash) importId and keep local copy.
+   * - "clear": idempotently migrate, verify live cloud records STILL match all snapshot routines completely,
+   *            and ONLY clear migrated & still-unchanged local records (and ONLY clear guest prefs if actually migrated).
+   * - "skip": no cloud writes, no local deletion.
+   *
+   * When expectedSnapshotHash is supplied (always supplied by MigrationModal), any cross-tab change between
+   * modal display and submit aborts with code "SNAPSHOT_CHANGED" and returns latestSnapshot for re-confirmation.
    */
   async function execute({
     mode = DEFAULT_MIGRATION_MODE,
     expectedAccountId,
+    expectedSnapshotHash,
     guestStore,
     cloudStorage,
     verifyActiveAccount,
@@ -168,8 +221,15 @@ export function createMigrationCoordinator({
     const storage = getLocalStorage()
 
     return withExclusiveLock(async () => {
-      // 1. Always re-read a fresh atomic guest snapshot inside the exclusive lock.
+      // 1. Re-read fresh guest snapshot inside the exclusive lock and verify snapshot binding.
       const snapshot = await guestStore.snapshotForMigration()
+      if (expectedSnapshotHash !== undefined && snapshot.snapshotHash !== expectedSnapshotHash) {
+        const error = new Error("检测到本机游客数据刚刚发生变动，已刷新最新清单，请重新核对后再确认。")
+        error.code = "SNAPSHOT_CHANGED"
+        error.latestSnapshot = snapshot
+        throw error
+      }
+
       if (!snapshot.hasGuestData) {
         return {
           mode,
@@ -177,8 +237,14 @@ export function createMigrationCoordinator({
           deletedCount: 0,
           preservedCount: 0,
           newlyAddedCount: 0,
+          routinesAlreadyImported: false,
+          cloudIntact: true,
+          missingCount: 0,
+          modifiedCount: 0,
           prefsMigrated: false,
           prefsPreservedExisting: false,
+          prefsRetainedLocal: false,
+          prefsSkipReason: null,
           prefsCleared: false,
           skipped: mode === MIGRATION_MODES.SKIP,
         }
@@ -192,8 +258,14 @@ export function createMigrationCoordinator({
           deletedCount: 0,
           preservedCount: snapshot.routineCount,
           newlyAddedCount: 0,
+          routinesAlreadyImported: false,
+          cloudIntact: true,
+          missingCount: 0,
+          modifiedCount: 0,
           prefsMigrated: false,
           prefsPreservedExisting: false,
+          prefsRetainedLocal: snapshot.guestPrefsGroups !== null,
+          prefsSkipReason: null,
           prefsCleared: false,
           skipped: true,
         }
@@ -209,30 +281,67 @@ export function createMigrationCoordinator({
         }
       }
 
-      // 3. Persist deterministic importId per (accountId, snapshotHash) BEFORE network call
-      //    so retries after partial/timeout failure remain strictly idempotent on the server.
-      const existingRecord = getMigrationRecord(accountId, snapshot.snapshotHash, storage)
-      const importId = existingRecord?.importId ?? createRoutineId()
-      upsertMigrationRecord(
-        accountId,
-        snapshot.snapshotHash,
-        { importId, status: existingRecord?.status === "migrated" ? "migrated" : "pending" },
-        storage,
-      )
-
-      // 4. Upload routines via idempotent /api/routines/import (with server-side X-TT-Expected-Account).
+      // 3. Derive deterministic UUID strictly from (accountId, routinesHash).
+      //    Zero dependence on localStorage writability; prefs-only changes never change importId.
+      let importId = null
       let migratedCount = 0
+      let routinesAlreadyImported = false
+      let cloudIntact = true
+      let missingCount = 0
+      let modifiedCount = 0
+
       if (snapshot.routineCount > 0) {
-        const importedCount = await cloudStorage.restoreRoutineLibrary(snapshot.backupJson, importId)
-        if (importedCount !== snapshot.routineCount) {
+        importId = await deriveMigrationImportId(accountId, snapshot.routinesHash)
+        const importResult = typeof cloudStorage.importRoutineLibraryDetailed === "function"
+          ? await cloudStorage.importRoutineLibraryDetailed(snapshot.backupJson, importId)
+          : {
+              count: await cloudStorage.restoreRoutineLibrary(snapshot.backupJson, importId),
+              alreadyImported: false,
+              intact: null,
+              liveVerifiedCount: null,
+              missingCount: 0,
+              modifiedCount: 0,
+            }
+
+        if (importResult.count !== snapshot.routineCount) {
           throw new Error("云端返回迁入条数与本机快照不一致，为确保安全未删除本机游客数据，请重试。")
         }
-        migratedCount = importedCount
+
+        migratedCount = importResult.count
+        routinesAlreadyImported = Boolean(importResult.alreadyImported)
+        missingCount = importResult.missingCount ?? 0
+        modifiedCount = importResult.modifiedCount ?? 0
+        if (importResult.intact === false) {
+          cloudIntact = false
+        }
+
+        // For CLEAR mode, never trust historical count alone: verify current live cloud records match completely.
+        if (mode === MIGRATION_MODES.CLEAR) {
+          if (!cloudIntact) {
+            const error = new Error(buildCloudVerificationFailureMessage({ missingCount, modifiedCount }))
+            error.code = "CLOUD_VERIFICATION_FAILED"
+            error.missingCount = missingCount
+            error.modifiedCount = modifiedCount
+            throw error
+          }
+          if (typeof cloudStorage.listRoutines === "function") {
+            const liveCloudRoutines = await cloudStorage.listRoutines()
+            const liveCheck = verifyLiveCloudMatchesSnapshot(snapshot.entries, liveCloudRoutines)
+            if (!liveCheck.intact) {
+              const error = new Error(buildCloudVerificationFailureMessage({ unmatchedCount: liveCheck.unmatchedCount }))
+              error.code = "CLOUD_VERIFICATION_FAILED"
+              error.unmatchedCount = liveCheck.unmatchedCount
+              throw error
+            }
+          }
+        }
       }
 
-      // 5. Migrate guest receive-group preferences ONLY if account has no preferences yet (revision === 0).
+      // 4. Migrate guest receive-group preferences ONLY when account has no preferences yet (revision === 0).
+      //    If account already has preferences or 409 prevents writing, NEVER clear local guest preferences.
       let prefsMigrated = false
       let prefsPreservedExisting = false
+      let prefsSkipReason = null
       if (snapshot.guestPrefsGroups !== null) {
         const remotePrefs = await cloudStorage.preferencesAdapter.load()
         if (remotePrefs.revision === 0) {
@@ -241,18 +350,20 @@ export function createMigrationCoordinator({
             prefsMigrated = true
           } catch (error) {
             if (error?.status === 409 && error?.code !== "ACCOUNT_MISMATCH") {
-              // Another device initialized account preferences concurrently; do not overwrite.
               prefsPreservedExisting = true
+              prefsSkipReason = "conflict_409"
             } else {
               throw error
             }
           }
         } else {
           prefsPreservedExisting = true
+          prefsSkipReason = "existing_account_prefs"
         }
       }
+      const prefsRetainedLocal = snapshot.guestPrefsGroups !== null && !prefsMigrated
 
-      // 6. Double-check session didn't switch mid-flight before marking migrated or clearing local copy.
+      // 5. Post-flight active account check before marking migrated or clearing local copy.
       if (typeof verifyActiveAccount === "function") {
         const postVerified = await verifyActiveAccount()
         if (!postVerified || postVerified !== accountId) {
@@ -265,12 +376,11 @@ export function createMigrationCoordinator({
       upsertMigrationRecord(accountId, snapshot.snapshotHash, { importId, status: "migrated" }, storage)
       cloudStorage.notify?.()
 
-      // 7. ONLY clear migrated & still-unchanged guest data when user explicitly chose "clear"
-      //    and all cloud steps above succeeded.
+      // 6. ONLY clear migrated & still-unchanged routines, and ONLY clear guest prefs if actually migrated!
       if (mode === MIGRATION_MODES.CLEAR) {
         const clearResult = await guestStore.clearMigratedUnchanged(
           snapshot.entries,
-          snapshot.guestPrefsRaw,
+          prefsMigrated ? snapshot.guestPrefsRaw : null,
         )
         return {
           mode,
@@ -279,8 +389,14 @@ export function createMigrationCoordinator({
           deletedCount: clearResult.deletedCount,
           preservedCount: clearResult.preservedCount,
           newlyAddedCount: clearResult.newlyAddedCount,
+          routinesAlreadyImported,
+          cloudIntact,
+          missingCount,
+          modifiedCount,
           prefsMigrated,
           prefsPreservedExisting,
+          prefsRetainedLocal: prefsRetainedLocal || (snapshot.guestPrefsGroups !== null && !clearResult.prefsCleared),
+          prefsSkipReason,
           prefsCleared: clearResult.prefsCleared,
           skipped: false,
         }
@@ -293,8 +409,14 @@ export function createMigrationCoordinator({
         deletedCount: 0,
         preservedCount: snapshot.routineCount,
         newlyAddedCount: 0,
+        routinesAlreadyImported,
+        cloudIntact,
+        missingCount,
+        modifiedCount,
         prefsMigrated,
         prefsPreservedExisting,
+        prefsRetainedLocal: snapshot.guestPrefsGroups !== null,
+        prefsSkipReason,
         prefsCleared: false,
         skipped: false,
       }

@@ -14,6 +14,29 @@ const { owner: _routineOwner, ...routinePublicFields } = getTableColumns(routine
 const { owner: _prefOwner, updatedAt: _prefUpdatedAt, ...preferencePublicFields } =
   getTableColumns(playerPreferences)
 
+function canonicalStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalStringify(item)).join(",")}]`
+  const keys = Object.keys(value)
+    .filter((key) => value[key] !== undefined)
+    .sort()
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalStringify(value[key])}`).join(",")}}`
+}
+
+function routineContentDigest(item) {
+  return canonicalStringify({
+    title: item.title,
+    mode: item.mode,
+    hand: item.hand,
+    myHand: item.myHand ?? "right",
+    status: item.status,
+    category: item.category ?? "",
+    note: item.note ?? "",
+    steps: item.steps,
+    reviews: Array.isArray(item.reviews) ? item.reviews : [],
+  })
+}
+
 function normalizeRoutineRow(row) {
   return {
     ...row,
@@ -352,7 +375,7 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
       )
     },
 
-    importRoutineLibrary(owner, { importId, routines: items }) {
+    importRoutineLibrary(owner, { importId, routines: items }, { verifyLive = false } = {}) {
       const normalizedImportId = importId.toLowerCase()
       const payloadHash = computeImportPayloadHash(items)
       const prefix = deriveImportPrefix(owner, normalizedImportId)
@@ -379,7 +402,43 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
               if (existingImport.payloadHash !== payloadHash) {
                 return { status: 409, error: "该导入编号已用于其他备份内容，请重新发起导入。" }
               }
-              return { status: 200, count: existingImport.routineCount }
+              if (!verifyLive) {
+                return { status: 200, count: existingImport.routineCount }
+              }
+              let liveVerifiedCount = 0
+              let missingCount = 0
+              let modifiedCount = 0
+              for (const [index, item] of items.entries()) {
+                const expectedId = `${prefix}${index.toString(16).padStart(8, "0")}`
+                const currentRow = tx
+                  .select(routinePublicFields)
+                  .from(routines)
+                  .where(and(eq(routines.owner, owner), eq(routines.id, expectedId)))
+                  .get()
+                if (!currentRow) {
+                  missingCount += 1
+                  continue
+                }
+                const normalized = normalizeRoutineRow(currentRow)
+                if (routineContentDigest(normalized) === routineContentDigest(item)) {
+                  liveVerifiedCount += 1
+                } else {
+                  modifiedCount += 1
+                }
+              }
+              const intact =
+                missingCount === 0 &&
+                modifiedCount === 0 &&
+                liveVerifiedCount === items.length
+              return {
+                status: 200,
+                count: existingImport.routineCount,
+                alreadyImported: true,
+                intact,
+                liveVerifiedCount,
+                missingCount,
+                modifiedCount,
+              }
             }
 
             tx.insert(routineImports)
@@ -413,7 +472,18 @@ export function createSyncStore(db, { now = () => Date.now() } = {}) {
                 .run()
             }
 
-            return { status: items.length ? 201 : 200, count: items.length }
+            if (!verifyLive) {
+              return { status: items.length ? 201 : 200, count: items.length }
+            }
+            return {
+              status: items.length ? 201 : 200,
+              count: items.length,
+              alreadyImported: false,
+              intact: true,
+              liveVerifiedCount: items.length,
+              missingCount: 0,
+              modifiedCount: 0,
+            }
           },
           { behavior: "immediate" },
         )

@@ -92,7 +92,7 @@
 
 **验收标准（已实现待合并）**：
 - [x] 游客模式下无须登录即可在独立站前端（`web/`）通过本机 IndexedDB 与 PWA 基础壳完整跑通发球/接发工作台、笔记、实战记录与 JSON v1–v7 单条分享/整库备份导入导出；Service Worker 严格绕过 `/api/*` 与私有响应。
-- [x] 登录后真实对接第 3 批认证与云端同步，迁入流程验证显式三种路径（默认保留本机副本、确认成功后仅清除已迁入且未变的本地记录、跳过），重试按 `(accountId, snapshotHash)` 复用 `importId` 幂等去重，失败绝不删本地副本，并具备跨标签互斥锁与 `X-TT-Expected-Account` 服务端 `409 ACCOUNT_MISMATCH` 防跨账号误写保护。
+- [x] 登录后真实对接第 3 批认证与云端同步，迁入流程验证显式三种路径（默认保留本机副本、确认成功后仅清除已迁入且未变的本地记录、跳过），重试按 `(accountId, routinesHash)` 确定性派生稳定 UUID `importId` 幂等去重（不依赖本地存储写成功且仅改偏好不重复导入），失败绝不删本地副本，清除前核验当前云端对应记录仍完整匹配并保留未迁入偏好，弹窗绑定 `snapshotHash` 防跨标签变动，并具备跨标签互斥锁与 `X-TT-Expected-Account` 服务端 `409 ACCOUNT_MISMATCH` 防跨账号误写保护。
 - [x] 同设备切换不同账号及游客态时，本地草稿（`web:guest` / `web:user:<userId>`）与游客偏好严格隔离、互不串用；GitHub Pages 与 ChatGPT Site 零回归。
 
 **第 4 批边界与未验证项**：

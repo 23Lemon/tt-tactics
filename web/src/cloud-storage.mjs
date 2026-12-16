@@ -151,17 +151,29 @@ export function createCloudStorage({
     notify()
   }
 
-  async function restoreRoutineLibrary(backup, importId) {
+  async function importRoutineLibraryDetailed(backup, importId) {
     const response = await requestJson(
       "POST",
       { backup, importId: importId ?? createRoutineId() },
-      "/api/routines/import",
+      "/api/routines/import?verifyLive=1",
     )
     if (!Number.isSafeInteger(response.count) || response.count < 0) {
       throw new Error("未收到导入结果，请重试。")
     }
     if (response.count) notify()
-    return response.count
+    return {
+      count: response.count,
+      alreadyImported: Boolean(response.alreadyImported),
+      intact: response.intact === undefined ? null : Boolean(response.intact),
+      liveVerifiedCount: Number.isSafeInteger(response.liveVerifiedCount) ? response.liveVerifiedCount : null,
+      missingCount: Number.isSafeInteger(response.missingCount) ? response.missingCount : 0,
+      modifiedCount: Number.isSafeInteger(response.modifiedCount) ? response.modifiedCount : 0,
+    }
+  }
+
+  async function restoreRoutineLibrary(backup, importId) {
+    const result = await importRoutineLibraryDetailed(backup, importId)
+    return result.count
   }
 
   function subscribeRoutines(listener) {
@@ -220,6 +232,7 @@ export function createCloudStorage({
     setRoutineCategories,
     deleteRoutine,
     restoreRoutineLibrary,
+    importRoutineLibraryDetailed,
     subscribeRoutines,
     preferencesAdapter,
     notify,

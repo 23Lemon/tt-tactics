@@ -1114,8 +1114,22 @@ export function createApp({
     if (!validation.ok) return c.json({ error: validation.error }, 400)
 
     const owner = c.get("owner")
-    const result = store.importRoutineLibrary(owner, validation.value)
+    const verifyLive = c.req.query("verifyLive") === "1"
+    const result = store.importRoutineLibrary(owner, validation.value, { verifyLive })
     if (result.error) return c.json({ error: result.error }, result.status)
+    if (verifyLive) {
+      return c.json(
+        {
+          count: result.count,
+          alreadyImported: result.alreadyImported,
+          intact: result.intact,
+          liveVerifiedCount: result.liveVerifiedCount,
+          missingCount: result.missingCount,
+          modifiedCount: result.modifiedCount,
+        },
+        result.status,
+      )
+    }
     return c.json({ count: result.count }, result.status)
   })
 

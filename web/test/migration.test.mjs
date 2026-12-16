@@ -280,3 +280,258 @@ test("clear mode preserves concurrently modified or newly added guest records an
   )
   assert.equal((await guestStore.listRoutines()).length, 2)
 })
+
+test("regression 1: clear blocks local deletion if cloud records were deleted or modified after an earlier keep", async () => {
+  const local = memoryStorage()
+  const guestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => local,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  const r1 = await guestStore.saveRoutine(makeRoutine("serve", "唯一原件一"))
+  const r2 = await guestStore.saveRoutine(makeRoutine("receive", "唯一原件二"))
+
+  const cloudState = {
+    rows: [],
+    intactOverride: true,
+    missingCount: 0,
+    modifiedCount: 0,
+  }
+  const cloud = {
+    accountId: "user-verify",
+    notify() {},
+    async listRoutines() {
+      return structuredClone(cloudState.rows)
+    },
+    async importRoutineLibraryDetailed(backup) {
+      const parsed = JSON.parse(backup)
+      if (!cloudState.rows.length && cloudState.missingCount === 0 && cloudState.modifiedCount === 0) {
+        cloudState.rows = parsed.routines.map((item, idx) => ({ ...item, id: `cloud-${idx}`, revision: 1 }))
+        return { count: parsed.routines.length, alreadyImported: false, intact: true, liveVerifiedCount: parsed.routines.length, missingCount: 0, modifiedCount: 0 }
+      }
+      return {
+        count: parsed.routines.length,
+        alreadyImported: true,
+        intact: cloudState.intactOverride,
+        liveVerifiedCount: parsed.routines.length - cloudState.missingCount - cloudState.modifiedCount,
+        missingCount: cloudState.missingCount,
+        modifiedCount: cloudState.modifiedCount,
+      }
+    },
+    preferencesAdapter: {
+      async load() { return { account: "user-verify", groups: [], revision: 0 } },
+      async write(base, groups) { return { account: "user-verify", groups, revision: base.revision + 1 } },
+    },
+  }
+
+  const coordinator = createMigrationCoordinator({ getLocalStorage: () => local, getLocks: () => null })
+
+  // Step 1: KEEP succeeds
+  const keepRes = await coordinator.execute({
+    mode: MIGRATION_MODES.KEEP,
+    expectedAccountId: "user-verify",
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => "user-verify",
+  })
+  assert.equal(keepRes.migratedCount, 2)
+  assert.equal((await guestStore.listRoutines()).length, 2)
+
+  // Step 2: Simulate cloud deletion reported by server intact=false -> CLEAR must refuse and preserve local copies
+  cloudState.rows.pop()
+  cloudState.intactOverride = false
+  cloudState.missingCount = 1
+  await assert.rejects(
+    () =>
+      coordinator.execute({
+        mode: MIGRATION_MODES.CLEAR,
+        expectedAccountId: "user-verify",
+        guestStore,
+        cloudStorage: cloud,
+        verifyActiveAccount: async () => "user-verify",
+      }),
+    (err) => err.code === "CLOUD_VERIFICATION_FAILED" && /阻止清除/.test(err.message),
+  )
+  assert.equal((await guestStore.listRoutines()).length, 2)
+
+  // Step 3: Even if server omits intact (null), live listRoutines() detects modified cloud content and blocks deletion
+  cloudState.intactOverride = true
+  cloudState.missingCount = 0
+  cloudState.rows = [
+    { ...r1, id: "cloud-0", note: "云端被改过" },
+    { ...r2, id: "cloud-1" },
+  ]
+  await assert.rejects(
+    () =>
+      coordinator.execute({
+        mode: MIGRATION_MODES.CLEAR,
+        expectedAccountId: "user-verify",
+        guestStore,
+        cloudStorage: cloud,
+        verifyActiveAccount: async () => "user-verify",
+      }),
+    (err) => err.code === "CLOUD_VERIFICATION_FAILED",
+  )
+  assert.equal((await guestStore.listRoutines()).length, 2)
+})
+
+test("regression 2: clear retains unmigrated guest preferences when account already has preferences or returns 409", async () => {
+  for (const scenario of ["existing_account_prefs", "conflict_409"]) {
+    const local = memoryStorage()
+    const guestStore = createGuestStore({
+      backend: createMemoryGuestBackend(),
+      getLocalStorage: () => local,
+      targetWindow: () => null,
+      BroadcastChannelImpl: () => undefined,
+    })
+    await guestStore.saveRoutine(makeRoutine("serve", "套路清掉但偏好保留"))
+    await guestStore.preferencesAdapter.write(null, ["push", "flip"])
+
+    const cloud = makeFakeCloud({
+      accountId: `user-${scenario}`,
+      initialPrefsRevision: scenario === "existing_account_prefs" ? 2 : 0,
+      failPrefs: scenario === "conflict_409"
+        ? () => {
+            const err = new Error("其他设备已更新")
+            err.status = 409
+            return err
+          }
+        : null,
+    })
+
+    const coordinator = createMigrationCoordinator({ getLocalStorage: () => local, getLocks: () => null })
+    const result = await coordinator.execute({
+      mode: MIGRATION_MODES.CLEAR,
+      expectedAccountId: `user-${scenario}`,
+      guestStore,
+      cloudStorage: cloud,
+      verifyActiveAccount: async () => `user-${scenario}`,
+    })
+
+    assert.equal(result.deletedCount, 1)
+    assert.equal(result.prefsMigrated, false)
+    assert.equal(result.prefsPreservedExisting, true)
+    assert.equal(result.prefsRetainedLocal, true)
+    assert.equal(result.prefsCleared, false)
+    assert.equal(result.prefsSkipReason, scenario)
+    // CRITICAL: guest preferences must still be intact locally!
+    assert.deepEqual((await guestStore.preferencesAdapter.load()).groups, ["push", "flip"])
+  }
+})
+
+test("regression 3: expectedSnapshotHash rejects cross-tab guest changes made between modal open and submit", async () => {
+  const local = memoryStorage()
+  const guestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => local,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  await guestStore.saveRoutine(makeRoutine("serve", "弹窗打开时的套路"))
+  const shownSnapshot = await guestStore.snapshotForMigration()
+
+  // Another tab adds a brand-new routine before user submits MigrationModal
+  await guestStore.saveRoutine(makeRoutine("receive", "另一标签页刚新建的套路"))
+
+  const cloud = makeFakeCloud({ accountId: "user-drift" })
+  const coordinator = createMigrationCoordinator({ getLocalStorage: () => local, getLocks: () => null })
+
+  let caught = null
+  try {
+    await coordinator.execute({
+      mode: MIGRATION_MODES.CLEAR,
+      expectedAccountId: "user-drift",
+      expectedSnapshotHash: shownSnapshot.snapshotHash,
+      guestStore,
+      cloudStorage: cloud,
+      verifyActiveAccount: async () => "user-drift",
+    })
+  } catch (err) {
+    caught = err
+  }
+
+  assert.equal(caught?.code, "SNAPSHOT_CHANGED")
+  assert.equal(caught?.latestSnapshot?.routineCount, 2)
+  assert.equal(cloud.getImportCallCount(), 0, "must not upload unconfirmed snapshot")
+  assert.equal((await guestStore.listRoutines()).length, 2, "must not delete unconfirmed records")
+
+  // Re-submitting after confirming the refreshed snapshot succeeds cleanly
+  const confirmed = await coordinator.execute({
+    mode: MIGRATION_MODES.CLEAR,
+    expectedAccountId: "user-drift",
+    expectedSnapshotHash: caught.latestSnapshot.snapshotHash,
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => "user-drift",
+  })
+  assert.equal(confirmed.migratedCount, 2)
+  assert.equal(confirmed.deletedCount, 2)
+})
+
+test("regression 4: deterministic importId stays idempotent even if localStorage writes throw and ignores prefs-only changes", async () => {
+  const brokenLocal = {
+    getItem: () => null,
+    setItem: () => {
+      const err = new Error("QuotaExceededError")
+      err.name = "QuotaExceededError"
+      throw err
+    },
+    removeItem: () => {},
+  }
+  const prefsStorage = memoryStorage()
+  const guestStore = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => prefsStorage,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+  })
+  await guestStore.saveRoutine(makeRoutine("serve", "稳定UUID验证"))
+  await guestStore.preferencesAdapter.write(null, ["push"])
+
+  const cloud = makeFakeCloud({
+    accountId: "user-det",
+    failImport: (callNo) => (callNo === 1 ? new Error("模拟网络超时") : null),
+  })
+  const coordinator = createMigrationCoordinator({
+    getLocalStorage: () => brokenLocal,
+    getLocks: () => null,
+  })
+
+  // Attempt 1: ledger write fails (brokenLocal) AND network times out
+  await assert.rejects(
+    () =>
+      coordinator.execute({
+        mode: MIGRATION_MODES.KEEP,
+        expectedAccountId: "user-det",
+        guestStore,
+        cloudStorage: cloud,
+        verifyActiveAccount: async () => "user-det",
+      }),
+    /模拟网络超时/,
+  )
+
+  // Attempt 2: retry still with broken localStorage -> MUST produce exact same deterministic UUID importId
+  const retryRes = await coordinator.execute({
+    mode: MIGRATION_MODES.KEEP,
+    expectedAccountId: "user-det",
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => "user-det",
+  })
+  assert.equal(cloud.importIds[0], cloud.importIds[1], "importId must be deterministic without localStorage")
+  assert.equal(cloud.getUniqueImportCount(), 1)
+  assert.equal(retryRes.migratedCount, 1)
+
+  // Change ONLY guest preferences (routines unchanged) -> importId MUST stay identical so library is NOT duplicated!
+  await guestStore.preferencesAdapter.write(null, ["push", "flip", "touch"])
+  await coordinator.execute({
+    mode: MIGRATION_MODES.KEEP,
+    expectedAccountId: "user-det",
+    guestStore,
+    cloudStorage: cloud,
+    verifyActiveAccount: async () => "user-det",
+  })
+  assert.equal(cloud.importIds[2], cloud.importIds[1], "prefs-only change must keep identical routine importId")
+  assert.equal(cloud.getUniqueImportCount(), 1, "routine library must not be re-imported under a new importId")
+})
