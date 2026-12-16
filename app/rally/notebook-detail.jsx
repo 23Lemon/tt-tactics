@@ -5,6 +5,7 @@ import { STROKES, commonRoutineBoards, patternKey, pointZone, responseRouteLabel
 import { lastOpponentReplyIndex, maxObservedShots, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
 import { fromRoutine, receiverAt, routeCountSummary } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
+import SimulatorCourt from './simulator-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import { rateColor, rateGradientFor } from './shot-rate.mjs'
 import { LastReplyRate, QuickLogPanel, ReviewDate, ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
@@ -450,6 +451,13 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
             onAim={historical || busy ? undefined : (point) => changeShot({ point })}
             label={!target && !historical && !shot.point ? `第${active + 1}板 · 点接球半台记录实际落点` : undefined}
           />
+          {target?.zone && (
+            <div className="notebook-landing-compare" role="status">
+              <strong>第{active + 1}板</strong>
+              <span>计划 · {zoneName(target.zone)}</span>
+              <span>实战 · {shot?.point ? zoneName(shot.zone) : '未记录'}</span>
+            </div>
+          )}
           <div className="notebook-trace-legend">
             {reference && <span className="legend-plan">套路球路</span>}
             <span className="legend-actual">实战球路</span>
@@ -565,6 +573,7 @@ function RoutineMetadata({ item, onSaved }) {
 }
 
 export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved }) {
+  const replayRef = useRef(null)
   const [visited, setVisited] = useState([])
   const [replays, setReplays] = useState({})
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
@@ -578,6 +587,10 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   const latestRound = rated && item.reviews?.find(round => round.rally === rated)
   const headline = formatRoutineHeadline(item)
 
+  function selectPlanStep(index) {
+    replayRef.current?.select(index)
+    choose('route', route, index)
+  }
   function selectReplay(i, id) {
     setReplays(previous => ({ ...previous, [i]: id }))
   }
@@ -638,16 +651,18 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           </select>
         </label>
       )}
-      <div hidden={match}>
-        <RallyCourt
-          hands={item}
-          shots={planned}
-          active={step}
-          origin={origin}
-          showRates={showRates}
-          onSelect={(i) => choose('route', route, i)}
-          label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
-        />
+      {!match && <div className="notebook-plan">
+        <SimulatorCourt key={`${item.id}:${route}`} draft={draft} resetKey={`${item.id}:${route}`} replayRef={replayRef}>
+          <RallyCourt
+            hands={item}
+            shots={planned}
+            active={step}
+            origin={origin}
+            showRates={showRates}
+            onSelect={selectPlanStep}
+            label={`第${step + 1}板 · ${planned[step].name} · ${zoneName(planned[step].zone)}`}
+          />
+        </SimulatorCourt>
         {showRates && <div className="notebook-previous-rate">
           <span>最近一次估计的各板成功率</span>
           {latestRound && <button type="button" className="routine-text-button" onClick={() => {
@@ -659,11 +674,11 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
         <StrokeList
           shots={planned}
           active={step}
-          onSelect={(i) => choose('route', route, i)}
+          onSelect={selectPlanStep}
           showRates={showRates}
         />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
-      </div>
+      </div>}
       {Array.from({ length: practiceViews }, (_, i) => {
         if (!visited.includes(i) && !(match && practiceRoute === i)) return null
         return (

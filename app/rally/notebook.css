@@ -1139,3 +1139,19 @@
 @media (min-width: 800px) and (max-width: 1100px) {
   .notebook-quicklog-target, .notebook-shot-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.notebook-plan .rally-replay-body {
+  margin-bottom: 12px;
+}
+.notebook-plan .rally-display-switch {
+  margin-top: 6px;
+}
+.notebook-landing-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 6px 0;
+  color: var(--book-ink);
+  font-size: 13px;
+}
