@@ -8,6 +8,13 @@
       "when": 1765857600000,
       "tag": "0000_initial_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1765861200000,
+      "tag": "0001_auth_and_security",
+      "breakpoints": true
     }
   ]
 }
