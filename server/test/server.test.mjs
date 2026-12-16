@@ -5,13 +5,21 @@ import path from "node:path"
 import test from "node:test"
 import { createApp } from "../src/app.mjs"
 import {
+  DEFAULT_ADMIN_SESSION_TTL_SECONDS,
   DEFAULT_BUSY_TIMEOUT_MS,
   DEFAULT_DB_PATH,
+  DEFAULT_EMAIL_VERIFICATION_TTL_SECONDS,
   DEFAULT_HOST,
+  DEFAULT_PASSWORD_RESET_TTL_SECONDS,
   DEFAULT_PORT,
+  DEFAULT_SESSION_EXPIRES_IN_SECONDS,
+  DEFAULT_SESSION_UPDATE_AGE_SECONDS,
+  resolveAuthConfig,
   resolveServerConfig,
 } from "../src/config.mjs"
 import { startServer } from "../src/index.mjs"
+
+const VALID_TEST_SECRET = "9f4b6e2a1c8d7f0e3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f"
 
 test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, port, and db settings", () => {
   assert.deepEqual(resolveServerConfig({}), {
@@ -49,6 +57,57 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
   assert.throws(() => resolveServerConfig({ DB_BUSY_TIMEOUT_MS: "50" }), /busy timeout/i)
 })
 
+test("resolveAuthConfig has no hardcoded secret default, refuses production and non-loopback origins", () => {
+  const unconfigured = resolveAuthConfig({})
+  assert.equal(unconfigured.enabled, false)
+  assert.equal(unconfigured.secret, null)
+  assert.equal(unconfigured.appOrigin, null)
+
+  const configured = resolveAuthConfig(
+    {
+      AUTH_SECRET: VALID_TEST_SECRET,
+      ADMIN_USER_IDS: " admin-1 , admin-2 , admin-1 ",
+    },
+    { host: "127.0.0.1", port: 3001 },
+  )
+  assert.equal(configured.enabled, true)
+  assert.equal(configured.appOrigin, "http://127.0.0.1:3001")
+  assert.equal(configured.registrationMode, "invite-only")
+  assert.deepEqual(Array.from(configured.adminUserIds), ["admin-1", "admin-2"])
+  assert.equal(configured.sessionExpiresInSeconds, DEFAULT_SESSION_EXPIRES_IN_SECONDS)
+  assert.equal(configured.sessionUpdateAgeSeconds, DEFAULT_SESSION_UPDATE_AGE_SECONDS)
+  assert.equal(configured.passwordResetTtlSeconds, DEFAULT_PASSWORD_RESET_TTL_SECONDS)
+  assert.equal(configured.emailVerificationTtlSeconds, DEFAULT_EMAIL_VERIFICATION_TTL_SECONDS)
+  assert.equal(configured.adminSessionTtlSeconds, DEFAULT_ADMIN_SESSION_TTL_SECONDS)
+
+  assert.throws(() => resolveAuthConfig({ AUTH_SECRET: "short-secret" }), /at least 32/i)
+  assert.throws(
+    () => resolveAuthConfig({ AUTH_SECRET: "better-auth-secret-12345678901234567890" }),
+    /weak or placeholder/i,
+  )
+  assert.throws(() => resolveAuthConfig({ AUTH_SECRET: "a".repeat(40) }), /weak or placeholder/i)
+  assert.throws(
+    () => resolveAuthConfig({ AUTH_SECRET: VALID_TEST_SECRET, NODE_ENV: "production" }),
+    /production/i,
+  )
+  assert.throws(
+    () =>
+      resolveAuthConfig({
+        AUTH_SECRET: VALID_TEST_SECRET,
+        APP_ORIGIN: "https://tactics.example.com",
+      }),
+    /loopback/i,
+  )
+  assert.throws(
+    () =>
+      resolveAuthConfig({
+        AUTH_SECRET: VALID_TEST_SECRET,
+        ADMIN_SESSION_TTL_SECONDS: "7200",
+      }),
+    /ADMIN_SESSION_TTL_SECONDS/i,
+  )
+})
+
 test("GET /api/health returns minimal payload with no-store header", async () => {
   const app = createApp()
   const response = await app.request("/api/health")
@@ -59,7 +118,7 @@ test("GET /api/health returns minimal payload with no-store header", async () =>
   assert.deepEqual(await response.json(), { status: "ok" })
 })
 
-test("default app denies all business routes with 401 and ignores spoofed headers", async () => {
+test("default unconfigured app denies business routes with 401 and auth/admin routes with 503", async () => {
   const app = createApp()
   const spoofedHeaders = {
     "x-user-id": "spoofed-user",
@@ -94,6 +153,24 @@ test("default app denies all business routes with 401 and ignores spoofed header
     assert.equal(payload.items, undefined)
     assert.equal(payload.account, undefined)
   }
+
+  const unconfiguredAuthRoutes = [
+    ["POST", "/api/auth/sign-in/email"],
+    ["POST", "/api/auth/sign-up/email"],
+    ["GET", "/api/auth/get-session"],
+    ["GET", "/api/admin/session"],
+    ["POST", "/api/admin/mfa/setup"],
+  ]
+
+  for (const [method, routePath] of unconfiguredAuthRoutes) {
+    const response = await app.request(routePath, {
+      method,
+      headers: spoofedHeaders,
+      ...(method === "GET" ? {} : { body: "{}" }),
+    })
+    assert.equal(response.status, 503, `${method} ${routePath} should default-deny when unconfigured`)
+    assert.equal(response.headers.get("cache-control"), "private, no-store")
+  }
 })
 
 test("unknown and unimplemented routes return 404 without leaking details", async () => {
@@ -101,8 +178,8 @@ test("unknown and unimplemented routes return 404 without leaking details", asyn
   const requests = [
     ["GET", "/"],
     ["POST", "/api/health"],
-    ["POST", "/api/auth/sign-in"],
     ["GET", "/api/admin/overview"],
+    ["GET", "/api/mock-mail"],
     ["GET", "/api/routines/unknown"],
     ["GET", "/api/does-not-exist"],
   ]

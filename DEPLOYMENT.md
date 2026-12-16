@@ -11,7 +11,7 @@
 - **独立定位与隔离**：独立自托管后端用于提供账号体系、云端存储与跨设备同步，与现有 **GitHub Pages** 和 **ChatGPT Site** 保持完全隔离，不破坏既有入口。
 - **单机轻量架构**：采用单台轻量云服务器，保持环境精简，不安装无关管理面板或冗余后台服务。
 - **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，规划为同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机后端容器，减少不必要的跨域（CORS）配置。
-- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth**，以 **Docker / Docker Compose** 仅回环容器化运行（按 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分批引入：第 1 批回环骨架已合并，第 2 批 SQLite WAL + Drizzle 同步与迁移已实现待合并，认证与容器编排分别在第 3、8 批引入）。
+- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth**，以 **Docker / Docker Compose** 仅回环容器化运行（按 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分批引入：第 1 批回环骨架与第 2 批 SQLite WAL + Drizzle 同步迁移已合并，第 3 批 Better Auth 认证、邀请制与管理员 TOTP 已实现待合并且仅限本机模拟，前端与容器编排分别在第 4–8 批引入）。
 
 ---
 
@@ -74,10 +74,10 @@
 
 ## 5. 当前状态与待办事项
 
-当前已完成第一阶段服务器基础环境初始化（系统安全加固、SSH 密钥登录、双层防火墙、Docker / Compose、Caddy 占位配置与 `/srv/tt-tactics/` 目录规划）；仓库内第 1 批骨架（`server/` 独立包、最小回环 `/api/health` 与共享校验契约）及长期规划文档已合并，第 2 批（SQLite WAL + `busy_timeout` + Drizzle ORM 核心云端同步与可重复迁移，默认运行态业务路由 `401` 拒绝）已实现待合并；尚未接入真实认证、独立站前端或生产部署。
+当前已完成第一阶段服务器基础环境初始化（系统安全加固、SSH 密钥登录、双层防火墙、Docker / Compose、Caddy 占位配置与 `/srv/tt-tactics/` 目录规划）；仓库内第 1 批骨架、第 2 批核心云端同步（SQLite WAL + `busy_timeout` + Drizzle ORM 与可重复迁移）及长期规划文档均已合并，第 3 批（Better Auth 认证、邀请制、邮箱验证门禁、多设备 30 天滑动会话、管理员稳定 ID + TOTP 短会话与增量迁移，未配置密钥默认拒绝且仅限本地回环模拟）已实现待合并；尚未接入真实外部发信、独立站前端、管理后台或生产部署。
 
 后续待完成事项（按八批串行路线图推进，真实上线另行授权）：
 
-- [ ] 第 3–7 批：依次完成 Better Auth 认证与邀请制、独立站前端游客/迁入与离线队列、30 天回收站与注销防复活、私有管理页（仅本地模拟验证）
+- [ ] 第 4–7 批：依次完成独立站前端游客/迁入、离线缓存与补传队列、30 天回收站与注销防复活、私有管理页（仅本地模拟验证）
 - [ ] 第 8 批：完成仅回环 Docker Compose 编排、Caddy 同源静态 Vite + `/api/*` 联调、SQLite 在线热备（本机 7 天、预留加密异地 30 天接口）、告警去重接口、恢复演练与上线前精简联测
 - [ ] 上线前另行授权：购买并解析正式域名、切换 Caddy 至同源自动 HTTPS 模式、核验生产环境变量并按「构建自动、发布与回退人工批准」上线
