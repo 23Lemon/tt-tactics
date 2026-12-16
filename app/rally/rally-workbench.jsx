@@ -1,6 +1,7 @@
+import { simulatorLink } from './simulator-link.mjs'
 import { ServeSlider } from './serve-slider.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Box, Bookmark, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
@@ -1204,6 +1205,12 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
 
           <footer className="rally-page-footer">
             <span>{draft.saved ? `正在编辑：${draft.saved.title}` : `${BOARD_NAMES[count - 1]}板衔接 · ${routeCountSummary(buildRoutineSteps(draft)).label}`}</span>
+            {!aiming && status.complete && (
+              <a className="rally-link-button" href={simulatorLink(draft)} target="_blank" rel="noopener noreferrer"
+                aria-label="在 PingGo 新窗口查看当前线路的 3D 演示">
+                <Box size={16} aria-hidden="true"/>看 3D 演示 ↗
+              </a>
+            )}
           </footer>
 
           <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">

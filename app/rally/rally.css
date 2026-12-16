@@ -1016,6 +1016,16 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   color: var(--rally-muted);
 }
 
+.rally-page-footer > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rally-page-footer > a {
+  flex: none;
+  min-height: 44px;
+  text-decoration: none;
+}
+
 /* Bottom fixed action bar on mobile; docked on desktop */
 .rally-bottom-bar {
   position: fixed;
