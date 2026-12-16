@@ -1607,7 +1607,9 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   min-height: 40px;
   margin: -48px 0 8px 158px;
 }
+.rally-replay-top-actions {display: inline-flex; align-items: center; gap: 12px}
 .rally-replay-top > a {text-decoration: none}
+.rally-replay-fallback {margin: 0 0 8px; font-size: 13px; color: var(--rally-muted)}
 .rally-replay-body {
   height: clamp(300px, 51dvh, 560px);
   position: relative;
@@ -1633,6 +1635,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   font-size: 14px;
 }
 .rally-replay-status button {color: #a3eccd}
+.rally-replay-status-actions {display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 14px; margin-top: 8px}
 .rally-replay:modal {
   position: fixed;
   inset: 0;

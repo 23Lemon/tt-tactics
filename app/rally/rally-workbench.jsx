@@ -534,6 +534,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
   const [records, setRecords] = useState([])
   const fromNotebook = useRef({ serve: false, receive: false })
   const replayRef = useRef(null)
+  const [replayReset, setReplayReset] = useState(0)
   const workspaceRef = useRef(null)
   const panelRef = useRef(null)
   const focusActiveStep = useRef(false)
@@ -889,6 +890,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
         !window.confirm('这个模式已有未保存的草稿。要用所选套路替换吗？')) return false
       fromNotebook.current[item.mode] = true
       setDrafts(old => ({ ...old, [item.mode]: value }))
+      setReplayReset(n => n + 1)
       activateMode(item.mode)
       setManager(null)
     } catch (error) { showToast(error.message); return false }
@@ -1129,7 +1131,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn }) {
           <div className="rally-court-stage" data-sticky={shouldStickyCourt} data-adjusting={serveSettingsOpen}>
             <CourtPlayersBar draft={editingDraft} onOpenSettings={() => openPlayers(false)}/>
             {replayAvailable
-              ? <SimulatorCourt key={mode} draft={draft} replayRef={replayRef}>{court}</SimulatorCourt>
+              ? <SimulatorCourt key={`${mode}:${draft.saved?.id ?? ''}:${draft.routeIndex}:${replayReset}`} draft={draft} resetKey={`${mode}:${replayReset}`} replayRef={replayRef}>{court}</SimulatorCourt>
               : court}
           </div>
         </div>

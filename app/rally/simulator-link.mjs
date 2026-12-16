@@ -15,8 +15,65 @@ export function simulatorPayload(draft) {
   })
 }
 
+export function simulatorLinkForPayload(payload) {
+  return viewerBase + '#routine=' + encodeURIComponent(payload)
+}
+
 export function simulatorLink(draft) {
-  return viewerBase + '#routine=' + encodeURIComponent(simulatorPayload(draft))
+  return simulatorLinkForPayload(simulatorPayload(draft))
+}
+
+export function trySimulatorExport(draft) {
+  try {
+    const payload = simulatorPayload(draft)
+    return { ok: true, payload, link: simulatorLinkForPayload(payload), error: null }
+  } catch (error) {
+    return {
+      ok: false,
+      payload: null,
+      link: null,
+      error: error instanceof Error && error.message ? error.message : '当前线路暂不支持 3D 演示。',
+    }
+  }
+}
+
+const fallbackKeys = new WeakMap()
+let nextFallbackKey = 1
+
+export function simulatorLineKey(draft, scopeKey = '') {
+  if (!draft || typeof draft !== 'object') return `empty:${scopeKey}`
+  try {
+    const steps = Array.isArray(draft.steps) ? draft.steps.map(step => {
+      if (!step || typeof step !== 'object') return step
+      const { alternatives: _alternatives, label: _label, ...shot } = step
+      return shot
+    }) : null
+    return JSON.stringify([
+      String(scopeKey),
+      draft.saved?.id ?? null,
+      draft.mode ?? null,
+      draft.routeIndex ?? 0,
+      draft.myHand ?? null,
+      draft.hand ?? null,
+      draft.rubbers ?? null,
+      steps,
+    ])
+  } catch {
+    let id = fallbackKeys.get(draft)
+    if (!id) {
+      id = nextFallbackKey++
+      fallbackKeys.set(draft, id)
+    }
+    return `fallback:${scopeKey}:${id}`
+  }
+}
+
+export function activeReplaySession(session, sessionKey) {
+  return session && session.key === sessionKey ? session : null
+}
+
+export function replayCanToggleExpand(status, expanded) {
+  return Boolean(expanded || status === 'ready')
 }
 
 export const viewerOrigin = 'https://pinggo.willer.tech'

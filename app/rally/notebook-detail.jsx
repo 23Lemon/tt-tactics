@@ -652,7 +652,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
         </label>
       )}
       {!match && <div className="notebook-plan">
-        <SimulatorCourt draft={draft} replayRef={replayRef}>
+        <SimulatorCourt key={`${item.id}:${route}`} draft={draft} resetKey={`${item.id}:${route}`} replayRef={replayRef}>
           <RallyCourt
             hands={item}
             shots={planned}
