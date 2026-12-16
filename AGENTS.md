@@ -12,7 +12,7 @@
 ## 1. 找准要改的入口
 
 - GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动。两站共用 `app/rally/` 的工作台、笔记本和交互。
-- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。独立自托管后端位于独立的 `server/` 目录（独立 `package.json`、锁文件与 `.gitignore`，不污染根目录依赖），作为未来主站按 [BACKEND-PLAN.md](BACKEND-PLAN.md) 与 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分八批串行建设（Caddy 同源静态 Vite + `/api` 反代至仅绑定 `127.0.0.1` 的 Docker 容器，Node.js ESM + Hono + `better-sqlite3` WAL + Drizzle ORM + Better Auth + IndexedDB/PWA）。第 1 批仅包含回环最小骨架、`/api/health` 与复用 `lib/table-tennis/*.mjs` 的共享校验契约，未接入真实认证前业务默认拒绝且在绑定正式域名并启用 HTTPS 前不对外提供真实用户认证及数据服务，也不影响现有 GitHub Pages 与 ChatGPT Site，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。独立自托管后端位于独立的 `server/` 目录（独立 `package.json`、锁文件与 `.gitignore`，不污染根目录依赖），作为未来主站按 [BACKEND-PLAN.md](BACKEND-PLAN.md) 与 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分八批串行建设（Caddy 同源静态 Vite + `/api` 反代至仅绑定 `127.0.0.1` 的 Docker 容器，Node.js ESM + Hono + `better-sqlite3` WAL + Drizzle ORM + Better Auth + IndexedDB/PWA）。第 1 批回环骨架已合并，第 2 批已实现 SQLite WAL + Drizzle ORM 核心云端同步、可重复迁移与默认 `401` 业务拒绝门禁（测试仅允许构造注入可信身份，严禁 HTTP Header/环境变量后门）；未接入第 3 批真实认证前默认运行态拒绝业务访问，且在绑定正式域名并启用 HTTPS 前不对外提供真实用户认证及数据服务，也不影响现有 GitHub Pages 与 ChatGPT Site，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。两站通过各自的适配连接浏览器或账号存储。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 

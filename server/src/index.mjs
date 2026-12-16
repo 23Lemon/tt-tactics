@@ -2,14 +2,38 @@ import { serve } from "@hono/node-server"
 import { fileURLToPath } from "node:url"
 import { createApp } from "./app.mjs"
 import { resolveServerConfig } from "./config.mjs"
+import { openDatabase } from "./db/client.mjs"
 
 export function startServer(options = {}) {
   const env = {
     HOST: options.host ?? process.env.HOST,
     PORT: options.port !== undefined ? String(options.port) : process.env.PORT,
+    DB_PATH: options.dbPath ?? process.env.DB_PATH,
+    DB_BUSY_TIMEOUT_MS:
+      options.busyTimeoutMs !== undefined
+        ? String(options.busyTimeoutMs)
+        : process.env.DB_BUSY_TIMEOUT_MS,
   }
-  const { host, port } = resolveServerConfig(env)
-  const app = options.app ?? createApp()
+  const { host, port, dbPath, busyTimeoutMs } = resolveServerConfig(env)
+
+  let ownedDatabase = null
+  let app = options.app
+  if (!app) {
+    if (options.db) {
+      app = createApp({
+        db: options.db,
+        getAuthenticatedUser: options.getAuthenticatedUser,
+        now: options.now,
+      })
+    } else {
+      ownedDatabase = openDatabase({ dbPath, busyTimeoutMs })
+      app = createApp({
+        db: ownedDatabase.db,
+        getAuthenticatedUser: options.getAuthenticatedUser,
+        now: options.now,
+      })
+    }
+  }
 
   return new Promise((resolve, reject) => {
     const server = serve(
@@ -22,6 +46,7 @@ export function startServer(options = {}) {
         const close = () =>
           new Promise((done, fail) => {
             server.close((error) => {
+              ownedDatabase?.close()
               if (error) fail(error)
               else done()
             })
@@ -30,12 +55,16 @@ export function startServer(options = {}) {
           server,
           host: info.address,
           port: info.port,
+          dbPath: ownedDatabase?.dbPath ?? null,
           close,
         })
       },
     )
 
-    server.once("error", reject)
+    server.once("error", (error) => {
+      ownedDatabase?.close()
+      reject(error)
+    })
   })
 }
 

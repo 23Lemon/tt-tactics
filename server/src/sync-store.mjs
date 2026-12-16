@@ -1,0 +1,510 @@
+import { and, desc, eq, getTableColumns } from "drizzle-orm"
+import { createHash } from "node:crypto"
+import {
+  changeRoundLastReply,
+  changeRoundSummary,
+  computeImportPayloadHash,
+  computeReviewRevisionSync,
+  isValidReviewRevision,
+  validateSteps,
+} from "./contracts.mjs"
+import { playerPreferences, routineImports, routines } from "./db/schema.mjs"
+
+const { owner: _routineOwner, ...routinePublicFields } = getTableColumns(routines)
+const { owner: _prefOwner, updatedAt: _prefUpdatedAt, ...preferencePublicFields } =
+  getTableColumns(playerPreferences)
+
+function normalizeRoutineRow(row) {
+  return {
+    ...row,
+    steps: validateSteps(row.mode, row.steps) ?? row.steps,
+    reviews: Array.isArray(row.reviews) ? row.reviews : [],
+  }
+}
+
+function formatPreferences(account, row) {
+  return {
+    account,
+    groups: Array.isArray(row?.groups) ? row.groups : [],
+    revision: row?.revision ?? 0,
+    defaultMyHand: row?.defaultMyHand ?? "right",
+    defaultHand: row?.defaultHand ?? "right",
+    defaultRubbers: row?.defaultRubbers && typeof row.defaultRubbers === "object" ? row.defaultRubbers : {},
+  }
+}
+
+function deriveImportPrefix(owner, importId) {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([owner, importId.toLowerCase()]), "utf8")
+    .digest("hex")
+    .slice(0, 24)
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 24),
+  ].join("-")
+}
+
+export function createSyncStore(db, { now = () => Date.now() } = {}) {
+  return {
+    listRoutines(owner) {
+      const items = db
+        .select(routinePublicFields)
+        .from(routines)
+        .where(eq(routines.owner, owner))
+        .orderBy(desc(routines.updatedAt))
+        .all()
+      return items.map(normalizeRoutineRow)
+    },
+
+    createRoutine(owner, data) {
+      const updatedAt = now()
+      return db.transaction(
+        (tx) => {
+          const inserted = tx
+            .insert(routines)
+            .values({
+              id: data.id,
+              owner,
+              title: data.title,
+              mode: data.mode,
+              hand: data.hand,
+              myHand: data.myHand,
+              steps: data.steps,
+              category: data.category,
+              note: data.note,
+              reviews: [],
+              status: data.status,
+              revision: 1,
+              updatedAt,
+            })
+            .onConflictDoNothing()
+            .returning(routinePublicFields)
+            .get()
+
+          if (inserted) {
+            return { status: 201, item: normalizeRoutineRow(inserted) }
+          }
+
+          const existing = tx
+            .select(routinePublicFields)
+            .from(routines)
+            .where(and(eq(routines.owner, owner), eq(routines.id, data.id)))
+            .get()
+
+          if (existing) {
+            return { status: 200, item: normalizeRoutineRow(existing) }
+          }
+
+          return { status: 409, error: "保存失败，请重试。" }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    updateRoutine(owner, data, provided = {}) {
+      const updatedAt = now()
+      return db.transaction(
+        (tx) => {
+          const patch = {
+            mode: data.mode,
+            hand: data.hand,
+            ...(provided.myHand !== false ? { myHand: data.myHand } : {}),
+            status: data.status,
+            title: data.title,
+            note: data.note,
+            ...(provided.category !== false ? { category: data.category } : {}),
+            steps: data.steps,
+            revision: data.revision + 1,
+            updatedAt,
+          }
+
+          const updated = tx
+            .update(routines)
+            .set(patch)
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, data.id),
+                eq(routines.revision, data.revision),
+              ),
+            )
+            .returning(routinePublicFields)
+            .get()
+
+          if (!updated) {
+            return {
+              status: 409,
+              error: "这条套路已在另一处更新。可以另存一条，或从套路库重新打开。",
+            }
+          }
+
+          return { status: 200, item: normalizeRoutineRow(updated) }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    setRoutineCategories(owner, { records, category }) {
+      const updatedAt = now()
+      return db.transaction(
+        (tx) => {
+          for (const record of records) {
+            const existing = tx
+              .select({ revision: routines.revision })
+              .from(routines)
+              .where(and(eq(routines.owner, owner), eq(routines.id, record.id)))
+              .get()
+            if (!existing || existing.revision !== record.revision) {
+              return { status: 409, error: "所选套路已在另一处更新，请刷新后重试。" }
+            }
+          }
+
+          for (const record of records) {
+            const updated = tx
+              .update(routines)
+              .set({
+                category,
+                revision: record.revision + 1,
+                updatedAt,
+              })
+              .where(
+                and(
+                  eq(routines.owner, owner),
+                  eq(routines.id, record.id),
+                  eq(routines.revision, record.revision),
+                ),
+              )
+              .returning({ id: routines.id })
+              .get()
+            if (!updated) {
+              throw new Error("Atomic category update conflict")
+            }
+          }
+
+          return { status: 200, count: records.length }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    appendRoundReview(owner, routineId, round) {
+      return db.transaction(
+        (tx) => {
+          const current = tx
+            .select({ reviews: routines.reviews })
+            .from(routines)
+            .where(and(eq(routines.owner, owner), eq(routines.id, routineId)))
+            .get()
+
+          if (!current) {
+            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+          }
+
+          const existingReviews = Array.isArray(current.reviews) ? current.reviews : []
+          if (existingReviews.some((saved) => saved.id === round.id)) {
+            return { status: 200, reviews: existingReviews }
+          }
+
+          const nextReviews = [...existingReviews, round]
+          const updated = tx
+            .update(routines)
+            .set({ reviews: nextReviews })
+            .where(and(eq(routines.owner, owner), eq(routines.id, routineId)))
+            .returning({ reviews: routines.reviews })
+            .get()
+
+          return { status: 200, reviews: updated.reviews }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    updateRoundSummary(owner, { id, roundId, previous, summary }) {
+      return db.transaction(
+        (tx) => {
+          const current = tx
+            .select({ reviews: routines.reviews })
+            .from(routines)
+            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .get()
+
+          if (!current) {
+            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+          }
+
+          const existingReviews = Array.isArray(current.reviews) ? current.reviews : []
+          let nextReviews
+          try {
+            nextReviews = changeRoundSummary(existingReviews, roundId, previous, summary)
+          } catch (error) {
+            return {
+              status: 409,
+              error: error instanceof Error ? error.message : "请重新加载实战记录。",
+            }
+          }
+
+          if (nextReviews === existingReviews) {
+            return { status: 200, reviews: existingReviews }
+          }
+
+          const updated = tx
+            .update(routines)
+            .set({ reviews: nextReviews })
+            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .returning({ reviews: routines.reviews })
+            .get()
+
+          return { status: 200, reviews: updated.reviews }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    updateRoundLastReply(owner, { id, roundId, index, previous, rate }) {
+      return db.transaction(
+        (tx) => {
+          const current = tx
+            .select({ reviews: routines.reviews })
+            .from(routines)
+            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .get()
+
+          if (!current) {
+            return { status: 404, error: "这条套路已删除，请刷新笔记本。" }
+          }
+
+          const existingReviews = Array.isArray(current.reviews) ? current.reviews : []
+          let nextReviews
+          try {
+            nextReviews = changeRoundLastReply(existingReviews, roundId, index, previous, rate)
+          } catch (error) {
+            return {
+              status: 409,
+              error: error instanceof Error ? error.message : "请重新加载实战记录。",
+            }
+          }
+
+          if (nextReviews === existingReviews) {
+            return { status: 200, reviews: existingReviews }
+          }
+
+          const updated = tx
+            .update(routines)
+            .set({ reviews: nextReviews })
+            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .returning({ reviews: routines.reviews })
+            .get()
+
+          return { status: 200, reviews: updated.reviews }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    deleteRoutine(owner, { id, revision, reviewRevision }) {
+      if (
+        !Number.isSafeInteger(revision) ||
+        revision < 1 ||
+        !isValidReviewRevision(reviewRevision)
+      ) {
+        return { status: 400, error: "请从套路库重新打开这条套路。" }
+      }
+
+      return db.transaction(
+        (tx) => {
+          const current = tx
+            .select({ revision: routines.revision, reviews: routines.reviews })
+            .from(routines)
+            .where(and(eq(routines.owner, owner), eq(routines.id, id)))
+            .get()
+
+          if (!current || current.revision !== revision) {
+            return { status: 409, error: "这条套路已变更，请刷新套路库。" }
+          }
+
+          const actualReviewRevision = computeReviewRevisionSync(current.reviews ?? [])
+          if (actualReviewRevision !== reviewRevision) {
+            return { status: 409, error: "确认删除前有新的实战改动。请刷新套路库后再确认。" }
+          }
+
+          const removed = tx
+            .delete(routines)
+            .where(
+              and(
+                eq(routines.owner, owner),
+                eq(routines.id, id),
+                eq(routines.revision, revision),
+              ),
+            )
+            .returning({ id: routines.id })
+            .get()
+
+          if (!removed) {
+            return { status: 409, error: "这条套路已变更，请刷新套路库。" }
+          }
+
+          return { status: 200, id: removed.id }
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    importRoutineLibrary(owner, { importId, routines: items }) {
+      const normalizedImportId = importId.toLowerCase()
+      const payloadHash = computeImportPayloadHash(items)
+      const prefix = deriveImportPrefix(owner, normalizedImportId)
+      const timestamp = now()
+
+      try {
+        return db.transaction(
+          (tx) => {
+            const existingImport = tx
+              .select({
+                payloadHash: routineImports.payloadHash,
+                routineCount: routineImports.routineCount,
+              })
+              .from(routineImports)
+              .where(
+                and(
+                  eq(routineImports.owner, owner),
+                  eq(routineImports.importId, normalizedImportId),
+                ),
+              )
+              .get()
+
+            if (existingImport) {
+              if (existingImport.payloadHash !== payloadHash) {
+                return { status: 409, error: "该导入编号已用于其他备份内容，请重新发起导入。" }
+              }
+              return { status: 200, count: existingImport.routineCount }
+            }
+
+            tx.insert(routineImports)
+              .values({
+                owner,
+                importId: normalizedImportId,
+                payloadHash,
+                routineCount: items.length,
+                createdAt: timestamp,
+              })
+              .run()
+
+            for (const [index, item] of items.entries()) {
+              const id = `${prefix}${index.toString(16).padStart(8, "0")}`
+              tx.insert(routines)
+                .values({
+                  id,
+                  owner,
+                  title: item.title,
+                  mode: item.mode,
+                  hand: item.hand,
+                  myHand: item.myHand,
+                  steps: item.steps,
+                  category: item.category,
+                  note: item.note,
+                  reviews: item.reviews ?? [],
+                  status: item.status,
+                  revision: 1,
+                  updatedAt: timestamp,
+                })
+                .run()
+            }
+
+            return { status: items.length ? 201 : 200, count: items.length }
+          },
+          { behavior: "immediate" },
+        )
+      } catch (error) {
+        if (error && typeof error === "object" && error.code === "SQLITE_CONSTRAINT_PRIMARYKEY") {
+          return { status: 409, error: "导入套路发生编号冲突，请重新发起导入。" }
+        }
+        throw error
+      }
+    },
+
+    getPreferences(owner) {
+      const row = db
+        .select(preferencePublicFields)
+        .from(playerPreferences)
+        .where(eq(playerPreferences.owner, owner))
+        .get()
+      return formatPreferences(owner, row)
+    },
+
+    updatePreferences(owner, data) {
+      const updatedAt = now()
+      return db.transaction(
+        (tx) => {
+          const existing = tx
+            .select(preferencePublicFields)
+            .from(playerPreferences)
+            .where(eq(playerPreferences.owner, owner))
+            .get()
+          const currentState = formatPreferences(owner, existing)
+
+          if (data.account !== undefined && data.account !== owner) {
+            return {
+              status: 409,
+              error: "账号已切换，请重新选择。",
+              current: currentState,
+            }
+          }
+
+          if (data.revision !== currentState.revision) {
+            return {
+              status: 409,
+              error: "其他设备已更新，已载入最新偏好。请重新勾选后保存。",
+              current: currentState,
+            }
+          }
+
+          const nextValues = {
+            groups: data.groups,
+            defaultMyHand: data.defaultMyHand ?? currentState.defaultMyHand,
+            defaultHand: data.defaultHand ?? currentState.defaultHand,
+            defaultRubbers: data.defaultRubbers ?? currentState.defaultRubbers,
+            revision: currentState.revision + 1,
+            updatedAt,
+          }
+
+          const saved = existing
+            ? tx
+                .update(playerPreferences)
+                .set(nextValues)
+                .where(
+                  and(
+                    eq(playerPreferences.owner, owner),
+                    eq(playerPreferences.revision, currentState.revision),
+                  ),
+                )
+                .returning(preferencePublicFields)
+                .get()
+            : tx
+                .insert(playerPreferences)
+                .values({ owner, ...nextValues })
+                .returning(preferencePublicFields)
+                .get()
+
+          if (!saved) {
+            const latest = tx
+              .select(preferencePublicFields)
+              .from(playerPreferences)
+              .where(eq(playerPreferences.owner, owner))
+              .get()
+            return {
+              status: 409,
+              error: "其他设备已更新，已载入最新偏好。请重新勾选后保存。",
+              current: formatPreferences(owner, latest),
+            }
+          }
+
+          return { status: 200, value: formatPreferences(owner, saved) }
+        },
+        { behavior: "immediate" },
+      )
+    },
+  }
+}
