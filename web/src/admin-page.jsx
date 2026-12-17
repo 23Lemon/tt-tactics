@@ -1330,19 +1330,35 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   <span className="admin-badge" data-tone={backupBadge.tone}>
                     {backupBadge.text}
                   </span>
-                  {overview?.backup?.verified === true && (
+                  {overview?.backup?.status === "ok" && overview?.backup?.verified === true && (
                     <span className="admin-badge">
                       <CheckCircle2 size={12} aria-hidden="true"/>已校验
                     </span>
                   )}
                 </div>
                 <p className="admin-card-sub">{overview?.backup?.message || "正在读取备份状态…"}</p>
-                <div className="admin-meta-line">
-                  <span>最近时间：{formatTime(overview?.backup?.lastBackupAt)}</span>
-                  <span>距今：{formatDurationSeconds(overview?.backup?.ageSeconds)}</span>
-                  <span>文件大小：{formatBytes(overview?.backup?.fileSizeBytes)}</span>
-                  {overview?.backup?.fileName && <span>文件：{overview.backup.fileName}</span>}
-                </div>
+                {overview?.backup?.status === "failed" ? (
+                  <div className="admin-meta-line">
+                    <span>最近尝试：{formatTime(overview?.backup?.lastAttemptAt)}</span>
+                    <span>上次成功：{formatTime(overview?.backup?.lastSuccessAt)}</span>
+                    {overview?.backup?.lastSuccessFileName && (
+                      <span>旧成功文件：{overview.backup.lastSuccessFileName}</span>
+                    )}
+                    {overview?.backup?.retainedCount !== null && overview?.backup?.retainedCount !== undefined && (
+                      <span>本地留存：{overview.backup.retainedCount} 份</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="admin-meta-line">
+                    <span>最近时间：{formatTime(overview?.backup?.lastBackupAt)}</span>
+                    <span>距今：{formatDurationSeconds(overview?.backup?.ageSeconds)}</span>
+                    <span>文件大小：{formatBytes(overview?.backup?.fileSizeBytes)}</span>
+                    {overview?.backup?.fileName && <span>文件：{overview.backup.fileName}</span>}
+                    {overview?.backup?.retainedCount !== null && overview?.backup?.retainedCount !== undefined && (
+                      <span>本地留存：{overview.backup.retainedCount} 份</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

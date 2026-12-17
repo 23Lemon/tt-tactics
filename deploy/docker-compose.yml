@@ -1,0 +1,60 @@
+# 独立自托管后端单机轻量容器编排（严格仅回环绑定，严禁暴露 0.0.0.0）
+# 宿主机目录规范见 DEPLOYMENT.md：/srv/tt-tactics/{app,web,data,backups,env,logs,caddy}
+#
+# 注意：
+# - 使用 network_mode: host 配合 HOST=127.0.0.1，确保服务在 Linux 宿主机上仅监听回环 127.0.0.1:3001，
+#   既避免 0.0.0.0 暴露，也避免 Docker 自动写入绕过宿主机防火墙的 iptables 端口转发规则。
+# - 本阶段在接入真实发信与获得正式上线授权前，严禁使用 NODE_ENV=production 或非回环 APP_ORIGIN 启动。
+
+services:
+  tt-tactics-api:
+    image: ${TT_SERVER_IMAGE:-tt-tactics-server:local}
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    container_name: tt-tactics-api
+    restart: unless-stopped
+    network_mode: host
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    env_file:
+      - ${TT_ENV_FILE:-/srv/tt-tactics/env/server.env}
+    environment:
+      HOST: "127.0.0.1"
+      PORT: "${PORT:-3001}"
+      DB_PATH: "/srv/tt-tactics/data/tt-tactics.sqlite"
+      REVOCATION_LEDGER_PATH: "/srv/tt-tactics/data/revocation-ledger.sqlite"
+      BACKUP_DIR: "/srv/tt-tactics/backups"
+      BACKUP_STATUS_PATH: "/srv/tt-tactics/backup-status/backup-status.json"
+    volumes:
+      - ${TT_DATA_DIR:-/srv/tt-tactics/data}:/srv/tt-tactics/data
+      - ${TT_BACKUPS_DIR:-/srv/tt-tactics/backups}:/srv/tt-tactics/backups:ro
+      - ${TT_BACKUP_STATUS_DIR:-/srv/tt-tactics/logs/backup-status}:/srv/tt-tactics/backup-status:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

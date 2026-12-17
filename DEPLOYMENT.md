@@ -11,7 +11,7 @@
 - **独立定位与隔离**：独立自托管后端用于提供账号体系、云端存储与跨设备同步，与现有 **GitHub Pages** 和 **ChatGPT Site** 保持完全隔离，不破坏既有入口。
 - **单机轻量架构**：采用单台轻量云服务器，保持环境精简，不安装无关管理面板或冗余后台服务。
 - **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，规划为同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机后端容器，减少不必要的跨域（CORS）配置。
-- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth**，以 **Docker / Docker Compose** 仅回环容器化运行（按 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分批引入：第 1–6 批回环骨架、SQLite WAL + Drizzle 同步迁移、Better Auth 认证/邀请/管理员 TOTP、独立站 `web/` 游客本地库/PWA/安全迁入/离线缓存/持久补传队列/退出三选一、30 天回收站、7 天冷静期注销与独立持久撤销账本热备防复活均已合并；第 7 批私有管理页与隐私红线审计已实现待合并且仅限本机模拟，容器编排在第 8 批引入）。
+- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth**，以 **Docker / Docker Compose** 仅回环容器化运行（按 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分批引入：第 1–7 批后端骨架、SQLite WAL + Drizzle 同步迁移、Better Auth 认证/邀请/管理员 TOTP、独立站 `web/` 游客本地库/PWA/安全迁入/离线缓存/持久补传队列/退出三选一、30 天回收站、7 天冷静期注销与独立持久撤销账本热备防复活、私有管理页与隐私红线审计均已合并；第 8 批容器编排、Caddy 同源模板、在线热备与 7 天清理、30 天加密异地/去重告警接口、恢复演练与人工发布/回滚清单已实现待合并且仅限本机回环模拟）。
 
 ---
 
@@ -26,7 +26,7 @@
 | `/srv/tt-tactics/data/` | SQLite 持久化数据目录（数据库及 WAL 相关文件，独立于容器生命周期） |
 | `/srv/tt-tactics/backups/` | SQLite 在线一致性热备输出目录 |
 | `/srv/tt-tactics/env/` | 生产环境变量与密钥目录（仅宿主机本地维护，严禁入库或打入镜像） |
-| `/srv/tt-tactics/logs/` | 应用与运维备份脚本日志目录 |
+| `/srv/tt-tactics/logs/` | 应用与运维备份脚本日志目录（含独立于备份卷的 `/srv/tt-tactics/logs/backup-status/` 状态目录，单独只读挂载供容器读取） |
 | `/srv/tt-tactics/caddy/` | 正式域名反向代理配置模板 |
 
 ### SQLite 与 Drizzle 持久化约束
@@ -74,10 +74,10 @@
 
 ## 5. 当前状态与待办事项
 
-当前已完成第一阶段服务器基础环境初始化（系统安全加固、SSH 密钥登录、双层防火墙、Docker / Compose、Caddy 占位配置与 `/srv/tt-tactics/` 目录规划）；仓库内第 1–6 批后端骨架、核心云端同步、Better Auth 认证/邀请/管理员 TOTP、独立站前端游客工作流/安全迁入/离线缓存/持久补传队列、30 天回收站、7 天冷静期注销与独立持久撤销账本均已合并，第 7 批私有管理页、聚合统计、账号启停防复活与隐私红线审计已实现待合并（仅限本机回环模拟）；尚未接入真实外部发信、第 8 批容器编排或生产部署。
+当前已完成第一阶段服务器基础环境初始化（系统安全加固、SSH 密钥登录、双层防火墙、Docker / Compose、Caddy 占位配置与 `/srv/tt-tactics/` 目录规划）；仓库内第 1–7 批后端骨架、核心云端同步、Better Auth 认证/邀请/管理员 TOTP、独立站前端游客工作流/安全迁入/离线缓存/持久补传队列、30 天回收站、7 天冷静期注销与独立持久撤销账本、私有管理页与隐私红线审计均已合并；第 8 批生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`、Caddy 本地/生产同源配置模板（`deploy/caddy/`）、SQLite 在线热备与 7 天清理（失败状态覆盖旧成功文件展示）、30 天加密异地与六类告警去重接口、增强防复活恢复演练、仅构建 CI 工作流与上线/回滚人工清单（[deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)）已实现待合并（仅限本机回环模拟，且本机未安装 Docker 未实跑容器构建/启动）；尚未接入真实外部发信、正式域名或生产部署。
 
 后续待完成事项（按八批串行路线图推进，真实上线另行授权）：
 
-- [x] 第 7 批：完成私有管理页与隐私红线审计（已实现待合并，仅本地模拟验证）
-- [ ] 第 8 批：完成仅回环 Docker Compose 编排、Caddy 同源静态 Vite + `/api/*` 联调、SQLite 在线热备（本机 7 天、预留加密异地 30 天接口）、告警去重接口、恢复演练与上线前精简联测
-- [ ] 上线前另行授权：购买并解析正式域名、切换 Caddy 至同源自动 HTTPS 模式、核验生产环境变量并按「构建自动、发布与回退人工批准」上线
+- [x] 第 7 批：完成私有管理页与隐私红线审计（已合并，#46）
+- [x] 第 8 批：完成仅回环 Docker Compose 编排、Caddy 同源静态 Vite + `/api/*` 联调、SQLite 在线热备（本机 7 天、预留加密异地 30 天接口）、告警去重接口、恢复演练与上线/回滚清单（已实现待合并，仅本机模拟验证）
+- [ ] 上线前另行授权：按 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 完成正式域名解析、切换 Caddy 至同源自动 HTTPS 模式、接入真实发信与可选异地/告警适配器、核验生产环境变量并按「构建自动、发布与回退人工批准」上线
