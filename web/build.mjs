@@ -27,7 +27,7 @@ await build({
 const assetsDir = path.join(outDir, "web-assets")
 const assetEntries = await readdir(assetsDir).catch(() => [])
 const precacheAssets = assetEntries
-  .filter((name) => /\.(?:js|css|svg|png|ico|woff2?)$/i.test(name))
+  .filter((name) => /\.(?:js|css|svg|png|ico|woff2?)$/i.test(name) && !/admin/i.test(name))
   .sort()
   .map((name) => `./web-assets/${name}`)
 

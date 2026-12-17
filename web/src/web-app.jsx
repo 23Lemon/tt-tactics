@@ -1561,7 +1561,10 @@ function AccountModal({
     } catch (problem) {
       const message = problem instanceof Error ? problem.message : "登录失败，请重试。"
       setError(message)
-      if (problem?.status === 403 || /验证|verify/i.test(message)) {
+      if (
+        problem?.code !== "ACCOUNT_DISABLED" &&
+        (problem?.code === "EMAIL_NOT_VERIFIED" || (problem?.status === 403 && /验证|verify/i.test(message)))
+      ) {
         setNeedsVerifyEmail(loginEmail.trim())
       }
     } finally {

@@ -69,6 +69,19 @@ export function startWebPreviewServer({
     }
 
     let safePath = decodeURIComponent(reqUrl.pathname)
+    const isAdminRoute = safePath === "/admin" || safePath.startsWith("/admin/")
+    if (safePath.startsWith("/admin/")) {
+      res.writeHead(308, {
+        Location: "/admin",
+        "Cache-Control": "private, no-store, no-cache, must-revalidate",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+      })
+      res.end()
+      return
+    }
     if (safePath === "/") safePath = "/index.html"
     const filePath = path.resolve(resolvedDist, `.${safePath}`)
     if (!filePath.startsWith(resolvedDist + path.sep) && filePath !== resolvedDist) {
@@ -87,11 +100,22 @@ export function startWebPreviewServer({
     }
 
     const ext = path.extname(target).toLowerCase()
-    const headers = {
-      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "X-Content-Type-Options": "nosniff",
-      "Cache-Control": target.endsWith("sw.js") || target.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
-    }
+    const headers = isAdminRoute
+      ? {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+          Expires: "0",
+          "X-Frame-Options": "DENY",
+          "Referrer-Policy": "no-referrer",
+          "X-Robots-Tag": "noindex, nofollow, noarchive",
+        }
+      : {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": target.endsWith("sw.js") || target.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
+        }
     res.writeHead(200, headers)
     if (req.method === "HEAD") {
       res.end()

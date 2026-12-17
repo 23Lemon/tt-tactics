@@ -881,8 +881,10 @@ test("admin gate enforces server-configured stable userId, mandatory TOTP, singl
   assert.equal(beforeTotp.status, 403)
   assert.equal(beforeTotp.json.code, "ADMIN_MFA_REQUIRED")
 
-  // Batch 7 admin dashboard routes are NOT implemented in Batch 3 (404).
-  assert.equal((await req("/api/admin/overview", { jar: adminJar })).status, 404)
+  // Batch 7 admin dashboard routes enforce the same TOTP short-session gate (403 before TOTP).
+  const overviewBeforeTotp = await req("/api/admin/overview", { jar: adminJar })
+  assert.equal(overviewBeforeTotp.status, 403)
+  assert.equal(overviewBeforeTotp.json.code, "ADMIN_MFA_REQUIRED")
 
   // Admin enrolls TOTP (requires currentPassword) and confirms with valid 6-digit code.
   const setupRes = await req("/api/admin/mfa/setup", {

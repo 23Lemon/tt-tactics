@@ -1,5 +1,7 @@
 import { Hono } from "hono"
+import { performance } from "node:perf_hooks"
 import { ADMIN_SESSION_COOKIE_NAME } from "./admin-auth.mjs"
+import { createAdminService } from "./admin-service.mjs"
 import { createAuthService } from "./auth.mjs"
 import {
   hasClientOwnerField,
@@ -17,6 +19,7 @@ import {
   validateRoundSummaryUpdatePayload,
   validateRoutinePayload,
 } from "./contracts.mjs"
+import { createMetricsCollector } from "./metrics.mjs"
 import { RevocationLedgerError } from "./revocation-ledger.mjs"
 import { createSyncStore } from "./sync-store.mjs"
 
@@ -48,6 +51,16 @@ function applyPublicHeaders(c) {
 function applyPrivateHeaders(c) {
   c.header("Cache-Control", "private, no-store")
   c.header("X-Content-Type-Options", "nosniff")
+}
+
+function applyAdminHeaders(c) {
+  c.header("Cache-Control", "private, no-store, no-cache, must-revalidate")
+  c.header("Pragma", "no-cache")
+  c.header("Expires", "0")
+  c.header("X-Content-Type-Options", "nosniff")
+  c.header("X-Frame-Options", "DENY")
+  c.header("Referrer-Policy", "no-referrer")
+  c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
 }
 
 function parseCookieValue(cookieHeader, targetName) {
@@ -333,6 +346,9 @@ export function createApp({
   now = () => Date.now(),
   onAuthLog = null,
   trashRetentionMs = undefined,
+  backupStatusPath = null,
+  backupDir = null,
+  metrics = null,
 } = {}) {
   const app = new Hono()
   const resolvedTrashRetentionMs =
@@ -356,8 +372,53 @@ export function createApp({
         })
       : null)
 
+  const metricsCollector = metrics ?? createMetricsCollector({ now })
+  const adminService =
+    db && authService
+      ? createAdminService({
+          db,
+          authService,
+          metrics: metricsCollector,
+          backupStatusPath,
+          backupDir,
+          now,
+        })
+      : null
+
   const expectedOrigin = authService?.config?.appOrigin ?? null
   const secureCookies = Boolean(expectedOrigin && expectedOrigin.startsWith("https://"))
+
+  function safeRecordActiveUser(userId) {
+    if (!adminService || !userId) return
+    try {
+      adminService.recordActiveUser(userId)
+    } catch { /* Non-fatal analytics hook. */ }
+  }
+
+  function safeRecordFeatureUsage(featureKey) {
+    if (!adminService || !featureKey) return
+    try {
+      adminService.recordFeatureUsage(featureKey)
+    } catch { /* Non-fatal analytics hook. */ }
+  }
+
+  // Record truthful in-process HTTP performance metrics for non-admin API traffic.
+  app.use("/api/*", async (c, next) => {
+    const pathname = new URL(c.req.url).pathname
+    const shouldTrack =
+      pathname !== "/api/health" &&
+      pathname !== "/api/admin" &&
+      !pathname.startsWith("/api/admin/")
+    const started = shouldTrack ? performance.now() : 0
+    await next()
+    if (shouldTrack) {
+      metricsCollector.record({
+        status: c.res?.status ?? 500,
+        durationMs: performance.now() - started,
+        pathname,
+      })
+    }
+  })
 
   app.get("/api/health", (c) => {
     applyPublicHeaders(c)
@@ -381,6 +442,15 @@ export function createApp({
         error: "该账号已注销并彻底清理，无法继续访问。",
         deletedAccountMatchesExpected: Boolean(resolved.deletedAccountMatchesExpected),
         deletedAccountId: resolved.deletedAccountMatchesExpected ? resolved.deletedAccountId : null,
+      }
+    }
+    if (resolved.accountDisabled) {
+      c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+      return {
+        ok: false,
+        status: 401,
+        code: "ACCOUNT_DISABLED",
+        error: "该账号已被管理员停用，当前会话已失效。",
       }
     }
     if (!resolved.session || !resolved.user) {
@@ -441,12 +511,13 @@ export function createApp({
         return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
       }
 
-      if (authService.config.registrationMode === "closed") {
+      const registrationMode = authService.getRegistrationMode()
+      if (registrationMode === "closed") {
         return c.json({ error: "当前暂停新用户注册。", code: "REGISTRATION_CLOSED" }, 403)
       }
 
       const { inviteCode, ...forwardPayload } = body.data
-      if (authService.config.registrationMode === "invite-only") {
+      if (registrationMode === "invite-only") {
         const preCheck = authService.invites.canUseInvite(inviteCode)
         if (!preCheck.ok) {
           return c.json(
@@ -509,6 +580,10 @@ export function createApp({
           200,
         )
       }
+      if (resolved.accountDisabled) {
+        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        return c.json({ session: null, user: null, accountDisabled: true }, 200)
+      }
       if (!resolved.session || !resolved.user) {
         return c.json(null, 200)
       }
@@ -558,6 +633,9 @@ export function createApp({
         await authService.recordFailedLoginAttempt(body.data.email)
       } else if (response.ok) {
         authService.clearFailedLoginAttempts(body.data.email)
+        if (allowed.user?.id) {
+          safeRecordActiveUser(allowed.user.id)
+        }
       }
       return wrapBetterAuthResponse(response)
     }
@@ -636,6 +714,9 @@ export function createApp({
         const expired = await authService.accountDeletion.enforceIfExpired(jwtPayload.userId)
         if (expired.expired || authService.ledger.isAccountDeleted(jwtPayload.userId)) {
           return c.json({ error: "该账号已注销，验证链接已失效。", code: "ACCOUNT_DELETED" }, 400)
+        }
+        if (authService.isAccountDisabled(jwtPayload.userId)) {
+          return c.json({ error: "该账号已被管理员停用，验证链接不可用。", code: "ACCOUNT_DISABLED" }, 403)
         }
       }
       // Fail closed before mutating Main DB if independent revocation ledger is closed/corrupted.
@@ -963,7 +1044,7 @@ export function createApp({
     return c.json({ error: "Not Found" }, 404)
   })
 
-  // Batch 3 Admin MFA & short-session gate routes (no Batch 7 admin dashboard)
+  // Batch 3 & Batch 7 Admin MFA, short-session gate & private admin API routes
   async function requireConfiguredAdminUser(c) {
     const authState = await resolveVerifiedAuthSession(c)
     if (!authState.ok) {
@@ -981,11 +1062,64 @@ export function createApp({
         response: c.json({ error: "当前账号无管理员权限。", code: "ADMIN_FORBIDDEN" }, 403),
       }
     }
+    const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+    if (expectedAccount && expectedAccount !== authState.user.id) {
+      return {
+        ok: false,
+        response: c.json(
+          {
+            error: "当前登录账号已切换，已阻止跨账号管理操作，请刷新后重试。",
+            code: "ACCOUNT_MISMATCH",
+          },
+          409,
+        ),
+      }
+    }
     return { ok: true, session: authState.session, user: authState.user }
   }
 
+  async function requireVerifiedAdminSession(c) {
+    applyAdminHeaders(c)
+    if (!authService || !adminService) {
+      return { ok: false, response: c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503) }
+    }
+    const isMutating = c.req.method !== "GET" && c.req.method !== "HEAD"
+    const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: isMutating })
+    if (!originCheck.ok) {
+      return { ok: false, response: c.json({ error: originCheck.error }, originCheck.status) }
+    }
+    const adminUser = await requireConfiguredAdminUser(c)
+    if (!adminUser.ok) return adminUser
+
+    const adminToken = parseCookieValue(c.req.header("Cookie") ?? "", ADMIN_SESSION_COOKIE_NAME)
+    const verified = authService.adminAuth.verifyAdminSession({
+      userId: adminUser.user.id,
+      authSessionId: adminUser.session.id,
+      adminToken,
+    })
+    if (!verified.ok) {
+      return {
+        ok: false,
+        response: c.json(
+          {
+            error: verified.error,
+            code: verified.code,
+            mfaEnabled: authService.adminAuth.getMfaStatus(adminUser.user.id).enabled,
+          },
+          verified.status,
+        ),
+      }
+    }
+    return {
+      ok: true,
+      user: adminUser.user,
+      session: adminUser.session,
+      adminSession: verified.session,
+    }
+  }
+
   app.post("/api/admin/mfa/setup", async (c) => {
-    applyPrivateHeaders(c)
+    applyAdminHeaders(c)
     if (!authService) return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
 
     const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: true })
@@ -1030,7 +1164,7 @@ export function createApp({
   })
 
   app.post("/api/admin/mfa/confirm", async (c) => {
-    applyPrivateHeaders(c)
+    applyAdminHeaders(c)
     if (!authService) return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
 
     const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: true })
@@ -1077,7 +1211,7 @@ export function createApp({
   })
 
   app.post("/api/admin/session/verify", async (c) => {
-    applyPrivateHeaders(c)
+    applyAdminHeaders(c)
     if (!authService) return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
 
     const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: true })
@@ -1126,8 +1260,11 @@ export function createApp({
   })
 
   app.get("/api/admin/session", async (c) => {
-    applyPrivateHeaders(c)
+    applyAdminHeaders(c)
     if (!authService) return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
+
+    const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: false })
+    if (!originCheck.ok) return c.json({ error: originCheck.error }, originCheck.status)
 
     const adminUser = await requireConfiguredAdminUser(c)
     if (!adminUser.ok) return adminUser.response
@@ -1139,7 +1276,14 @@ export function createApp({
       adminToken,
     })
     if (!verified.ok) {
-      return c.json({ error: verified.error, code: verified.code }, verified.status)
+      return c.json(
+        {
+          error: verified.error,
+          code: verified.code,
+          mfaEnabled: authService.adminAuth.getMfaStatus(adminUser.user.id).enabled,
+        },
+        verified.status,
+      )
     }
 
     return c.json(
@@ -1154,7 +1298,7 @@ export function createApp({
   })
 
   app.post("/api/admin/session/logout", async (c) => {
-    applyPrivateHeaders(c)
+    applyAdminHeaders(c)
     if (!authService) return c.json({ error: "认证服务未配置，默认拒绝访问。" }, 503)
 
     const originCheck = checkSameOrigin(c, expectedOrigin, { requireOnCookie: true })
@@ -1172,6 +1316,168 @@ export function createApp({
     }
     c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
     return c.json({ status: true }, 200)
+  })
+
+  // Batch 7 Private Admin Panel APIs (strictly gated: configured admin + active parent session + valid TOTP short session)
+  app.get("/api/admin/overview", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    return c.json(adminService.getOverview(), 200)
+  })
+
+  app.get("/api/admin/users", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const q = c.req.query("q") ?? ""
+    const status = c.req.query("status") ?? "all"
+    const rawLimit = Number(c.req.query("limit") ?? "50")
+    const rawOffset = Number(c.req.query("offset") ?? "0")
+    const result = adminService.listUsers({
+      q,
+      status,
+      limit: Number.isSafeInteger(rawLimit) ? rawLimit : 50,
+      offset: Number.isSafeInteger(rawOffset) ? rawOffset : 0,
+    })
+    return c.json(result, 200)
+  })
+
+  app.post("/api/admin/users/:userId/disable", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const rateLimited = applyRateLimit(c, "adminAction", gate.user.id)
+    if (rateLimited) return rateLimited
+
+    let reason = ""
+    const contentType = c.req.header("Content-Type") ?? ""
+    if (contentType.toLowerCase().startsWith("application/json")) {
+      const body = await readJsonObject(c, 4_096, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      if (body.data.reason !== undefined && typeof body.data.reason !== "string") {
+        return c.json({ error: "停用原因必须是字符串。" }, 400)
+      }
+      reason = body.data.reason ?? ""
+    }
+
+    const result = await adminService.disableUser({
+      targetUserId: c.req.param("userId"),
+      adminUserId: gate.user.id,
+      reason,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json(
+      {
+        user: result.user,
+        revokedSessions: result.revokedSessions,
+        revokedAdminSessions: result.revokedAdminSessions,
+      },
+      result.status,
+    )
+  })
+
+  app.post("/api/admin/users/:userId/enable", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const rateLimited = applyRateLimit(c, "adminAction", gate.user.id)
+    if (rateLimited) return rateLimited
+
+    const result = await adminService.enableUser({
+      targetUserId: c.req.param("userId"),
+      adminUserId: gate.user.id,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json({ user: result.user }, result.status)
+  })
+
+  app.get("/api/admin/invites", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const status = c.req.query("status") ?? "all"
+    const rawLimit = Number(c.req.query("limit") ?? "100")
+    const result = adminService.listInvites({
+      status,
+      limit: Number.isSafeInteger(rawLimit) ? rawLimit : 100,
+    })
+    return c.json(result, 200)
+  })
+
+  app.post("/api/admin/invites", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const rateLimited = applyRateLimit(c, "adminAction", gate.user.id)
+    if (rateLimited) return rateLimited
+
+    const body = await readJsonObject(c, 8_192, {
+      expectedOrigin,
+      requireOriginOnCookie: true,
+      rejectOwnerFields: true,
+    })
+    if (!body.ok) return c.json({ error: body.error }, body.status)
+
+    const result = adminService.createInvite({
+      adminUserId: gate.user.id,
+      label: body.data.label,
+      maxUses: body.data.maxUses ?? 1,
+      expiresInHours: body.data.expiresInHours ?? 168,
+      expiresAt: body.data.expiresAt,
+      code: body.data.code,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json({ invite: result.invite }, result.status)
+  })
+
+  app.post("/api/admin/invites/:inviteId/disable", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const rateLimited = applyRateLimit(c, "adminAction", gate.user.id)
+    if (rateLimited) return rateLimited
+
+    const result = adminService.disableInvite({
+      inviteId: c.req.param("inviteId"),
+      adminUserId: gate.user.id,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json({ invite: result.invite }, result.status)
+  })
+
+  app.get("/api/admin/settings", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    return c.json({ registration: adminService.getRegistrationSetting() }, 200)
+  })
+
+  app.put("/api/admin/settings/registration", async (c) => {
+    const gate = await requireVerifiedAdminSession(c)
+    if (!gate.ok) return gate.response
+    const rateLimited = applyRateLimit(c, "adminAction", gate.user.id)
+    if (rateLimited) return rateLimited
+
+    const body = await readJsonObject(c, 4_096, {
+      expectedOrigin,
+      requireOriginOnCookie: true,
+      rejectOwnerFields: true,
+    })
+    if (!body.ok) return c.json({ error: body.error }, body.status)
+
+    const result = adminService.setRegistrationMode({
+      mode: body.data.mode,
+      adminUserId: gate.user.id,
+    })
+    if (!result.ok) {
+      return c.json({ error: result.error, code: result.code }, result.status)
+    }
+    return c.json({ registration: result.registration }, result.status)
   })
 
   // Business routes authentication middleware
@@ -1251,6 +1557,7 @@ export function createApp({
     c.set("owner", authState.user.id)
     c.set("authUser", authState.user)
     c.set("authSession", authState.session)
+    safeRecordActiveUser(authState.user.id)
     await next()
   }
 
@@ -1289,6 +1596,7 @@ export function createApp({
     if (result.error) {
       return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
     }
+    safeRecordFeatureUsage("routine_create")
     return c.json({ item: result.item }, result.status)
   })
 
@@ -1302,6 +1610,7 @@ export function createApp({
     const owner = c.get("owner")
     const result = store.updateRoutine(owner, validation.value, validation.provided)
     if (result.error) return c.json({ error: result.error }, result.status)
+    safeRecordFeatureUsage("routine_update")
     return c.json({ item: result.item }, result.status)
   })
 
@@ -1317,6 +1626,7 @@ export function createApp({
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.setRoutineCategories(owner, validation.value)
       if (result.error) return c.json({ error: result.error }, result.status)
+      safeRecordFeatureUsage("routine_batch_category")
       return c.json({ count: result.count }, result.status)
     }
 
@@ -1325,6 +1635,7 @@ export function createApp({
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundLastReply(owner, validation.value)
       if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+      safeRecordFeatureUsage("review_update")
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1333,6 +1644,7 @@ export function createApp({
       if (!validation.ok) return c.json({ error: validation.error }, 400)
       const result = store.updateRoundSummary(owner, validation.value)
       if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+      safeRecordFeatureUsage("review_update")
       return c.json({ reviews: result.reviews }, result.status)
     }
 
@@ -1344,6 +1656,7 @@ export function createApp({
 
     const result = store.appendRoundReview(owner, data.id, validation.value)
     if (result.error) return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
+    safeRecordFeatureUsage("review_append")
     return c.json({ reviews: result.reviews }, result.status)
   })
 
@@ -1357,6 +1670,7 @@ export function createApp({
     const owner = c.get("owner")
     const result = store.deleteRoutine(owner, validation.value)
     if (result.error) return c.json({ error: result.error }, result.status)
+    safeRecordFeatureUsage("routine_trash")
     return c.json({ id: result.id }, result.status)
   })
 
@@ -1371,6 +1685,9 @@ export function createApp({
     const verifyLive = c.req.query("verifyLive") === "1"
     const result = store.importRoutineLibrary(owner, validation.value, { verifyLive })
     if (result.error) return c.json({ error: result.error }, result.status)
+    if (!result.alreadyImported) {
+      safeRecordFeatureUsage("routine_import")
+    }
     if (verifyLive) {
       return c.json(
         {
@@ -1410,6 +1727,7 @@ export function createApp({
         result.status,
       )
     }
+    safeRecordFeatureUsage("preferences_update")
     return c.json(result.value, result.status)
   })
 
@@ -1432,6 +1750,7 @@ export function createApp({
     if (result.error) {
       return c.json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status)
     }
+    safeRecordFeatureUsage("routine_restore")
     return c.json({ item: result.item }, result.status)
   })
 
@@ -1487,6 +1806,7 @@ export function createApp({
       user: authUser,
       store,
     })
+    safeRecordFeatureUsage("account_export")
     return c.json(exported, 200)
   })
 
@@ -1627,7 +1947,12 @@ export function createApp({
   }
 
   app.notFound((c) => {
-    applyPublicHeaders(c)
+    const pathname = new URL(c.req.url).pathname
+    if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) {
+      applyAdminHeaders(c)
+    } else {
+      applyPublicHeaders(c)
+    }
     return c.json({ error: "Not Found" }, 404)
   })
 

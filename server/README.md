@@ -8,7 +8,7 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../DEPLOYMENT.md](../DEPLOYMENT.md)
 
-## 当前范围（第 1–5 批已合并 + 第 6 批：30 天回收站、7 天注销冷静期与独立防复活撤销账本，待合并）
+## 当前范围（第 1–6 批已合并 + 第 7 批：私有管理接口、汇总指标与隐私红线，待合并）
 
 在第 1 批回环骨架与第 2 批核心云端同步（均已合并）的基础上，本批接入真实 Better Auth 认证与安全门禁：
 
@@ -28,9 +28,13 @@
 - **多设备 30 天滑动会话**：
   - 普通用户会话默认 30 天有效期、按 1 天滑动窗口续期，并在业务接口请求中同步回传刷新 Cookie。
   - 提供多设备会话列表（仅返回不透明摘要与元信息，不暴露原始会话 Cookie 令牌）、单设备撤销（`POST /api/auth/revoke-session`）、撤销其他设备（`POST /api/auth/revoke-other-sessions`）、全部撤销（`POST /api/auth/revoke-sessions`）与登出（`POST /api/auth/sign-out`），严格按当前账号隔离。
-- **管理员最小特权与 TOTP 短会话（不含第 7 批管理后台）**：
+- **管理员最小特权、TOTP 短会话与第 7 批私有管理接口**：
   - 管理员身份仅由服务端 `ADMIN_USER_IDS` 中的稳定用户 ID 指定，禁止客户端通过注册、资料更新或请求头自助提权。
-  - 管理员须先完成密码校验 + `otpauth` TOTP 初始化与确认（`POST /api/admin/mfa/setup`、`POST /api/admin/mfa/confirm`），之后通过 TOTP（带时间步防重放）或一次性并发安全恢复码（`POST /api/admin/session/verify`）换取短管理会话 Cookie（默认 15 分钟，绑定父 Better Auth 会话，父会话撤销即级联失效），方可通过 `GET /api/admin/session` 进入管理权限范围；第 7 批管理页面与聚合接口（如 `/api/admin/overview`）本批不实现，仍返回 `404`。
+  - 管理员须先完成密码校验 + `otpauth` TOTP 初始化与确认（`POST /api/admin/mfa/setup`、`POST /api/admin/mfa/confirm`），之后通过 TOTP（带时间步防重放）或一次性并发安全恢复码（`POST /api/admin/session/verify`）换取短管理会话 Cookie（默认 15 分钟，`HttpOnly` + `SameSite=Strict` + `Path=/api/admin`，绑定当前父 Better Auth 会话，父会话撤销即级联失效）。
+  - 增量迁移 `drizzle/0003_admin_panel_and_metrics.sql` 在不改写 `0000`/`0001`/`0002` 的前提下新增 `account_controls`、`site_settings`、`daily_active_users`、`feature_usage_daily` 与 `admin_audit_logs` 表。
+  - 新增并统一门禁保护 `GET /api/admin/overview`、`GET /api/admin/users`、`POST /api/admin/users/:userId/disable`、`POST /api/admin/users/:userId/enable`、`GET /api/admin/invites`、`POST /api/admin/invites`、`POST /api/admin/invites/:inviteId/disable`、`GET /api/admin/settings`、`PUT /api/admin/settings/registration`；全部 `/api/admin/*` 响应强制 `Cache-Control: private, no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`X-Robots-Tag: noindex, nofollow, noarchive` 与同源/防跨站校验。
+  - 账号停用立即撤销目标账号全部普通会话与管理会话，并写入独立持久撤销账本（`ACCOUNT_DISABLED` / `ACCOUNT_ENABLED`）防止热备回滚复活（永久注销墓碑始终优先，停用前旧会话在恢复启用后仍不可复活；禁止管理员自停）；邀请码创建明文仅返回一次、库中仅存 HMAC 摘要；注册三模式（`open` / `invite-only` / `closed`）实时生效并持久化。
+  - 仅返回脱敏邮箱与汇总级指标（日/周/月活、注册量、功能次数、套路/复盘总量）、进程内实时性能（无样本为 `null`）与如实反映真实/未知状态的最近备份信息（不暴露宿主机绝对路径）；严禁返回私人业务正文或提供代登接口（相关探针均返回 `404`）。
 - **第 6 批 30 天回收站、7 天注销冷静期与独立持久撤销账本**：
   - 增量迁移 `drizzle/0002_trash_and_account_deletion.sql` 在不改写 `0000`/`0001` 的前提下为 `routines` 增加 `deleted_at`/`purge_after` 与索引，并新增 `account_deletions` 与 `ledger_sync_state` 表。
   - `DELETE /api/routines`（保持双版本校验与返回形态）将套路软删除至 30 天回收站；新增 `GET /api/routines/trash`、`POST /api/routines/trash/restore`、`DELETE /api/routines/trash`（双版本彻底删除）、`POST /api/routines/trash/empty`，严格按账号隔离且绝不影响在用套路；满 30 天即精确拒绝恢复（`410 TRASH_ITEM_EXPIRED`）并由启动与定时维护任务自动清理。
@@ -51,7 +55,7 @@ npm run sim:auth
 npm run verify:restore
 ```
 
-- `npm test`：运行全量服务端测试（配置与安全门禁、共享契约、第 2 批同步、第 3 批认证安全与第 6 批回收站/注销/独立撤销账本与热备防复活）。
+- `npm test`：运行全量服务端测试（配置与安全门禁、共享契约、第 2 批同步、第 3 批认证安全、第 6 批回收站/注销/热备防复活与第 7 批私有管理门禁/账号启停防复活/邀请注册开关/汇总指标与隐私红线审计）。
 - `npm run sim:auth`：启动本机临时回环封闭模拟流程（随机临时密钥 + 临时 SQLite WAL 库 + 内存模拟邮件），端到端验证邀请注册、邮箱验证、云端套路同步、多设备单撤销与管理员 TOTP 短会话，不输出任何令牌、链接或邮箱。
 - `npm run verify:restore`：执行本地 SQLite `.backup` 热备 → 账号注销与存活账号多类凭据撤销 → 回滚旧热备 → 校验缺失/篡改失败关闭 → 多次幂等重放 → 零复活验证闭环演练。
 
@@ -77,26 +81,29 @@ npm run verify:restore
 | `TRASH_RETENTION_SECONDS` | `2592000`（30 天） | 回收站保留期（秒，60 秒–365 天） |
 | `ACCOUNT_DELETION_GRACE_SECONDS` | `604800`（7 天） | 账号注销冷静期（秒，60 秒–90 天） |
 | `CLEANUP_INTERVAL_MS` | `900000`（15 分钟） | 过期回收站与到期注销自动清理间隔毫秒数（`0` 仅禁用定时，不禁用启动/实时校验） |
+| `BACKUP_STATUS_PATH` | 空（未配置） | 可选：热备状态 JSON 文件路径；未配置或文件不存在时管理页如实显示 `unknown` |
+| `BACKUP_DIR` | 空（未配置） | 可选：热备文件目录路径；未配置或无备份文件时管理页如实显示 `unknown`，且不向前端暴露绝对路径 |
 
 ## 本批未验证边界
 
-- 尚未接入真实外部发信服务（SMTP/邮件供应商）、正式域名、Caddy 自动 HTTPS 或真实线上生产环境（须待第 8 批及维护者另行授权）。
-- 尚未实现第 7 批私有管理后台页面/汇总接口与第 8 批容器编排。
+- 尚未接入真实外部发信服务（SMTP/邮件供应商）、正式域名、Caddy 自动 HTTPS、第 8 批容器编排与定时热备/告警脚本，以及真实线上生产环境（须待第 8 批及维护者另行授权）。
 
 ## 目录结构
 
-- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批增量迁移）与 `_journal.json`。
-- `src/config.mjs`：回环监听、数据库、回收站/注销周期、独立撤销账本与认证安全配置校验（无默认密钥、禁生产启用）。
+- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批增量迁移）与 `_journal.json`。
+- `src/config.mjs`：回环监听、数据库、回收站/注销周期、独立撤销账本、可选备份状态路径与认证安全配置校验（无默认密钥、禁生产启用）。
 - `src/crypto-utils.mjs`：HKDF 子密钥派生、HMAC-SHA256 摘要与 AES-256-GCM 密钥加解密。
-- `src/revocation-ledger.mjs`：独立持久撤销账本（HMAC 哈希链、完整性封印、跨库失败关闭与热备恢复幂等重放）。
+- `src/revocation-ledger.mjs`：独立持久撤销账本（HMAC 哈希链、完整性封印、跨库失败关闭、账号启停防复活与热备恢复幂等重放）。
 - `src/account-deletion.mjs`：注销前完整 JSON 导出、7 天冷静期申请/撤销、到期实时阻断与彻底清理。
+- `src/metrics.mjs`：进程内有界滑动窗口性能统计（错误率、响应时间分位）与如实读取最近备份状态。
+- `src/admin-service.mjs`：第 7 批私有管理聚合统计、脱敏账号启停、邀请码管理与注册三模式实时开关。
 - `src/db/schema.mjs` / `src/db/client.mjs`：Drizzle 表定义、SQLite WAL 打开与可重复增量迁移。
 - `src/mailer.mjs`：仅内存可读的本地模拟邮件通道（零明文日志、无公开取信端点）。
-- `src/rate-limit.mjs`：敏感认证与管理员 MFA 速率限制器。
-- `src/invites.mjs`：邀请码 HMAC 存储与 `BEGIN IMMEDIATE` 原子并发扣减/回滚。
+- `src/rate-limit.mjs`：敏感认证、管理员 MFA 与管理操作速率限制器。
+- `src/invites.mjs`：邀请码 HMAC 存储、`BEGIN IMMEDIATE` 原子并发扣减/回滚与状态查询。
 - `src/admin-auth.mjs`：服务端稳定 ID 管理员校验、`otpauth` TOTP、一次性恢复码与短管理会话。
-- `src/auth.mjs`：Better Auth + `@better-auth/drizzle-adapter`（会话令牌 HMAC 摘要包装、独立账本联防、安全事件与异常提醒）。
+- `src/auth.mjs`：Better Auth + `@better-auth/drizzle-adapter`（会话令牌 HMAC 摘要包装、停用拦截、动态注册模式、独立账本联防与安全提醒）。
 - `src/contracts.mjs` / `src/sync-store.mjs`：共享校验契约、业务同步事务与 30 天回收站存储层。
-- `src/app.mjs` / `src/index.mjs`：Hono 路由、启动前防复活重放门禁、自动清理定时调度与回环服务启动入口。
+- `src/app.mjs` / `src/index.mjs`：Hono 路由、性能采集、启动前防复活重放门禁、自动清理定时调度与回环服务启动入口。
 - `scripts/local-auth-sim.mjs` / `scripts/verify-restore.mjs`：本机封闭认证模拟（`npm run sim:auth`）与热备恢复防复活演练脚本（`npm run verify:restore`）。
-- `test/*.test.mjs`：配置/安全门禁、契约、同步、认证安全与第 6 批回收站/注销/热备防复活自动化测试。
+- `test/*.test.mjs`：配置/安全门禁、契约、同步、认证安全、第 6 批回收站/注销防复活与第 7 批私有管理权限矩阵及隐私审计自动化测试。

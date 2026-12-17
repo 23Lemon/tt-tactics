@@ -12,12 +12,14 @@ import { DEFAULT_DELETION_GRACE_SECONDS } from "./config.mjs"
 import { deriveSubkey, hmacSha256Hex, sha256Hex } from "./crypto-utils.mjs"
 import {
   account,
+  accountControls,
   adminSessions,
   consumedTokens,
   ledgerSyncState,
   schema,
   securityEvents,
   session as sessionTable,
+  siteSettings,
   user as userTable,
   verification as verificationTable,
 } from "./db/schema.mjs"
@@ -35,6 +37,7 @@ import {
 
 const SESSION_TOKEN_DIGEST_PREFIX = "sha256:"
 const FAILED_LOGIN_ALERT_THRESHOLD = 3
+const VALID_REGISTRATION_MODES = new Set(["open", "invite-only", "closed"])
 
 function isSessionDigest(value) {
   return typeof value === "string" && value.startsWith(SESSION_TOKEN_DIGEST_PREFIX)
@@ -342,6 +345,39 @@ export function createAuthService({
     now,
   })
 
+  function getRegistrationMode() {
+    try {
+      const row = db
+        .select({ value: siteSettings.value })
+        .from(siteSettings)
+        .where(eq(siteSettings.key, "registration_mode"))
+        .get()
+      if (row && VALID_REGISTRATION_MODES.has(row.value)) {
+        return row.value
+      }
+    } catch {
+      // Fall back to static authConfig if site_settings is not yet present.
+    }
+    return authConfig.registrationMode
+  }
+
+  function isAccountDisabled(userId) {
+    if (!userId) return false
+    const ledgerState = ledger.getLatestAccountControlState(userId)
+    if (ledgerState.state === "disabled") return true
+    if (ledgerState.state === "enabled" || ledgerState.state === "deleted") return false
+    try {
+      const row = db
+        .select({ disabledAt: accountControls.disabledAt })
+        .from(accountControls)
+        .where(eq(accountControls.userId, userId))
+        .get()
+      return Boolean(row && row.disabledAt !== null)
+    } catch {
+      return false
+    }
+  }
+
   const baseDrizzleAdapter = drizzleAdapter(db, {
     provider: "sqlite",
     schema,
@@ -455,7 +491,8 @@ export function createAuthService({
       user: {
         create: {
           before: async () => {
-            if (authConfig.registrationMode === "closed") {
+            const registrationMode = getRegistrationMode()
+            if (registrationMode === "closed") {
               const ctx = signupContextStorage.getStore()
               if (ctx) ctx.inviteError = "REGISTRATION_CLOSED"
               throw new APIError("UNPROCESSABLE_ENTITY", {
@@ -464,7 +501,7 @@ export function createAuthService({
               })
             }
 
-            if (authConfig.registrationMode === "invite-only") {
+            if (registrationMode === "invite-only") {
               const ctx = signupContextStorage.getStore()
               const claimed = invites.claimInvite(ctx?.inviteCode)
               if (!claimed.ok) {
@@ -648,6 +685,14 @@ export function createAuthService({
         error: "该账号已注销并彻底清理，无法登录。",
       }
     }
+    if (isAccountDisabled(existing.id)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "ACCOUNT_DISABLED",
+        error: "该账号已被管理员停用，暂时无法登录。",
+      }
+    }
     if (ledger.isEmailRevoked(existing.id, existing.email)) {
       return {
         ok: false,
@@ -680,6 +725,9 @@ export function createAuthService({
     const expired = await accountDeletion.enforceIfExpired(existing.id)
     if (expired.expired || ledger.isAccountDeleted(existing.id)) {
       return { blocked: true, reason: "ACCOUNT_DELETED" }
+    }
+    if (isAccountDisabled(existing.id)) {
+      return { blocked: true, reason: "ACCOUNT_DISABLED" }
     }
     if (ledger.isEmailRevoked(existing.id, existing.email)) {
       return { blocked: true, reason: "EMAIL_REVOKED" }
@@ -766,6 +814,9 @@ export function createAuthService({
     const expired = await accountDeletion.enforceIfExpired(targetUserId)
     if (expired.expired || ledger.isAccountDeleted(targetUserId)) {
       return { ok: false, status: 400, code: "ACCOUNT_DELETED", error: "该账号已注销，无法重置密码。" }
+    }
+    if (isAccountDisabled(targetUserId)) {
+      return { ok: false, status: 403, code: "ACCOUNT_DISABLED", error: "该账号已被管理员停用，无法重置密码。" }
     }
 
     const targetUser = db
@@ -1002,6 +1053,7 @@ export function createAuthService({
         user: null,
         headers: result?.headers ?? null,
         accountDeleted: deletedViaCookie,
+        accountDisabled: false,
         deletedAccountMatchesExpected,
         deletedAccountId: deletedAccountMatchesExpected ? expected : null,
       }
@@ -1016,8 +1068,21 @@ export function createAuthService({
         user: null,
         headers: null,
         accountDeleted: true,
+        accountDisabled: false,
         deletedAccountMatchesExpected,
         deletedAccountId: deletedAccountMatchesExpected ? expected : null,
+      }
+    }
+
+    if (isAccountDisabled(usr.id)) {
+      return {
+        session: null,
+        user: null,
+        headers: null,
+        accountDeleted: false,
+        accountDisabled: true,
+        deletedAccountMatchesExpected: false,
+        deletedAccountId: null,
       }
     }
 
@@ -1027,6 +1092,7 @@ export function createAuthService({
         user: null,
         headers: null,
         accountDeleted: false,
+        accountDisabled: false,
         deletedAccountMatchesExpected: false,
         deletedAccountId: null,
       }
@@ -1046,6 +1112,7 @@ export function createAuthService({
         user: null,
         headers: null,
         accountDeleted: false,
+        accountDisabled: false,
         deletedAccountMatchesExpected: false,
         deletedAccountId: null,
       }
@@ -1056,6 +1123,7 @@ export function createAuthService({
       user: usr,
       headers: result?.headers ?? null,
       accountDeleted: false,
+      accountDisabled: false,
       deletedAccountMatchesExpected: false,
       deletedAccountId: null,
     }
@@ -1229,6 +1297,8 @@ export function createAuthService({
     replayState,
     signupContextStorage,
     toStoredSessionToken,
+    getRegistrationMode,
+    isAccountDisabled,
     isTokenConsumed,
     consumeToken,
     getUserCredentialHash,

@@ -241,6 +241,68 @@ export const ledgerSyncState = sqliteTable("ledger_sync_state", {
   replayedAt: integer("replayed_at").notNull(),
 })
 
+export const accountControls = sqliteTable(
+  "account_controls",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    disabledAt: integer("disabled_at"),
+    disabledReason: text("disabled_reason").notNull().default(""),
+    disabledBy: text("disabled_by").notNull().default(""),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [index("account_controls_disabled_idx").on(table.disabledAt)],
+)
+
+export const siteSettings = sqliteTable("site_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  updatedBy: text("updated_by").notNull().default(""),
+})
+
+export const dailyActiveUsers = sqliteTable(
+  "daily_active_users",
+  {
+    dayUtc: text("day_utc").notNull(),
+    userHash: text("user_hash").notNull(),
+    lastActiveAt: integer("last_active_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.dayUtc, table.userHash] }),
+    index("daily_active_users_last_active_idx").on(table.lastActiveAt),
+  ],
+)
+
+export const featureUsageDaily = sqliteTable(
+  "feature_usage_daily",
+  {
+    dayUtc: text("day_utc").notNull(),
+    featureKey: text("feature_key").notNull(),
+    count: integer("count").notNull().default(0),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.dayUtc, table.featureKey] }),
+    index("feature_usage_daily_feature_idx").on(table.featureKey, table.dayUtc),
+  ],
+)
+
+export const adminAuditLogs = sqliteTable(
+  "admin_audit_logs",
+  {
+    id: text("id").primaryKey(),
+    adminUserId: text("admin_user_id").notNull(),
+    action: text("action").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id").notNull().default(""),
+    detailJson: text("detail_json").notNull().default("{}"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [index("admin_audit_logs_created_idx").on(table.createdAt)],
+)
+
 export const schema = {
   routines,
   playerPreferences,
@@ -258,4 +320,9 @@ export const schema = {
   securityEvents,
   accountDeletions,
   ledgerSyncState,
+  accountControls,
+  siteSettings,
+  dailyActiveUsers,
+  featureUsageDaily,
+  adminAuditLogs,
 }

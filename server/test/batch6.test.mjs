@@ -970,6 +970,8 @@ test("independent revocation ledger prevents resurrection of deleted accounts AN
     accountsPurged: 0,
     deletionsRestored: 0,
     deletionsCanceled: 0,
+    accountsDisabled: 0,
+    accountsEnabled: 0,
     passwordsRevoked: 0,
     sessionsRevoked: 0,
     adminSessionsRevoked: 0,

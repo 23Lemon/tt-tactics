@@ -35,6 +35,8 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
     trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
     accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
     cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
+    backupStatusPath: null,
+    backupDir: null,
   })
   assert.deepEqual(
     resolveServerConfig({
@@ -52,6 +54,8 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
       trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
       accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
       cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
+      backupStatusPath: null,
+      backupDir: null,
     },
   )
   assert.deepEqual(resolveServerConfig({ HOST: "::1", PORT: "3100" }), {
@@ -63,6 +67,8 @@ test("resolveServerConfig defaults to loopback 127.0.0.1 and validates host, por
     trashRetentionSeconds: DEFAULT_TRASH_RETENTION_SECONDS,
     accountDeletionGraceSeconds: DEFAULT_DELETION_GRACE_SECONDS,
     cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
+    backupStatusPath: null,
+    backupDir: null,
   })
 
   assert.throws(() => resolveServerConfig({ HOST: "0.0.0.0" }), /loopback/i)
@@ -181,6 +187,10 @@ test("default unconfigured app denies business routes with 401 and auth/admin ro
     ["GET", "/api/auth/get-session"],
     ["GET", "/api/admin/session"],
     ["POST", "/api/admin/mfa/setup"],
+    ["GET", "/api/admin/overview"],
+    ["GET", "/api/admin/users"],
+    ["GET", "/api/admin/invites"],
+    ["GET", "/api/admin/settings"],
   ]
 
   for (const [method, routePath] of unconfiguredAuthRoutes) {
@@ -190,7 +200,13 @@ test("default unconfigured app denies business routes with 401 and auth/admin ro
       ...(method === "GET" ? {} : { body: "{}" }),
     })
     assert.equal(response.status, 503, `${method} ${routePath} should default-deny when unconfigured`)
-    assert.equal(response.headers.get("cache-control"), "private, no-store")
+    if (routePath.startsWith("/api/admin/")) {
+      assert.equal(response.headers.get("cache-control"), "private, no-store, no-cache, must-revalidate")
+      assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow, noarchive")
+      assert.equal(response.headers.get("x-frame-options"), "DENY")
+    } else {
+      assert.equal(response.headers.get("cache-control"), "private, no-store")
+    }
   }
 })
 
@@ -199,7 +215,8 @@ test("unknown and unimplemented routes return 404 without leaking details", asyn
   const requests = [
     ["GET", "/"],
     ["POST", "/api/health"],
-    ["GET", "/api/admin/overview"],
+    ["GET", "/api/admin/impersonate"],
+    ["GET", "/api/admin/users/fake-id/routines"],
     ["GET", "/api/mock-mail"],
     ["GET", "/api/routines/unknown"],
     ["GET", "/api/does-not-exist"],
@@ -208,7 +225,11 @@ test("unknown and unimplemented routes return 404 without leaking details", asyn
   for (const [method, routePath] of requests) {
     const response = await app.request(routePath, { method })
     assert.equal(response.status, 404, `${method} ${routePath} should return 404`)
-    assert.equal(response.headers.get("cache-control"), "no-store")
+    if (routePath.startsWith("/api/admin/")) {
+      assert.equal(response.headers.get("cache-control"), "private, no-store, no-cache, must-revalidate")
+    } else {
+      assert.equal(response.headers.get("cache-control"), "no-store")
+    }
     assert.deepEqual(await response.json(), { error: "Not Found" })
   }
 })
