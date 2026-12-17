@@ -8,7 +8,7 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../server/README.md](../server/README.md)
 
-## 当前范围（第 4–5 批已合并 + 第 6 批回收站与注销保护，待合并）
+## 当前范围（第 4–6 批已合并 + 第 7 批私有管理页与隐私红线，待合并）
 
 - **游客本地完整工作流与安全迁入（第 4 批已合并）**：无需登录即可在本地 IndexedDB（`tt-tactics:web:guest:v1`）与游客偏好区完整使用全部核心功能；登录后显式三选一迁入（默认保留本机副本、确定性 `importId` 幂等重试、失败绝不删、清除前核验实时云端完整匹配与快照绑定、跨标签锁与 `X-TT-Expected-Account` 防误写）。
 - **真断网重开与按账号隔离离线缓存（第 5 批）**：
@@ -32,25 +32,31 @@
   - 在「账号 → 导出全部数据 / 注销账号」中支持一键下载完整账号 JSON（含在用套路、回收站、实战记录与接法偏好）及标准 v1–v7 套路库备份；发起注销须重新验证当前密码与确认邮箱（已启用 TOTP 管理员同时校验动态码），进入 7 天冷静期后顶部常驻醒目冷静期提示条并支持随时一键撤销注销。
   - 全部回收站与注销接口受 `X-TT-Expected-Account` 跨账号防误写、句柄 `dispose()` 在途请求中止及离线操作保护约束（密码重验 401 不误触发切号退出，离线态拒绝误操作并保留本机缓存）；仅在服务端确认匹配当前注销主体且未过时异步响应时清理对应账号本机缓存与草稿，无法确认或跨标签他号注销时安全锁定保留原账号待传实战与草稿。
 
+- **私有管理页与防缓存/隐私红线（第 7 批）**：
+  - 独立站 `/admin` 路由按需懒加载私有管理页（`web/src/admin-page.jsx` + `web/src/admin-client.mjs`），普通用户工作台零暴露入口；构建产物中 `admin-page` 分包被排除出 `sw.js` 预缓存清单，Service Worker 与 PWA 注册均严格绕过 `/admin*`，预览/开发服务对 `/admin*` 强制返回 `Cache-Control: private, no-store, no-cache, must-revalidate`、`X-Robots-Tag: noindex, nofollow, noarchive`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
+  - 严格门禁状态机：游客登录门禁 → 非管理员 `403` 拒绝屏 → 首次管理员 TOTP 绑定与恢复码确认 → 已启用管理员 TOTP/恢复码短会话校验 → 管理台（概览与性能/备份、账号启停分页列表、邀请码分页列表、注册三模式开关）；所有管理数据仅驻留内存，不写入 `localStorage` / `sessionStorage` / `IndexedDB`；隐藏标签或离页时立即锁屏清敏（含一次性邀请码明文）并中止/丢弃过时异步响应，返回/聚焦后强制重新校验父会话与 TOTP 短会话（TOTP 绑定与输入阶段允许同管理员切换至验证器应用后继续，若期间登出或切号则立即清敏）。
+  - 严格执行隐私红线：页面与接口不展示私人套路/笔记/复盘正文，账号列表不展示逐人套路或复盘统计、脱敏展示邮箱、无代登功能、零第三方追踪脚本，390×844 窄屏与 1280×800 桌面端零横向溢出。
+
 ## 本地开发、构建与测试
 
 在仓库根目录执行（仅限本机回环联调，不触碰 GitHub Pages `docs/` 或 ChatGPT Site）：
 
 ```sh
-# 运行第 4–6 批自动化与全栈集成测试
+# 运行第 4–7 批自动化与全栈集成测试
 npm run test:web
 
 # 构建独立站静态产物（输出到 web/dist/，已忽略不入库）
 npm run build:web
 
-# 运行真实无头 Chrome 第 5 批离线重开与第 6 批 390px 窄屏回收站/注销联测
+# 运行真实无头 Chrome 第 5 批离线重开、第 6 批 390px 回收站/注销与第 7 批私有管理页演练
 node web/test/browser-offline-reopen.mjs
 node web/test/browser-batch6-walkthrough.mjs
+node web/test/browser-batch7-admin-walkthrough.mjs
 
 # 本机回环开发模式（默认 http://127.0.0.1:18797，同源反代 /api 到 http://127.0.0.1:3001）
 npm run dev:web
 
-# 本机回环静态预览（服务 web/dist/ 并同源反代 /api，便于验证 PWA Service Worker）
+# 本机回环静态预览（服务 web/dist/ 并同源反代 /api，便于验证 PWA Service Worker 与 /admin 响应头）
 npm run preview:web
 ```
 
@@ -58,4 +64,4 @@ npm run preview:web
 
 ## 本批未包含项（留待后续批次）
 
-- 第 7–8 批：私有管理页、Docker/Caddy 编排与真实线上部署。
+- 第 8 批：Docker/Caddy 回环编排、热备/异地与告警接口及真实线上部署。

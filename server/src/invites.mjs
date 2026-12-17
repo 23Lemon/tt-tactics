@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lt, sql } from "drizzle-orm"
+import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm"
 import { randomBytes, randomUUID } from "node:crypto"
 import { deriveSubkey, hmacSha256Hex } from "./crypto-utils.mjs"
 import { inviteCodes, inviteRedemptions } from "./db/schema.mjs"
@@ -17,6 +17,13 @@ function generateInviteCode() {
     raw += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length]
   }
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`
+}
+
+function computeInviteStatus(row, currentTime) {
+  if (row.disabledAt !== null) return "disabled"
+  if (row.expiresAt <= currentTime) return "expired"
+  if (row.usedCount >= row.maxUses) return "exhausted"
+  return "active"
 }
 
 export function createInviteStore(db, { secret, now = () => Date.now() }) {
@@ -83,12 +90,76 @@ export function createInviteStore(db, { secret, now = () => Date.now() }) {
         .where(eq(inviteCodes.id, id))
         .returning({
           id: inviteCodes.id,
-          disabledAt: inviteCodes.disabledAt,
-          usedCount: inviteCodes.usedCount,
+          label: inviteCodes.label,
           maxUses: inviteCodes.maxUses,
+          usedCount: inviteCodes.usedCount,
+          expiresAt: inviteCodes.expiresAt,
+          disabledAt: inviteCodes.disabledAt,
+          createdAt: inviteCodes.createdAt,
+          updatedAt: inviteCodes.updatedAt,
         })
         .get()
-      return updated ?? null
+      if (!updated) return null
+      return {
+        ...updated,
+        remainingUses: Math.max(0, updated.maxUses - updated.usedCount),
+        status: computeInviteStatus(updated, updatedAt),
+      }
+    },
+
+    listInvites({ status = "all", limit = 50, offset = 0 } = {}) {
+      const currentTime = now()
+      const cappedLimit = Number.isSafeInteger(limit) ? Math.min(200, Math.max(1, limit)) : 50
+      const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
+      const rows = db
+        .select({
+          id: inviteCodes.id,
+          label: inviteCodes.label,
+          maxUses: inviteCodes.maxUses,
+          usedCount: inviteCodes.usedCount,
+          expiresAt: inviteCodes.expiresAt,
+          disabledAt: inviteCodes.disabledAt,
+          createdAt: inviteCodes.createdAt,
+          updatedAt: inviteCodes.updatedAt,
+        })
+        .from(inviteCodes)
+        .orderBy(desc(inviteCodes.createdAt), desc(inviteCodes.id))
+        .all()
+
+      const summary = {
+        total: rows.length,
+        active: 0,
+        disabled: 0,
+        expired: 0,
+        exhausted: 0,
+      }
+      const enriched = []
+      for (const row of rows) {
+        const derivedStatus = computeInviteStatus(row, currentTime)
+        summary[derivedStatus] += 1
+        if (status === "all" || derivedStatus === status) {
+          enriched.push({
+            id: row.id,
+            label: row.label,
+            maxUses: row.maxUses,
+            usedCount: row.usedCount,
+            remainingUses: Math.max(0, row.maxUses - row.usedCount),
+            status: derivedStatus,
+            expiresAt: row.expiresAt,
+            disabledAt: row.disabledAt,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          })
+        }
+      }
+      return {
+        items: enriched.slice(safeOffset, safeOffset + cappedLimit),
+        totalMatched: enriched.length,
+        limit: cappedLimit,
+        offset: safeOffset,
+        hasMore: safeOffset + cappedLimit < enriched.length,
+        summary,
+      }
     },
 
     getInviteById(id) {

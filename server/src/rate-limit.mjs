@@ -6,6 +6,7 @@ export const DEFAULT_RATE_LIMITS = {
   emailVerification: { windowMs: 15 * 60 * 1000, max: 12 },
   accountSecurity: { windowMs: 15 * 60 * 1000, max: 12 },
   adminMfa: { windowMs: 15 * 60 * 1000, max: 10 },
+  adminAction: { windowMs: 15 * 60 * 1000, max: 60 },
 }
 
 export function createRateLimiter({ now = () => Date.now(), rules = {} } = {}) {

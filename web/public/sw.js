@@ -53,8 +53,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Security boundary: NEVER intercept or cache any /api/* request.
+  // Security boundary: NEVER intercept or cache any /api/* or /admin* request.
   if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return
+  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return
 
   if (request.mode === "navigate") {
     event.respondWith(

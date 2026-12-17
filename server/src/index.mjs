@@ -70,6 +70,8 @@ export function startServer(options = {}) {
       options.adminSessionTtlSeconds !== undefined
         ? String(options.adminSessionTtlSeconds)
         : process.env.ADMIN_SESSION_TTL_SECONDS,
+    BACKUP_STATUS_PATH: options.backupStatusPath ?? process.env.BACKUP_STATUS_PATH,
+    BACKUP_DIR: options.backupDir ?? process.env.BACKUP_DIR,
   }
   const {
     host,
@@ -79,6 +81,8 @@ export function startServer(options = {}) {
     revocationLedgerPath,
     trashRetentionSeconds,
     cleanupIntervalMs,
+    backupStatusPath,
+    backupDir,
   } = resolveServerConfig(env)
   const initialAuthConfig = options.authConfig ?? resolveAuthConfig(env, { host, port })
   const nowFn = options.now ?? (() => Date.now())
@@ -212,6 +216,8 @@ export function startServer(options = {}) {
               getAuthenticatedUser: options.getAuthenticatedUser,
               now: nowFn,
               trashRetentionMs: trashRetentionSeconds * 1000,
+              backupStatusPath,
+              backupDir,
             })
 
             // Run initial expired trash & expired deletion maintenance BEFORE opening traffic.

@@ -258,6 +258,15 @@ export function resolveServerConfig(env = process.env) {
     throw new Error("REVOCATION_LEDGER_PATH must be independent from DB_PATH.")
   }
 
+  let backupStatusPath = null
+  if (env.BACKUP_STATUS_PATH !== undefined && String(env.BACKUP_STATUS_PATH).trim() !== "") {
+    backupStatusPath = path.resolve(String(env.BACKUP_STATUS_PATH).trim())
+  }
+  let backupDir = null
+  if (env.BACKUP_DIR !== undefined && String(env.BACKUP_DIR).trim() !== "") {
+    backupDir = path.resolve(String(env.BACKUP_DIR).trim())
+  }
+
   return {
     host,
     port,
@@ -267,5 +276,7 @@ export function resolveServerConfig(env = process.env) {
     trashRetentionSeconds,
     accountDeletionGraceSeconds,
     cleanupIntervalMs,
+    backupStatusPath,
+    backupDir,
   }
 }

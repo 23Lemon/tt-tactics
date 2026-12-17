@@ -7,6 +7,7 @@ import { DEFAULT_BUSY_TIMEOUT_MS } from "./config.mjs"
 import { deriveSubkey, hmacSha256Hex, timingSafeStringEqual } from "./crypto-utils.mjs"
 import {
   account,
+  accountControls,
   accountDeletions,
   adminMfa,
   adminRecoveryCodes,
@@ -30,6 +31,8 @@ export const REVOCATION_KIND = {
   ACCOUNT_DELETED: "account_deleted",
   ACCOUNT_DELETION_REQUESTED: "account_deletion_requested",
   ACCOUNT_DELETION_CANCELED: "account_deletion_canceled",
+  ACCOUNT_DISABLED: "account_disabled",
+  ACCOUNT_ENABLED: "account_enabled",
   PASSWORD_REVOKED: "password_revoked",
   SESSION_REVOKED: "session_revoked",
   USER_SESSIONS_REVOKED_BEFORE: "user_sessions_revoked_before",
@@ -527,6 +530,12 @@ export function openRevocationLedger({
      WHERE subject_hash = ? AND kind IN (?, ?, ?)
      ORDER BY seq ASC`,
   )
+  const listAccountControlLifecycleBySubjectStmt = sqlite.prepare(
+    `SELECT seq, kind, effective_at AS effectiveAt
+     FROM revocation_entries
+     WHERE subject_hash = ? AND kind IN (?, ?, ?)
+     ORDER BY seq ASC`,
+  )
 
   return {
     ledgerPath: resolvedLedgerPath,
@@ -843,6 +852,103 @@ export function openRevocationLedger({
       ])
     },
 
+    recordAccountDisabled({
+      userId,
+      revokedSessionTokens = [],
+      revokedAdminTokenHashes = [],
+      effectiveAt = now(),
+      wallCutoffMs = Date.now(),
+    }) {
+      const subjectHash = hashSubject(userId)
+      const entries = [
+        {
+          kind: REVOCATION_KIND.ACCOUNT_DISABLED,
+          subjectHash,
+          credentialHash: "",
+          effectiveAt,
+        },
+      ]
+      for (const token of revokedSessionTokens) {
+        if (token) {
+          entries.push({
+            kind: REVOCATION_KIND.SESSION_REVOKED,
+            subjectHash,
+            credentialHash: hashCredential(token),
+            effectiveAt,
+          })
+        }
+      }
+      entries.push({
+        kind: REVOCATION_KIND.USER_SESSIONS_REVOKED_BEFORE,
+        subjectHash,
+        credentialHash: "",
+        auxHash: "",
+        effectiveAt: wallCutoffMs,
+      })
+      for (const adminHash of revokedAdminTokenHashes) {
+        if (adminHash) {
+          entries.push({
+            kind: REVOCATION_KIND.ADMIN_SESSION_REVOKED,
+            subjectHash,
+            credentialHash: hashCredential(adminHash),
+            effectiveAt,
+          })
+        }
+      }
+      entries.push({
+        kind: REVOCATION_KIND.ADMIN_SESSIONS_REVOKED_BEFORE,
+        subjectHash,
+        credentialHash: "",
+        effectiveAt,
+      })
+      return appendEntries(entries)
+    },
+
+    recordAccountEnabled({ userId, effectiveAt = now() }) {
+      return appendEntries([
+        {
+          kind: REVOCATION_KIND.ACCOUNT_ENABLED,
+          subjectHash: hashSubject(userId),
+          credentialHash: "",
+          effectiveAt,
+        },
+      ])
+    },
+
+    getLatestAccountControlState(userId) {
+      assertOpen()
+      if (!userId) return { state: "none" }
+      const rows = listAccountControlLifecycleBySubjectStmt.all(
+        hashSubject(userId),
+        REVOCATION_KIND.ACCOUNT_DELETED,
+        REVOCATION_KIND.ACCOUNT_DISABLED,
+        REVOCATION_KIND.ACCOUNT_ENABLED,
+      )
+      if (!rows.length) return { state: "none" }
+
+      // Permanent account deletion ALWAYS wins over any disable/enable history.
+      for (const row of rows) {
+        if (row.kind === REVOCATION_KIND.ACCOUNT_DELETED) {
+          return { state: "deleted", deletedAt: row.effectiveAt }
+        }
+      }
+
+      const latest = rows[rows.length - 1]
+      if (latest.kind === REVOCATION_KIND.ACCOUNT_DISABLED) {
+        return { state: "disabled", disabledAt: latest.effectiveAt }
+      }
+      if (latest.kind === REVOCATION_KIND.ACCOUNT_ENABLED) {
+        return { state: "enabled", enabledAt: latest.effectiveAt }
+      }
+      return { state: "none" }
+    },
+
+    isAccountDisabled(userId) {
+      assertOpen()
+      if (!userId) return false
+      return this.getLatestAccountControlState(userId).state === "disabled"
+    },
+
     getLatestDeletionLifecycle(userId) {
       assertOpen()
       if (!userId) return { state: "none" }
@@ -1024,6 +1130,7 @@ export function purgeUserFromMainDbTx(tx, userId) {
   tx.delete(adminMfa).where(eq(adminMfa.userId, userId)).run()
   tx.delete(securityEvents).where(eq(securityEvents.userId, userId)).run()
   tx.delete(inviteRedemptions).where(eq(inviteRedemptions.userId, userId)).run()
+  tx.delete(accountControls).where(eq(accountControls.userId, userId)).run()
   tx.delete(accountDeletions).where(eq(accountDeletions.userId, userId)).run()
   tx.delete(sessionTable).where(eq(sessionTable.userId, userId)).run()
   tx.delete(account).where(eq(account.userId, userId)).run()
@@ -1086,6 +1193,8 @@ export function verifyAndReplayRevocationLedger({
     accountsPurged: 0,
     deletionsRestored: 0,
     deletionsCanceled: 0,
+    accountsDisabled: 0,
+    accountsEnabled: 0,
     passwordsRevoked: 0,
     sessionsRevoked: 0,
     adminSessionsRevoked: 0,
@@ -1136,6 +1245,8 @@ export function verifyAndReplayRevocationLedger({
       const purgedUserIds = new Set()
       // Track authoritative deletion lifecycle per subjectHash (seq ASC; permanent deletion always wins).
       const deletionLifecycleBySubject = new Map()
+      // Track authoritative admin disable/enable lifecycle per subjectHash (seq ASC; permanent deletion always wins).
+      const accountControlBySubject = new Map()
 
       for (const entry of entries) {
         const matchedUser = entry.subjectHash ? usersBySubjectHash.get(entry.subjectHash) ?? null : null
@@ -1144,6 +1255,7 @@ export function verifyAndReplayRevocationLedger({
           case REVOCATION_KIND.ACCOUNT_DELETED: {
             if (entry.subjectHash) {
               deletionLifecycleBySubject.set(entry.subjectHash, { state: "deleted" })
+              accountControlBySubject.set(entry.subjectHash, { state: "deleted" })
             }
             if (matchedUser && !purgedUserIds.has(matchedUser.id)) {
               const removed = purgeUserFromMainDbTx(tx, matchedUser.id)
@@ -1151,6 +1263,32 @@ export function verifyAndReplayRevocationLedger({
                 actions.accountsPurged += 1
               }
               purgedUserIds.add(matchedUser.id)
+            }
+            break
+          }
+
+          case REVOCATION_KIND.ACCOUNT_DISABLED: {
+            if (entry.subjectHash) {
+              const current = accountControlBySubject.get(entry.subjectHash)
+              if (current?.state !== "deleted") {
+                accountControlBySubject.set(entry.subjectHash, {
+                  state: "disabled",
+                  disabledAt: entry.effectiveAt,
+                })
+              }
+            }
+            break
+          }
+
+          case REVOCATION_KIND.ACCOUNT_ENABLED: {
+            if (entry.subjectHash) {
+              const current = accountControlBySubject.get(entry.subjectHash)
+              if (current?.state !== "deleted") {
+                accountControlBySubject.set(entry.subjectHash, {
+                  state: "enabled",
+                  enabledAt: entry.effectiveAt,
+                })
+              }
             }
             break
           }
@@ -1412,6 +1550,69 @@ export function verifyAndReplayRevocationLedger({
               })
               .run()
             actions.deletionsRestored += 1
+          }
+        }
+      }
+
+      // Reconcile latest admin disable/enable lifecycle onto Main DB idempotently.
+      // Permanent deletion ("deleted") already won above and purged the user unconditionally.
+      for (const [subjectHash, control] of accountControlBySubject.entries()) {
+        if (control.state === "deleted") continue
+        const matchedUser = usersBySubjectHash.get(subjectHash)
+        if (!matchedUser || purgedUserIds.has(matchedUser.id)) continue
+
+        if (control.state === "disabled") {
+          const existingControl = tx
+            .select({ disabledAt: accountControls.disabledAt })
+            .from(accountControls)
+            .where(eq(accountControls.userId, matchedUser.id))
+            .get()
+          if (!existingControl || existingControl.disabledAt === null) {
+            tx.insert(accountControls)
+              .values({
+                userId: matchedUser.id,
+                disabledAt: control.disabledAt,
+                disabledReason: "",
+                disabledBy: "",
+                updatedAt: now(),
+              })
+              .onConflictDoUpdate({
+                target: accountControls.userId,
+                set: {
+                  disabledAt: control.disabledAt,
+                  updatedAt: now(),
+                },
+              })
+              .run()
+            actions.accountsDisabled += 1
+          }
+          const residualSessions = tx
+            .delete(sessionTable)
+            .where(eq(sessionTable.userId, matchedUser.id))
+            .returning({ id: sessionTable.id })
+            .all()
+          actions.sessionsRevoked += residualSessions.length
+          const residualAdmin = tx
+            .delete(adminSessions)
+            .where(eq(adminSessions.userId, matchedUser.id))
+            .returning({ id: adminSessions.id })
+            .all()
+          actions.adminSessionsRevoked += residualAdmin.length
+        } else if (control.state === "enabled") {
+          const existingControl = tx
+            .select({ disabledAt: accountControls.disabledAt })
+            .from(accountControls)
+            .where(eq(accountControls.userId, matchedUser.id))
+            .get()
+          if (existingControl && existingControl.disabledAt !== null) {
+            tx.update(accountControls)
+              .set({
+                disabledAt: null,
+                updatedAt: now(),
+              })
+              .where(eq(accountControls.userId, matchedUser.id))
+              .run()
+            actions.accountsEnabled += 1
           }
         }
       }
