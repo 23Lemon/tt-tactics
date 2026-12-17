@@ -26,7 +26,7 @@
 | `/srv/tt-tactics/data/` | SQLite 持久化数据目录（数据库及 WAL 相关文件，独立于容器生命周期） |
 | `/srv/tt-tactics/backups/` | SQLite 在线一致性热备输出目录 |
 | `/srv/tt-tactics/env/` | 生产环境变量与密钥目录（仅宿主机本地维护，严禁入库或打入镜像） |
-| `/srv/tt-tactics/logs/` | 应用与运维备份脚本日志目录 |
+| `/srv/tt-tactics/logs/` | 应用与运维备份脚本日志目录（含独立于备份卷的 `/srv/tt-tactics/logs/backup-status/` 状态目录，单独只读挂载供容器读取） |
 | `/srv/tt-tactics/caddy/` | 正式域名反向代理配置模板 |
 
 ### SQLite 与 Drizzle 持久化约束

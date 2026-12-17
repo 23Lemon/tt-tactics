@@ -22,7 +22,7 @@ ARG APP_GID=1000
 RUN if [ "$(id -u node)" != "${APP_UID}" ] || [ "$(id -g node)" != "${APP_GID}" ]; then \
       groupmod -g "${APP_GID}" node && usermod -u "${APP_UID}" -g "${APP_GID}" node; \
     fi \
-  && mkdir -p /app/lib/table-tennis /app/server/data /srv/tt-tactics/data /srv/tt-tactics/backups \
+  && mkdir -p /app/lib/table-tennis /app/server/data /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status \
   && chown -R node:node /app /srv/tt-tactics
 
 # Copy production dependencies, shared pure-ESM table-tennis validation engine, and server code.
@@ -50,12 +50,15 @@ COPY --chown=node:node lib/table-tennis/tactics.mjs /app/lib/table-tennis/tactic
 COPY --chown=node:node lib/table-tennis/trajectory.mjs /app/lib/table-tennis/trajectory.mjs
 
 # Loopback-only default; never bind 0.0.0.0.
+# Status file lives in a separate read-only directory mount (/srv/tt-tactics/backup-status)
+# independent from the backup volume (/srv/tt-tactics/backups) so backup-volume EACCES/ENOSPC
+# cannot prevent writing status="failed".
 ENV HOST=127.0.0.1 \
     PORT=3001 \
     DB_PATH=/srv/tt-tactics/data/tt-tactics.sqlite \
     REVOCATION_LEDGER_PATH=/srv/tt-tactics/data/revocation-ledger.sqlite \
     BACKUP_DIR=/srv/tt-tactics/backups \
-    BACKUP_STATUS_PATH=/srv/tt-tactics/backups/backup-status.json
+    BACKUP_STATUS_PATH=/srv/tt-tactics/backup-status/backup-status.json
 
 USER node
 

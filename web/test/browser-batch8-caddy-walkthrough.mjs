@@ -284,6 +284,8 @@ async function runWalkthrough() {
   const dbPath = path.join(tempDir, "main.sqlite")
   const ledgerPath = path.join(tempDir, "ledger.sqlite")
   const backupDir = path.join(tempDir, "backups")
+  const statusDir = path.join(tempDir, "backup-status")
+  const backupStatusPath = path.join(statusDir, "backup-status.json")
   const chromeProfileDir = path.join(tempDir, "chrome-profile")
   const caddyDataDir = path.join(tempDir, "caddy-home")
   fs.mkdirSync(chromeProfileDir, { recursive: true })
@@ -318,6 +320,7 @@ async function runWalkthrough() {
       mailer,
       now,
       backupDir,
+      backupStatusPath,
     })
 
     async function seedUser(name, email, password) {
@@ -351,6 +354,7 @@ async function runWalkthrough() {
       mailer,
       now,
       backupDir,
+      backupStatusPath,
     })
 
     const apiUpstream = `127.0.0.1:${apiServer.port}`
@@ -543,9 +547,10 @@ async function runWalkthrough() {
     })()`)
     assert.equal(playerSignOutStatus, 200)
 
-    // 5. Run a successful hot backup first, then open /admin in real Chrome through Caddy!
-    const okBackup = await runSqliteHotBackup({ dbPath, backupDir, alertDispatcher, now })
+    // 5. Run a successful hot backup first (independent statusPath), then open /admin in real Chrome through Caddy!
+    const okBackup = await runSqliteHotBackup({ dbPath, backupDir, statusPath: backupStatusPath, alertDispatcher, now })
     assert.equal(okBackup.ok, true)
+    assert.equal(okBackup.statusWriteOk, true)
 
     await cdp.send("Page.navigate", { url: `${caddyOrigin}/admin` })
     await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), {
@@ -606,17 +611,22 @@ async function runWalkthrough() {
       { label: "admin dashboard shows initial successful hot backup" },
     )
 
-    // 6. Trigger a FAILED backup while the old successful .sqlite file STILL exists in backupDir!
+    // 6. Real OS chmod 0500 on backupDir while old successful .sqlite file STILL exists in backupDir!
+    //    Verify independent statusPath updates to status="failed", alert fires, and real Chrome /admin UI renders 备份失败!
+    fs.chmodSync(backupDir, 0o500)
     currentNow += 60_000
     const failedBackup = await runSqliteHotBackup({
       dbPath,
       backupDir,
+      statusPath: backupStatusPath,
       alertDispatcher,
-      simulateFailureReason: "目标卷写入失败（模拟最新热备失败）",
       now,
     })
     assert.equal(failedBackup.ok, false)
+    assert.equal(failedBackup.statusWriteOk, true)
     assert.equal(fs.existsSync(okBackup.filePath), true, "old successful backup file must still exist")
+    assert.equal(alertNotifier.events.length, 1)
+    assert.equal(alertNotifier.events[0].category, "backup_failed")
 
     // Refresh in real Chrome and verify /admin explicitly renders 备份失败 + error reason + old file separation!
     await cdp.eval(`(() => {
@@ -631,19 +641,21 @@ async function runWalkthrough() {
           if (!text.includes("备份失败")) return null
           return {
             hasFailedBadge: text.includes("备份失败"),
-            hasErrorReason: text.includes("目标卷写入失败（模拟最新热备失败）"),
+            hasErrorReason: text.includes("最近一次热备失败："),
             hasOldFileHint: text.includes("旧成功文件") && text.includes(${JSON.stringify(okBackup.fileName)}),
             masksAsOk: text.includes("已检测到热备"),
             showsVerifiedBadge: text.includes("已校验"),
+            leaksHostPath: text.includes(${JSON.stringify(tempDir)}),
           }
         })()`),
-      { label: "admin UI explicitly shows latest backup failure despite old success file" },
+      { label: "admin UI explicitly shows real chmod 0500 backup failure despite old success file" },
     )
     assert.equal(adminFailureUi.hasFailedBadge, true)
     assert.equal(adminFailureUi.hasErrorReason, true)
     assert.equal(adminFailureUi.hasOldFileHint, true)
     assert.equal(adminFailureUi.masksAsOk, false)
     assert.equal(adminFailureUi.showsVerifiedBadge, false)
+    assert.equal(adminFailureUi.leaksHostPath, false)
 
     console.log(
       JSON.stringify({
@@ -654,10 +666,16 @@ async function runWalkthrough() {
         browserLoginObserved: observed,
         sessionCookieHttpOnly: sessionCookie.httpOnly,
         cloudRoutineReloadVerified: true,
+        realChmod0500AlertEmitted: alertNotifier.events.length === 1,
         adminBackupFailureUi: adminFailureUi,
       }),
     )
   } finally {
+    try {
+      if (fs.existsSync(backupDir)) fs.chmodSync(backupDir, 0o700)
+    } catch {
+      // ignore cleanup chmod error
+    }
     cdp?.close()
     if (chrome?.proc && chrome.proc.exitCode === null) {
       chrome.proc.kill("SIGTERM")

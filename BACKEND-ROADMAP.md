@@ -166,9 +166,10 @@
 
 **验收标准（已实现待合并）**：
 - [x] 本地模拟联测覆盖：Caddy 同源路由形态（`deploy/caddy/Caddyfile.local` 静态 `web/dist/` + `/api/*` 反代、`/admin*` 防缓存/防索引与 308 规范跳转）、真实浏览器经本地 Caddy 模拟登录（核验 `Origin` 与 `HttpOnly` `Cookie` 往返及云端套路刷新持久）、仅回环监听核验，以及完整注册/验证/同步/离线/回收站/注销/管理关键链路。
-- [x] SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs`）、7 天本地轮转清理、旧成功备份文件仍在时管理后台明确显示最近一次失败（`status: "failed"`，含独立状态文件与 `BACKUP_DIR/backup-status.json` 优先读取及真实浏览器 `/admin` UI 呈现）、以及全链路恢复防复活演练（`cd server && npm run verify:restore`，验证注销账号、停用账号与普通撤销/登出会话均不复活、存活未撤销会话与数据保留、缺失/篡改账本阻断启动）均本地验证通过；加密异地 30 天备份适配器（`server/src/backup-offsite.mjs`，AES-256-GCM）与六类告警去重抑制接口（`server/src/alerts.mjs`）具备清晰契约与本地模拟单测。
+- [x] SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs`）、7 天本地轮转清理、默认部署状态目录（`/srv/tt-tactics/logs/backup-status/`）独立于备份卷并单独只读挂载、备份卷真实 `chmod 0500/0000` 与 `mkdir`/清理异常下仍写入 `status: "failed"` 并触发告警（旧成功文件仍在时后台明确显示最近一次失败；状态文件写失败亦不丢告警）、以及全链路恢复防复活演练（`cd server && npm run verify:restore`，验证注销账号、停用账号与普通撤销/登出会话均不复活、存活未撤销会话与数据保留、缺失/篡改账本阻断启动）均本地验证通过；加密异地 30 天备份适配器（`server/src/backup-offsite.mjs`，AES-256-GCM）与六类告警去重抑制接口（`server/src/alerts.mjs`）具备清晰契约与本地模拟单测。
 - [x] 明确产出生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`（`network_mode: host` + `HOST=127.0.0.1`、非 root、只读根文件系统）、`deploy/caddy/Caddyfile.production.template`、仅构建不发布的 CI 工作流（`.github/workflows/independent-site-build.yml`）与上线前人工核验/发布/回滚清单（`deploy/RELEASE-CHECKLIST.md`），未获授权不执行线上发布。
 
 **第 8 批边界与未验证项**：
 - 本机研发环境未安装 Docker Engine，因此 `docker build` 与 `docker compose up` 容器运行时尚未在本机实跑（已通过静态配置安全审计并在 CI 工作流中配置仅构建校验，待具备 Docker 环境或 CI 运行时核验）。
+- **双卷同时故障限制**：若备份卷与独立状态目录同时不可写或损坏，`/admin` 无法看到更新后的磁盘状态文件（将暂留旧状态直至状态卷恢复），此时依赖热备脚本非零退出及 `sqlite-hot-backup` + `sqlite-backup-status-write` 双告警触发运维介入。
 - 仅在本地回环（本地 Caddy + Vite 静态产物 + SQLite WAL 主库与独立持久撤销账本 + 内存模拟邮件 + 本地加密异地目录/内存告警模拟 + 本机无头 Chrome）下完成验证；正式域名、自动 HTTPS、真实发信服务、真实异地存储、真实告警通道与生产上线均须另行人工核验与授权。

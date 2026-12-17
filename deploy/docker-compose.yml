@@ -34,10 +34,11 @@ services:
       DB_PATH: "/srv/tt-tactics/data/tt-tactics.sqlite"
       REVOCATION_LEDGER_PATH: "/srv/tt-tactics/data/revocation-ledger.sqlite"
       BACKUP_DIR: "/srv/tt-tactics/backups"
-      BACKUP_STATUS_PATH: "/srv/tt-tactics/backups/backup-status.json"
+      BACKUP_STATUS_PATH: "/srv/tt-tactics/backup-status/backup-status.json"
     volumes:
       - ${TT_DATA_DIR:-/srv/tt-tactics/data}:/srv/tt-tactics/data
       - ${TT_BACKUPS_DIR:-/srv/tt-tactics/backups}:/srv/tt-tactics/backups:ro
+      - ${TT_BACKUP_STATUS_DIR:-/srv/tt-tactics/logs/backup-status}:/srv/tt-tactics/backup-status:ro
     healthcheck:
       test:
         [

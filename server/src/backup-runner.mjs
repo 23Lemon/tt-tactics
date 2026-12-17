@@ -15,11 +15,38 @@ function formatUtcStamp(ms) {
   return iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
 }
 
+function safeRmSync(targetPath) {
+  if (!targetPath) return false
+  try {
+    fs.rmSync(targetPath, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o640 })
-  fs.renameSync(tmpPath, filePath)
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o640 })
+    fs.renameSync(tmpPath, filePath)
+  } catch (error) {
+    safeRmSync(tmpPath)
+    throw error
+  }
+}
+
+function safeWriteJsonAtomic(filePath, data) {
+  try {
+    writeJsonAtomic(filePath, data)
+    return { ok: true, errorSummary: null }
+  } catch (error) {
+    return {
+      ok: false,
+      errorSummary: sanitizeBackupMessage(error?.message) || "备份状态文件写入失败",
+    }
+  }
 }
 
 function listLocalBackupFiles(backupDir) {
@@ -31,18 +58,23 @@ function listLocalBackupFiles(backupDir) {
     const name = entry.name
     if (!name.startsWith(BACKUP_FILENAME_PREFIX) || !name.endsWith(".sqlite")) continue
     const fullPath = path.join(backupDir, name)
-    const stat = fs.statSync(fullPath)
+    let stat
+    try {
+      stat = fs.statSync(fullPath)
+    } catch {
+      continue
+    }
     const manifestPath = `${fullPath}.manifest.json`
     let createdAt = Math.trunc(stat.mtimeMs)
     let sha256 = null
-    if (fs.existsSync(manifestPath)) {
-      try {
+    try {
+      if (fs.existsSync(manifestPath)) {
         const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
         if (Number.isFinite(parsed?.createdAt)) createdAt = Math.trunc(parsed.createdAt)
         if (typeof parsed?.sha256 === "string") sha256 = parsed.sha256
-      } catch {
-        // Fallback to stat mtimeMs.
       }
+    } catch {
+      // Fallback to stat mtimeMs.
     }
     backups.push({
       fileName: name,
@@ -57,55 +89,91 @@ function listLocalBackupFiles(backupDir) {
   return backups
 }
 
-function readPreviousSuccessMetadata(statusPath, backupDir) {
+function safeListLocalBackupFiles(backupDir) {
+  try {
+    return { ok: true, items: listLocalBackupFiles(backupDir), errorSummary: null }
+  } catch (error) {
+    return {
+      ok: false,
+      items: [],
+      errorSummary: sanitizeBackupMessage(error?.message) || "读取备份目录失败",
+    }
+  }
+}
+
+function safeReadPreviousSuccessMetadata(statusPath, backupDir) {
   let prev = {
     lastSuccessAt: null,
     lastSuccessFileName: null,
     lastSuccessSizeBytes: null,
   }
-  if (statusPath && fs.existsSync(statusPath)) {
+  if (statusPath) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(statusPath, "utf8"))
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        if (parsed.status === "ok") {
-          prev = {
-            lastSuccessAt: Number.isFinite(parsed.completedAt)
-              ? Math.trunc(parsed.completedAt)
-              : Number.isFinite(parsed.lastSuccessAt)
-                ? Math.trunc(parsed.lastSuccessAt)
-                : null,
-            lastSuccessFileName:
-              typeof parsed.fileName === "string"
-                ? path.basename(parsed.fileName)
-                : typeof parsed.lastSuccessFileName === "string"
-                  ? path.basename(parsed.lastSuccessFileName)
+      if (fs.existsSync(statusPath)) {
+        const parsed = JSON.parse(fs.readFileSync(statusPath, "utf8"))
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (parsed.status === "ok") {
+            prev = {
+              lastSuccessAt: Number.isFinite(parsed.completedAt)
+                ? Math.trunc(parsed.completedAt)
+                : Number.isFinite(parsed.lastSuccessAt)
+                  ? Math.trunc(parsed.lastSuccessAt)
                   : null,
-            lastSuccessSizeBytes: Number.isSafeInteger(parsed.sizeBytes) ? parsed.sizeBytes : null,
-          }
-        } else if (Number.isFinite(parsed.lastSuccessAt) || typeof parsed.lastSuccessFileName === "string") {
-          prev = {
-            lastSuccessAt: Number.isFinite(parsed.lastSuccessAt) ? Math.trunc(parsed.lastSuccessAt) : null,
-            lastSuccessFileName:
-              typeof parsed.lastSuccessFileName === "string" ? path.basename(parsed.lastSuccessFileName) : null,
-            lastSuccessSizeBytes: Number.isSafeInteger(parsed.lastSuccessSizeBytes)
-              ? parsed.lastSuccessSizeBytes
-              : null,
+              lastSuccessFileName:
+                typeof parsed.fileName === "string"
+                  ? path.basename(parsed.fileName)
+                  : typeof parsed.lastSuccessFileName === "string"
+                    ? path.basename(parsed.lastSuccessFileName)
+                    : null,
+              lastSuccessSizeBytes: Number.isSafeInteger(parsed.sizeBytes) ? parsed.sizeBytes : null,
+            }
+          } else if (Number.isFinite(parsed.lastSuccessAt) || typeof parsed.lastSuccessFileName === "string") {
+            prev = {
+              lastSuccessAt: Number.isFinite(parsed.lastSuccessAt) ? Math.trunc(parsed.lastSuccessAt) : null,
+              lastSuccessFileName:
+                typeof parsed.lastSuccessFileName === "string" ? path.basename(parsed.lastSuccessFileName) : null,
+              lastSuccessSizeBytes: Number.isSafeInteger(parsed.lastSuccessSizeBytes)
+                ? parsed.lastSuccessSizeBytes
+                : null,
+            }
           }
         }
       }
     } catch {
-      // Fall back to existing directory files below.
+      // Fall back to existing directory files below without throwing.
     }
   }
   if ((!prev.lastSuccessFileName || prev.lastSuccessAt === null) && backupDir) {
-    const existing = listLocalBackupFiles(backupDir)
-    if (existing.length > 0) {
-      if (!prev.lastSuccessFileName) prev.lastSuccessFileName = existing[0].fileName
-      if (prev.lastSuccessAt === null) prev.lastSuccessAt = existing[0].createdAt
-      if (prev.lastSuccessSizeBytes === null) prev.lastSuccessSizeBytes = existing[0].sizeBytes
+    const listed = safeListLocalBackupFiles(backupDir)
+    if (listed.ok && listed.items.length > 0) {
+      if (!prev.lastSuccessFileName) prev.lastSuccessFileName = listed.items[0].fileName
+      if (prev.lastSuccessAt === null) prev.lastSuccessAt = listed.items[0].createdAt
+      if (prev.lastSuccessSizeBytes === null) prev.lastSuccessSizeBytes = listed.items[0].sizeBytes
     }
   }
   return prev
+}
+
+async function safeEmitAlert(alertDispatcher, payload) {
+  if (!alertDispatcher) return null
+  try {
+    return await alertDispatcher.emit(payload)
+  } catch (error) {
+    return {
+      sent: false,
+      suppressed: false,
+      errorSummary: sanitizeBackupMessage(error?.message) || "告警发送失败",
+    }
+  }
+}
+
+async function safeResolveAlert(alertDispatcher, payload) {
+  if (!alertDispatcher) return null
+  try {
+    return await alertDispatcher.resolve(payload)
+  } catch {
+    return null
+  }
 }
 
 export function verifyBackupIntegrity(backupFilePath) {
@@ -177,10 +245,14 @@ export function pruneLocalBackups({
  * 30-day offsite adapter, updates the authoritative backup status JSON, and dispatches
  * deduplicated alerts on failure.
  *
- * Crucial guarantee:
+ * Resilience & isolation guarantees:
  * - Never backs up or bundles the independent revocation ledger into the main DB backup.
- * - On failure, older successful backup files are preserved untouched while the status JSON
- *   explicitly records `status: "failed"` so `/admin` never masks a recent failure as `"ok"`.
+ * - Default deployment places `statusPath` on an independent directory/volume separate from
+ *   `backupDir` so backup-volume EACCES/EROFS/ENOSPC cannot block writing `status: "failed"`.
+ * - Filesystem exceptions in mkdir, directory listing, cleanup, or even status-file writing
+ *   NEVER suppress alert dispatch; if status-file writing itself fails (e.g. dual-volume
+ *   outage or legacy co-located read-only dir), a dedicated `sqlite-backup-status-write`
+ *   critical alert is also emitted.
  */
 export async function runSqliteHotBackup({
   dbPath,
@@ -211,8 +283,7 @@ export async function runSqliteHotBackup({
       : path.join(resolvedBackupDir, DEFAULT_BACKUP_STATUS_FILENAME)
 
   const currentTime = now()
-  fs.mkdirSync(resolvedBackupDir, { recursive: true })
-  const previousSuccess = readPreviousSuccessMetadata(resolvedStatusPath, resolvedBackupDir)
+  const previousSuccess = safeReadPreviousSuccessMetadata(resolvedStatusPath, resolvedBackupDir)
 
   const backupId = `${BACKUP_FILENAME_PREFIX}${formatUtcStamp(currentTime)}-${randomBytes(3).toString("hex")}`
   const fileName = `${backupId}.sqlite`
@@ -227,6 +298,7 @@ export async function runSqliteHotBackup({
     if (simulateFailureReason) {
       throw new Error(String(simulateFailureReason))
     }
+    fs.mkdirSync(resolvedBackupDir, { recursive: true })
     if (!fs.existsSync(resolvedDbPath)) {
       throw new Error("主数据库文件不存在，无法执行在线热备。")
     }
@@ -283,16 +355,14 @@ export async function runSqliteHotBackup({
       } catch (offsiteError) {
         offsiteStatus = "failed"
         const offsiteReason = sanitizeBackupMessage(offsiteError?.message) || "异地加密备份上传失败"
-        if (alertDispatcher) {
-          await alertDispatcher.emit({
-            category: "backup_failed",
-            fingerprint: "sqlite-offsite-backup",
-            severity: "warn",
-            title: "异地加密备份失败",
-            summary: offsiteReason,
-            details: { fileName, offsiteStatus },
-          })
-        }
+        await safeEmitAlert(alertDispatcher, {
+          category: "backup_failed",
+          fingerprint: "sqlite-offsite-backup",
+          severity: "warn",
+          title: "异地加密备份失败",
+          summary: offsiteReason,
+          details: { fileName, offsiteStatus },
+        })
         if (strictOffsite) {
           throw new Error(`异地加密备份失败：${offsiteReason}`)
         }
@@ -318,16 +388,56 @@ export async function runSqliteHotBackup({
       offsiteRemoteKey: offsiteResult?.remoteKey ?? null,
       errorSummary: null,
     }
-    writeJsonAtomic(resolvedStatusPath, statusPayload)
-
-    if (alertDispatcher) {
-      await alertDispatcher.resolve({
+    const statusWrite = safeWriteJsonAtomic(resolvedStatusPath, statusPayload)
+    if (!statusWrite.ok) {
+      const statusWriteAlert = await safeEmitAlert(alertDispatcher, {
         category: "backup_failed",
-        fingerprint: "sqlite-hot-backup",
-        summary: `在线热备已恢复正常（${fileName}）。`,
-        details: { fileName, sizeBytes },
+        fingerprint: "sqlite-backup-status-write",
+        severity: "critical",
+        title: "热备状态文件写入失败",
+        summary: statusWrite.errorSummary,
+        details: {
+          backupCreated: true,
+          fileName,
+          statusWriteOk: false,
+        },
       })
+      return {
+        ok: false,
+        status: "failed",
+        backupId,
+        fileName,
+        filePath: finalBackupPath,
+        manifestPath: `${finalBackupPath}.manifest.json`,
+        statusPath: resolvedStatusPath,
+        statusWriteOk: false,
+        statusWriteError: statusWrite.errorSummary,
+        errorSummary: `热备文件已生成，但状态文件写入失败：${statusWrite.errorSummary}`,
+        sizeBytes,
+        sha256,
+        verified: true,
+        verification,
+        pruneResult,
+        offsiteStatus,
+        offsiteResult,
+        statusPayload,
+        alertResult: statusWriteAlert,
+        statusWriteAlertResult: statusWriteAlert,
+      }
     }
+
+    await safeResolveAlert(alertDispatcher, {
+      category: "backup_failed",
+      fingerprint: "sqlite-hot-backup",
+      summary: `在线热备已恢复正常（${fileName}）。`,
+      details: { fileName, sizeBytes },
+    })
+    await safeResolveAlert(alertDispatcher, {
+      category: "backup_failed",
+      fingerprint: "sqlite-backup-status-write",
+      summary: `热备状态文件写入已恢复正常（${fileName}）。`,
+      details: { fileName },
+    })
 
     return {
       ok: true,
@@ -337,6 +447,8 @@ export async function runSqliteHotBackup({
       filePath: finalBackupPath,
       manifestPath: `${finalBackupPath}.manifest.json`,
       statusPath: resolvedStatusPath,
+      statusWriteOk: true,
+      statusWriteError: null,
       sizeBytes,
       sha256,
       verified: true,
@@ -354,10 +466,13 @@ export async function runSqliteHotBackup({
         // ignore close error
       }
     }
-    fs.rmSync(tmpBackupPath, { force: true })
+    // Cleanup and directory scan MUST NEVER throw and block failure status or alerting.
+    safeRmSync(tmpBackupPath)
 
     const errorSummary = sanitizeBackupMessage(error?.message) || "在线热备执行失败"
-    const existingCount = listLocalBackupFiles(resolvedBackupDir).length
+    const listedExisting = safeListLocalBackupFiles(resolvedBackupDir)
+    const existingCount = listedExisting.ok ? listedExisting.items.length : null
+
     const failedStatusPayload = {
       version: 1,
       status: "failed",
@@ -374,18 +489,34 @@ export async function runSqliteHotBackup({
       offsiteStatus,
       errorSummary,
     }
-    writeJsonAtomic(resolvedStatusPath, failedStatusPayload)
 
-    let alertResult = null
-    if (alertDispatcher) {
-      alertResult = await alertDispatcher.emit({
+    const statusWrite = safeWriteJsonAtomic(resolvedStatusPath, failedStatusPayload)
+
+    const alertResult = await safeEmitAlert(alertDispatcher, {
+      category: "backup_failed",
+      fingerprint: "sqlite-hot-backup",
+      severity: "critical",
+      title: "SQLite 在线热备失败",
+      summary: errorSummary,
+      details: {
+        retainedCount: existingCount,
+        lastSuccessFileName: previousSuccess.lastSuccessFileName,
+        statusWriteOk: statusWrite.ok,
+        ...(statusWrite.ok ? {} : { statusWriteError: statusWrite.errorSummary }),
+      },
+    })
+
+    let statusWriteAlertResult = null
+    if (!statusWrite.ok) {
+      statusWriteAlertResult = await safeEmitAlert(alertDispatcher, {
         category: "backup_failed",
-        fingerprint: "sqlite-hot-backup",
+        fingerprint: "sqlite-backup-status-write",
         severity: "critical",
-        title: "SQLite 在线热备失败",
-        summary: errorSummary,
+        title: "热备失败且状态文件写入失败",
+        summary: `${errorSummary}；状态文件写入失败：${statusWrite.errorSummary}`,
         details: {
-          retainedCount: existingCount,
+          statusWriteOk: false,
+          statusWriteError: statusWrite.errorSummary,
           lastSuccessFileName: previousSuccess.lastSuccessFileName,
         },
       })
@@ -395,9 +526,12 @@ export async function runSqliteHotBackup({
       ok: false,
       status: "failed",
       statusPath: resolvedStatusPath,
+      statusWriteOk: statusWrite.ok,
+      statusWriteError: statusWrite.errorSummary,
       errorSummary,
       statusPayload: failedStatusPayload,
       alertResult,
+      statusWriteAlertResult,
     }
   }
 }

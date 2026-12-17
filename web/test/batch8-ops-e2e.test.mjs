@@ -97,11 +97,13 @@ function makeSampleRoutine(id, title) {
   }
 }
 
-test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot backup ok -> fail over stale file visible in /api/admin/overview", async () => {
+test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, and real chmod 0500 backupDir failure visible via independent statusPath in /api/admin/overview", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-web-b8-e2e-"))
   const dbPath = path.join(tempDir, "main.sqlite")
   const ledgerPath = path.join(tempDir, "ledger.sqlite")
   const backupDir = path.join(tempDir, "backups")
+  const statusDir = path.join(tempDir, "backup-status")
+  const backupStatusPath = path.join(statusDir, "backup-status.json")
   const distDir = path.join(tempDir, "dist")
   fs.mkdirSync(distDir, { recursive: true })
   fs.writeFileSync(path.join(distDir, "index.html"), "<!doctype html><html><body>stub</body></html>")
@@ -128,6 +130,7 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot ba
       mailer,
       now,
       backupDir,
+      backupStatusPath,
     })
 
     const reg = await fetch(`${apiServer.origin}/api/auth/sign-up/email`, {
@@ -158,6 +161,7 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot ba
       mailer,
       now,
       backupDir,
+      backupStatusPath,
     })
     proxyServer = await startWebPreviewServer({
       host: "127.0.0.1",
@@ -230,9 +234,10 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot ba
     assert.equal(verifyAdminRes.status, 200)
     jar.capture(verifyAdminRes)
 
-    // 3. Hot backup succeeds -> /api/admin/overview reports ok + verified.
-    const okBackup = await runSqliteHotBackup({ dbPath, backupDir, alertDispatcher, now })
+    // 3. Hot backup succeeds -> /api/admin/overview reports ok + verified via independent statusPath.
+    const okBackup = await runSqliteHotBackup({ dbPath, backupDir, statusPath: backupStatusPath, alertDispatcher, now })
     assert.equal(okBackup.ok, true)
+    assert.equal(okBackup.statusWriteOk, true)
     const ovOk = await (
       await fetch(`${origin}/api/admin/overview`, { headers: { Cookie: jar.header() } })
     ).json()
@@ -240,16 +245,19 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot ba
     assert.equal(ovOk.backup.verified, true)
     assert.equal(ovOk.backup.fileName, okBackup.fileName)
 
-    // 4. Subsequent backup FAILS while old successful .sqlite file STILL exists in backupDir!
+    // 4. Real OS chmod 0500 on backupDir while old successful .sqlite file STILL exists in backupDir!
+    //    Independent statusPath receives status="failed" and alertDispatcher emits backup_failed.
+    fs.chmodSync(backupDir, 0o500)
     currentNow += 60_000
     const failedBackup = await runSqliteHotBackup({
       dbPath,
       backupDir,
+      statusPath: backupStatusPath,
       alertDispatcher,
-      simulateFailureReason: "本地卷写入失败（模拟）",
       now,
     })
     assert.equal(failedBackup.ok, false)
+    assert.equal(failedBackup.statusWriteOk, true)
     assert.equal(fs.existsSync(okBackup.filePath), true)
     assert.equal(alertNotifier.events.length, 1)
     assert.equal(alertNotifier.events[0].category, "backup_failed")
@@ -260,9 +268,14 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, hot ba
     assert.equal(ovFailed.backup.status, "failed")
     assert.equal(ovFailed.backup.verified, false)
     assert.equal(ovFailed.backup.lastSuccessFileName, okBackup.fileName)
-    assert.match(ovFailed.backup.message, /本地卷写入失败/)
+    assert.ok(ovFailed.backup.errorSummary)
     assert.equal(JSON.stringify(ovFailed.backup).includes(tempDir), false)
   } finally {
+    try {
+      if (fs.existsSync(backupDir)) fs.chmodSync(backupDir, 0o700)
+    } catch {
+      // ignore cleanup chmod error
+    }
     await proxyServer?.close()
     await apiServer?.close()
     fs.rmSync(tempDir, { recursive: true, force: true })

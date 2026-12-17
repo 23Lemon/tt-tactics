@@ -38,7 +38,7 @@
   - 严格执行隐私红线：页面与接口不展示私人套路/笔记/复盘正文，账号列表不展示逐人套路或复盘统计、脱敏展示邮箱、无代登功能、零第三方追踪脚本，390×844 窄屏与 1280×800 桌面端零横向溢出。
 - **第 8 批失败备份显性呈现与本地 Caddy 同源联测**：
   - 当旧成功热备 `.sqlite` 文件仍在备份目录、但最近一次热备失败时，`/admin` 概览卡片明确以危险徽章显示「备份失败」、失败原因、最近尝试时间及单独标注的「旧成功文件」，绝不显示「已检测到热备」或「已校验」。
-  - 新增 `web/test/batch8-ops-e2e.test.mjs` 与 `web/test/browser-batch8-caddy-walkthrough.mjs`，通过本地 Caddy（`deploy/caddy/Caddyfile.local`）托管 `web/dist/` 并同源反代 `/api/*`，在真实无头 Chrome 中验证模拟登录（含 `Origin` 与 `HttpOnly` `Cookie` 往返）、云端套路刷新持久与 `/admin` 失败备份显性呈现。
+  - 新增 `web/test/batch8-ops-e2e.test.mjs` 与 `web/test/browser-batch8-caddy-walkthrough.mjs`，通过本地 Caddy（`deploy/caddy/Caddyfile.local`）托管 `web/dist/` 并同源反代 `/api/*`，在真实无头 Chrome 中验证模拟登录（含 `Origin` 与 `HttpOnly` `Cookie` 往返）、云端套路刷新持久及备份目录真实 `chmod 0500` 后经独立状态路径在 `/admin` 明确显示「备份失败」。
 
 ## 本地开发、构建与测试
 

@@ -42,7 +42,7 @@
   - 独立持久撤销账本（`src/revocation-ledger.mjs`，默认独立于 `DB_PATH` 的 SQLite 文件，WAL + `synchronous=FULL` + HMAC 链与元数据封印）仅存储不可逆 HMAC 摘要，覆盖已注销账号墓碑、注销申请（保留原 7 天截止日）与冷静期撤销状态（彻删优先），以及存活账号的旧密码、单/多/全设备会话、管理员短会话、一次性恢复码、消费令牌与旧邮箱撤销；遵循「先持久化独立账本再变更主库」跨库失败关闭顺序，`startServer` 与 `createAuthService` 在开放访问前强制校验账本并按最新状态幂等重放，缺失/损坏/篡改/截断/错密钥均拒绝启动。
 - **第 8 批在线热备、加密异地/去重告警接口与恢复演练**：
   - `src/backup-runner.mjs` 与 `scripts/run-backup.mjs`（`npm run backup:run`）基于 SQLite 在线 `.backup()` API 生成一致性热备，自动执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表核验并生成 SHA-256 清单，默认本机保留 7 天，且严禁将独立持久撤销账本打包进主库热备。
-  - `src/metrics.mjs` 读取最近备份状态时优先以权威状态文件（`BACKUP_STATUS_PATH` 或 `BACKUP_DIR/backup-status.json`）为准：旧成功 `.sqlite` 文件仍在时若最近一次热备失败或状态文件损坏，必须明确返回 `status: "failed"` / `"error"`（`verified: false`）并附脱敏失败原因与历史成功文件名，绝不被旧成功文件掩盖为正常，亦不泄露宿主机绝对路径。
+  - `src/metrics.mjs` 读取最近备份状态时优先以权威状态文件（`BACKUP_STATUS_PATH` 或向后兼容的 `BACKUP_DIR/backup-status.json`）为准：默认部署（Compose/Dockerfile/cron/env 示例）将状态文件独立置于 `/srv/tt-tactics/logs/backup-status/backup-status.json` 并单独只读挂载到容器 `/srv/tt-tactics/backup-status:ro`；备份目录发生 `chmod 0500/0000`、`mkdir`/列目录/清理失败时仍可写入 `status: "failed"` 并派发告警，确保旧成功 `.sqlite` 文件仍在时 `/admin` 明确显示失败且清洗宿主机路径；即使状态文件自身写入失败（例如双卷同时不可写），脚本仍返回非零退出码并派发 `sqlite-hot-backup` 与 `sqlite-backup-status-write` 告警（双卷均坏时 `/admin` 无法看到更新状态，须依赖告警与定时任务监控）。
   - `src/backup-offsite.mjs` 定义 30 天加密异地备份契约（AES-256-GCM 认证加密、防篡改/防错密钥失败关闭、30 天到期清理），内置禁用适配器与本地加密目录模拟适配器（零外部云请求）。
   - `src/alerts.mjs` 定义六类运维告警（`downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`）与冷却期去重抑制、严重度升级穿透、恢复通知及路径/密钥清洗契约。
   - `scripts/verify-restore.mjs`（`npm run verify:restore`）覆盖热备回滚后注销账号、停用账号（含重新启用后旧会话）、普通单设备撤销与普通登出会话、旧密码与一次性恢复码全部零复活，以及缺失/篡改账本阻断启动、重复重放 100% 幂等与失败热备覆盖旧成功文件展示。

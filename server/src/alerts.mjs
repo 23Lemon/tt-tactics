@@ -101,16 +101,29 @@ export function createAlertDispatcher({
   }
 
   function saveState() {
-    if (!resolvedStatePath) return
-    fs.mkdirSync(path.dirname(resolvedStatePath), { recursive: true })
-    const tmpPath = `${resolvedStatePath}.tmp-${process.pid}-${Date.now()}`
-    const payload = {
-      version: 1,
-      updatedAt: now(),
-      active: Object.fromEntries(active.entries()),
+    if (!resolvedStatePath) return { ok: true }
+    let tmpPath = null
+    try {
+      fs.mkdirSync(path.dirname(resolvedStatePath), { recursive: true })
+      tmpPath = `${resolvedStatePath}.tmp-${process.pid}-${Date.now()}`
+      const payload = {
+        version: 1,
+        updatedAt: now(),
+        active: Object.fromEntries(active.entries()),
+      }
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 })
+      fs.renameSync(tmpPath, resolvedStatePath)
+      return { ok: true }
+    } catch (error) {
+      if (tmpPath) {
+        try {
+          fs.rmSync(tmpPath, { force: true })
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      return { ok: false, errorSummary: sanitizeBackupMessage(error?.message) || "告警状态持久化失败" }
     }
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 })
-    fs.renameSync(tmpPath, resolvedStatePath)
   }
 
   loadState()

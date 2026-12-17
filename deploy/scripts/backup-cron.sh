@@ -10,7 +10,9 @@ set -eu
 APP_DIR="${TT_APP_DIR:-/srv/tt-tactics/app}"
 DB_PATH="${DB_PATH:-/srv/tt-tactics/data/tt-tactics.sqlite}"
 BACKUP_DIR="${BACKUP_DIR:-/srv/tt-tactics/backups}"
-BACKUP_STATUS_PATH="${BACKUP_STATUS_PATH:-/srv/tt-tactics/backups/backup-status.json}"
+# 状态文件默认写入独立于备份卷的 /srv/tt-tactics/logs/backup-status/（供容器单独只读挂载）
+BACKUP_STATUS_DIR="${BACKUP_STATUS_DIR:-/srv/tt-tactics/logs/backup-status}"
+BACKUP_STATUS_PATH="${BACKUP_STATUS_PATH:-${BACKUP_STATUS_DIR}/backup-status.json}"
 BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
 LOCK_FILE="${TT_BACKUP_LOCK:-/tmp/tt-tactics-backup.lock}"
 

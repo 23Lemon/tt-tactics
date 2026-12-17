@@ -663,24 +663,32 @@ test("Batch 8 Docker, Compose, Caddy, CI workflow, and release checklist satisfy
   const checklist = fs.readFileSync(path.join(REPO_ROOT, "deploy", "RELEASE-CHECKLIST.md"), "utf8")
   const workflow = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "independent-site-build.yml"), "utf8")
 
-  // Dockerfile: non-root, loopback default, healthcheck, copies shared lib/table-tennis.
+  // Dockerfile: non-root, loopback default, healthcheck, independent status path, copies shared lib/table-tennis.
   const dockerfileActive = dockerfile.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n")
   const composeActive = compose.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n")
+  const backupCron = fs.readFileSync(path.join(REPO_ROOT, "deploy", "scripts", "backup-cron.sh"), "utf8")
   assert.match(dockerfile, /^USER node$/m)
   assert.match(dockerfile, /HOST=127\.0\.0\.1/)
+  assert.match(dockerfile, /BACKUP_STATUS_PATH=\/srv\/tt-tactics\/backup-status\/backup-status\.json/)
   assert.match(dockerfile, /HEALTHCHECK/)
   assert.match(dockerfile, /lib\/table-tennis\/catalog\.mjs/)
   assert.equal(/0\.0\.0\.0/.test(dockerfileActive), false)
   assert.equal(/0\.0\.0\.0/.test(composeActive), false)
   assert.match(dockerignore, /\.env/)
 
-  // Compose: loopback-only via network_mode: host + HOST=127.0.0.1, read_only, cap_drop ALL, log rotation.
+  // Compose: loopback-only via network_mode: host + HOST=127.0.0.1, read_only, cap_drop ALL, independent :ro status mount.
   assert.match(compose, /network_mode:\s*host/)
   assert.match(compose, /HOST:\s*"127\.0\.0\.1"/)
+  assert.match(compose, /BACKUP_STATUS_PATH:\s*"\/srv\/tt-tactics\/backup-status\/backup-status\.json"/)
   assert.match(compose, /read_only:\s*true/)
   assert.match(compose, /no-new-privileges:true/)
   assert.match(compose, /\/srv\/tt-tactics\/backups:ro/)
+  assert.match(compose, /\/srv\/tt-tactics\/logs\/backup-status\}:\/srv\/tt-tactics\/backup-status:ro/)
   assert.equal(/ports:\s*\n\s*-\s*"?0\.0\.0\.0/m.test(compose), false)
+
+  // Cron script & env example: independent status path separate from backup volume.
+  assert.match(backupCron, /BACKUP_STATUS_DIR="\$\{BACKUP_STATUS_DIR:-\/srv\/tt-tactics\/logs\/backup-status\}"/)
+  assert.match(envExample, /^BACKUP_STATUS_PATH=\/srv\/tt-tactics\/backup-status\/backup-status\.json$/m)
 
   // Caddy local & prod: reverse_proxy /api/*, /admin/* 308 -> /admin, strict admin no-store/noindex/DENY headers.
   for (const cfg of [caddyLocal, caddyProd]) {
@@ -701,11 +709,13 @@ test("Batch 8 Docker, Compose, Caddy, CI workflow, and release checklist satisfy
   assert.match(envExample, /^HOST=127\.0\.0\.1$/m)
   assert.equal(/^NODE_ENV=production$/m.test(envExample), false)
 
-  // Checklist: covers domain, HTTPS, env vars, external services, manual approval & ledger-safe rollback.
+  // Checklist: covers domain, HTTPS, env vars, external services, manual approval, ledger-safe rollback, & dual-volume limitation.
   assert.match(checklist, /正式域名/)
   assert.match(checklist, /HTTPS/)
   assert.match(checklist, /人工批准/)
   assert.match(checklist, /revocation-ledger\.sqlite/)
+  assert.match(checklist, /backup-status/)
+  assert.match(checklist, /双卷/)
 
   // CI workflow: build & test only, zero production deploy/ssh/scp/push.
   assert.match(workflow, /npm run build:web/)
@@ -713,4 +723,213 @@ test("Batch 8 Docker, Compose, Caddy, CI workflow, and release checklist satisfy
   assert.match(workflow, /docker build -f server\/Dockerfile/)
   assert.equal(/ssh\s|scp\s|rsync\s|docker push/i.test(workflow), false)
   assert.equal(BACKUP_FILENAME_PREFIX, "tt-tactics-backup-")
+})
+
+test("real filesystem failures (chmod 0500/0000, mkdir EACCES, dual-volume EACCES) still update independent status, dispatch alerts, and surface failure in /api/admin/overview", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b8-real-fs-fail-"))
+  const dbPath = path.join(tempDir, "main.sqlite")
+  const ledgerPath = path.join(tempDir, "ledger.sqlite")
+  const backupDir = path.join(tempDir, "backups-vol")
+  const statusDir = path.join(tempDir, "status-vol")
+  const independentStatusPath = path.join(statusDir, DEFAULT_BACKUP_STATUS_FILENAME)
+  const lockedParent = path.join(tempDir, "locked-parent")
+  const uncreatableBackupDir = path.join(lockedParent, "nested-backups")
+  const legacyColocatedDir = path.join(tempDir, "legacy-colocated")
+  const secret = randomBytes(32).toString("hex")
+  let currentNow = Date.UTC(2026, 11, 17, 1, 0, 0)
+  const now = () => currentNow
+  const mailer = createLocalMockMailer({ now })
+  const dbHandle = openDatabase({ dbPath })
+  let authService = null
+
+  try {
+    // 1. Seed successful hot backup into backupDir + independent statusDir.
+    const alertNotifier = createMemoryAlertNotifier()
+    const alertDispatcher = createAlertDispatcher({ notifier: alertNotifier, defaultCooldownMs: 0, now })
+
+    const ok1 = await runSqliteHotBackup({
+      dbPath,
+      backupDir,
+      statusPath: independentStatusPath,
+      alertDispatcher,
+      now,
+    })
+    assert.equal(ok1.ok, true)
+    assert.equal(ok1.statusWriteOk, true)
+    assert.equal(fs.existsSync(ok1.filePath), true)
+    assert.equal(fs.existsSync(independentStatusPath), true)
+
+    // 2. Real OS chmod 0500 on backupDir (read-only backup volume with old .sqlite still present)!
+    fs.chmodSync(backupDir, 0o500)
+    currentNow += 60_000
+    const failChmod0500 = await runSqliteHotBackup({
+      dbPath,
+      backupDir,
+      statusPath: independentStatusPath,
+      alertDispatcher,
+      now,
+    })
+    assert.equal(failChmod0500.ok, false)
+    assert.equal(failChmod0500.status, "failed")
+    assert.equal(failChmod0500.statusWriteOk, true, "independent status volume must succeed despite backupDir chmod 0500")
+    assert.equal(failChmod0500.statusWriteError, null)
+    assert.equal(alertNotifier.events.length, 1)
+    assert.equal(alertNotifier.events[0].category, "backup_failed")
+    assert.equal(alertNotifier.events[0].fingerprint, "sqlite-hot-backup")
+    assert.equal(alertNotifier.events[0].details.statusWriteOk, true)
+
+    // Verify readBackupStatus & live /api/admin/overview BOTH report status="failed" (not masked by old .sqlite)!
+    const statusAfter0500 = readBackupStatus({
+      backupStatusPath: independentStatusPath,
+      backupDir,
+      now,
+    })
+    assert.equal(statusAfter0500.status, "failed")
+    assert.equal(statusAfter0500.verified, false)
+    assert.equal(statusAfter0500.lastSuccessFileName, ok1.fileName)
+    assert.equal(JSON.stringify(statusAfter0500).includes(tempDir), false)
+
+    // Wire live admin app reading independent statusPath + backupDir!
+    const baseCfg = resolveAuthConfig(
+      { AUTH_SECRET: secret, APP_ORIGIN: ORIGIN, AUTH_REGISTRATION_MODE: "open", REVOCATION_LEDGER_PATH: ledgerPath },
+      { host: "127.0.0.1", port: 3001 },
+    )
+    authService = createAuthService({ db: dbHandle.db, authConfig: baseCfg, mailer, now })
+    const bootApp = createApp({ db: dbHandle.db, auth: authService, now })
+    const reg = await req(bootApp, "/api/auth/sign-up/email", {
+      method: "POST",
+      body: { name: "实测管理员", email: "fs-admin@local.test", password: "FsAdmin!123" },
+    })
+    const adminId = reg.json.user.id
+    await req(bootApp, `/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor("fs-admin@local.test", "verify-email").token)}`)
+    authService.close()
+
+    const adminCfg = resolveAuthConfig(
+      {
+        AUTH_SECRET: secret,
+        APP_ORIGIN: ORIGIN,
+        AUTH_REGISTRATION_MODE: "open",
+        ADMIN_USER_IDS: adminId,
+        REVOCATION_LEDGER_PATH: ledgerPath,
+      },
+      { host: "127.0.0.1", port: 3001 },
+    )
+    authService = createAuthService({ db: dbHandle.db, authConfig: adminCfg, mailer, now })
+    const adminApp = createApp({
+      db: dbHandle.db,
+      auth: authService,
+      now,
+      backupStatusPath: independentStatusPath,
+      backupDir,
+    })
+    const adminJar = makeJar()
+    assert.equal((await req(adminApp, "/api/auth/sign-in/email", { method: "POST", jar: adminJar, body: { email: "fs-admin@local.test", password: "FsAdmin!123" } })).status, 200)
+    const mfaSetup = await req(adminApp, "/api/admin/mfa/setup", { method: "POST", jar: adminJar, body: { currentPassword: "FsAdmin!123" } })
+    const totp = OTPAuth.URI.parse(mfaSetup.json.otpauthUri)
+    assert.equal((await req(adminApp, "/api/admin/mfa/confirm", { method: "POST", jar: adminJar, body: { totpCode: totp.generate({ timestamp: now() }) } })).status, 200)
+    currentNow += 31_000
+    assert.equal((await req(adminApp, "/api/admin/session/verify", { method: "POST", jar: adminJar, body: { totpCode: totp.generate({ timestamp: now() }) } })).status, 200)
+
+    const ov0500 = await req(adminApp, "/api/admin/overview", { jar: adminJar })
+    assert.equal(ov0500.status, 200)
+    assert.equal(ov0500.json.backup.status, "failed")
+    assert.equal(ov0500.json.backup.verified, false)
+    assert.equal(ov0500.json.backup.lastSuccessFileName, ok1.fileName)
+    assert.equal(JSON.stringify(ov0500.json.backup).includes(tempDir), false)
+
+    // 3. Real OS chmod 0000 on backupDir (list/stat/rmSync all fail with EACCES):
+    //    MUST NOT block independent status update or alert dispatch!
+    fs.chmodSync(backupDir, 0o000)
+    currentNow += 60_000
+    const failChmod0000 = await runSqliteHotBackup({
+      dbPath,
+      backupDir,
+      statusPath: independentStatusPath,
+      alertDispatcher,
+      now,
+    })
+    assert.equal(failChmod0000.ok, false)
+    assert.equal(failChmod0000.statusWriteOk, true)
+    assert.equal(failChmod0000.statusPayload.retainedCount, null)
+    assert.equal(failChmod0000.statusPayload.lastSuccessFileName, ok1.fileName)
+    assert.equal(alertNotifier.events.length, 2)
+
+    // 4. Real OS mkdirSync EACCES (parent dir chmod 0500, backupDir doesn't exist yet):
+    //    MUST NOT throw uncaught before writing failed status & emitting alert!
+    fs.mkdirSync(lockedParent, { recursive: true })
+    fs.chmodSync(lockedParent, 0o500)
+    const mkdirStatusPath = path.join(statusDir, "mkdir-fail-status.json")
+    currentNow += 60_000
+    const failMkdir = await runSqliteHotBackup({
+      dbPath,
+      backupDir: uncreatableBackupDir,
+      statusPath: mkdirStatusPath,
+      alertDispatcher,
+      now,
+    })
+    assert.equal(failMkdir.ok, false)
+    assert.equal(failMkdir.statusWriteOk, true)
+    assert.equal(readBackupStatus({ backupStatusPath: mkdirStatusPath, now }).status, "failed")
+    assert.equal(alertNotifier.events.length, 3)
+
+    // 5. Dual-volume / legacy co-located chmod 0500 (writeJsonAtomic ITSELF gets EACCES):
+    //    MUST NOT swallow alerting! Must return statusWriteOk=false AND emit BOTH backup + status-write alerts!
+    const dualNotifier = createMemoryAlertNotifier()
+    const dualDispatcher = createAlertDispatcher({ notifier: dualNotifier, defaultCooldownMs: 0, now })
+    const legacyOk = await runSqliteHotBackup({
+      dbPath,
+      backupDir: legacyColocatedDir,
+      alertDispatcher: dualDispatcher,
+      now,
+    })
+    assert.equal(legacyOk.ok, true)
+    fs.chmodSync(legacyColocatedDir, 0o500)
+    currentNow += 60_000
+    const legacyFail = await runSqliteHotBackup({
+      dbPath,
+      backupDir: legacyColocatedDir,
+      alertDispatcher: dualDispatcher,
+      now,
+    })
+    assert.equal(legacyFail.ok, false)
+    assert.equal(legacyFail.status, "failed")
+    assert.equal(legacyFail.statusWriteOk, false)
+    assert.ok(legacyFail.statusWriteError)
+    assert.equal(dualNotifier.events.length, 2, "must emit both backup_failed and status-write-failed alerts")
+    assert.deepEqual(
+      dualNotifier.events.map((e) => e.fingerprint),
+      ["sqlite-hot-backup", "sqlite-backup-status-write"],
+    )
+    assert.equal(JSON.stringify(dualNotifier.events).includes(tempDir), false)
+
+    // 6. Status-dir-only chmod 0500 (backup itself succeeds, status write fails):
+    //    MUST return ok=false, statusWriteOk=false, and emit sqlite-backup-status-write alert!
+    fs.chmodSync(backupDir, 0o700)
+    fs.chmodSync(statusDir, 0o500)
+    const statusOnlyNotifier = createMemoryAlertNotifier()
+    const statusOnlyDispatcher = createAlertDispatcher({ notifier: statusOnlyNotifier, defaultCooldownMs: 0, now })
+    currentNow += 60_000
+    const statusWriteFail = await runSqliteHotBackup({
+      dbPath,
+      backupDir,
+      statusPath: independentStatusPath,
+      alertDispatcher: statusOnlyDispatcher,
+      now,
+    })
+    assert.equal(statusWriteFail.ok, false)
+    assert.equal(statusWriteFail.statusWriteOk, false)
+    assert.equal(statusOnlyNotifier.events.length, 1)
+    assert.equal(statusOnlyNotifier.events[0].fingerprint, "sqlite-backup-status-write")
+  } finally {
+    for (const dir of [backupDir, statusDir, lockedParent, legacyColocatedDir]) {
+      try {
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700)
+      } catch {
+        // ignore cleanup chmod error
+      }
+    }
+    authService?.close()
+    dbHandle.close()
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 })

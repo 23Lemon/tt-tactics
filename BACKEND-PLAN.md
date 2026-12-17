@@ -101,7 +101,7 @@
 
 ### 4.5 备份、告警、演练与发布治理（第 8 批已实现待合并）
 
-- **热备策略与失败显性状态**：每日执行 SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs` + `deploy/scripts/backup-cron.sh`），热备后执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表校验并生成 SHA-256 清单，本机默认保留 7 天，严禁将独立持久撤销账本打包进主库热备；状态文件（`BACKUP_STATUS_PATH` 或 `BACKUP_DIR/backup-status.json`）在备份失败时保留旧成功文件不删除，但明确写入 `status: "failed"` 与脱敏失败原因，确保 `/admin` 绝不被旧成功文件掩盖为正常；预留加密异地保留 30 天标准适配接口（`server/src/backup-offsite.mjs`，AES-256-GCM 认证加密与到期淘汰）。
+- **热备策略与失败显性状态**：每日执行 SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs` + `deploy/scripts/backup-cron.sh`），热备后执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表校验并生成 SHA-256 清单，本机默认保留 7 天，严禁将独立持久撤销账本打包进主库热备；默认部署将状态文件置于独立于备份卷的 `/srv/tt-tactics/logs/backup-status/backup-status.json`（容器内单独只读挂载为 `/srv/tt-tactics/backup-status:ro`），备份卷发生真实 `EACCES`/`EROFS`/`ENOSPC` 或 `mkdir`/列目录/清理异常时仍可写入 `status: "failed"` 并发送告警，确保 `/admin` 绝不被旧成功文件掩盖；若备份卷与状态卷**双卷同时损坏/不可写**，`/admin` 无法看到更新后的磁盘状态文件，但热备脚本仍会非零退出并强制派发 `sqlite-hot-backup` 与 `sqlite-backup-status-write` 告警；预留加密异地保留 30 天标准适配接口（`server/src/backup-offsite.mjs`，AES-256-GCM 认证加密与到期淘汰）。
 - **告警去重**：预留告警分发与冷却期去重抑制接口（`server/src/alerts.mjs`），覆盖宕机（`downtime`）、TLS 证书异常（`tls_cert`）、资源与流量异常（`resource_traffic`）、服务异常（`service_error`）、部署失败（`deploy_failed`）及备份失败（`backup_failed`），支持冷却期抑制计数、严重度升级穿透、恢复通知与敏感字段/宿主机路径清洗；真实告警通道须另行授权接入。
 - **恢复演练**：`cd server && npm run verify:restore` 执行本地在线热备还原、完整性校验、缺失/篡改账本启动阻断与防复活重放（覆盖注销账号、停用账号、普通撤销/登出会话、旧密码与恢复码零复活及存活会话/数据保留）。
 - **发布门禁**：`.github/workflows/independent-site-build.yml` 仅执行自动化构建、单测与演练校验；生产发布与版本回退须对照 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 经人工明确批准；真实域名、HTTPS、发信、异地存储与告警服务均须另行授权。

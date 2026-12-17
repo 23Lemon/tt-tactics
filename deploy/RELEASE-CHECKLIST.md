@@ -20,7 +20,8 @@
 - [ ] `APP_ORIGIN` 已设为正式 `https://<正式域名>`，与浏览器访问源严格同源。
 - [ ] `ADMIN_USER_IDS` 仅包含已核对的服务端稳定管理员用户 ID，并已完成 TOTP 双因素绑定与恢复码离线保管。
 - [ ] `DB_PATH` 与 `REVOCATION_LEDGER_PATH` 指向宿主机 `/srv/tt-tactics/data/` 下**不同文件**，宿主机目录属主与容器非 root UID/GID 对齐且非全局可写。
-- [ ] `BACKUP_DIR=/srv/tt-tactics/backups` 与 `BACKUP_STATUS_PATH=/srv/tt-tactics/backups/backup-status.json` 已只读挂载到容器。
+- [ ] `BACKUP_DIR=/srv/tt-tactics/backups` 与独立于备份卷的状态目录 `/srv/tt-tactics/logs/backup-status`（容器内单独只读挂载为 `/srv/tt-tactics/backup-status:ro`，`BACKUP_STATUS_PATH=/srv/tt-tactics/backup-status/backup-status.json`）已分别挂载，确保备份卷只读/满盘时热备脚本仍可写入 `status: "failed"` 并供 `/admin` 立即读取。
+- [ ] 已明确并接受**双卷同时故障限制**：若备份卷（`/srv/tt-tactics/backups`）与独立状态目录（`/srv/tt-tactics/logs/backup-status`）同时不可写或损坏，`/admin` 无法从磁盘读取到更新后的失败状态（将暂留旧状态直至状态卷恢复）；此时须依赖热备脚本非零退出（`exit 1`）与 `sqlite-hot-backup` / `sqlite-backup-status-write` 双告警及时介入。
 
 ### 3. 外部服务接入与单独授权（未授权前不可启用真实生产认证）
 - [ ] 已另行评估、授权并接入真实发信服务（替换本地内存模拟邮件适配器，且日志/库中继续严禁落明文链接、验证码或令牌）。
@@ -43,7 +44,7 @@
    ```sh
    sh /srv/tt-tactics/app/deploy/scripts/backup-cron.sh
    ```
-   核对输出 `"ok": true`、`"verified": true` 以及 `/srv/tt-tactics/backups/backup-status.json` 状态为 `"ok"`。
+   核对输出 `"ok": true`、`"verified": true`、`"statusWriteOk": true` 以及 `/srv/tt-tactics/logs/backup-status/backup-status.json` 状态为 `"ok"`。
 3. **备份独立撤销账本只读副本（仅作审计留档，严禁在回滚时用旧账本覆盖新账本）**。
 4. **同步前端静态产物**：将已审核构建的 `web/dist/` 原子切换同步至 `/srv/tt-tactics/web/`（先写临时目录再切换，避免半更新状态）。
 5. **启动/切换回环容器**：

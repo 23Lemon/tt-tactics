@@ -60,6 +60,8 @@ async function main() {
       retainedCount: result.statusPayload?.retainedCount ?? null,
       prunedCount: result.statusPayload?.prunedCount ?? 0,
       offsiteStatus: result.offsiteStatus ?? "disabled",
+      statusWriteOk: result.statusWriteOk ?? false,
+      statusWriteError: result.statusWriteError ?? null,
       errorSummary: result.errorSummary ?? null,
     }),
   )
