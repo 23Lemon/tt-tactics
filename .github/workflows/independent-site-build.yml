@@ -1,0 +1,60 @@
+name: Independent Site Build and Verification
+
+# 治理约束：本工作流仅执行自动化构建、测试、恢复演练与配置审计；
+# 严禁在此工作流中执行生产部署、镜像推送到生产或自动回滚（须由维护者人工批准）。
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Run shared engine and workbench tests
+        run: npm test
+
+      - name: Build independent site static frontend (web/dist)
+        run: npm run build:web
+
+      - name: Run server test suite (Batches 1-8)
+        working-directory: server
+        run: npm test
+
+      - name: Run local auth simulation
+        working-directory: server
+        run: npm run sim:auth
+
+      - name: Run SQLite hot-backup restore & anti-resurrection drill
+        working-directory: server
+        run: npm run verify:restore
+
+      - name: Run web full-stack & E2E tests
+        run: npm run test:web
+
+      - name: Validate Docker image build (build-only, never push or deploy)
+        run: docker build -f server/Dockerfile -t tt-tactics-server:ci-verify .

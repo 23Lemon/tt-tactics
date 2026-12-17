@@ -8,7 +8,7 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../DEPLOYMENT.md](../DEPLOYMENT.md)
 
-## 当前范围（第 1–6 批已合并 + 第 7 批：私有管理接口、汇总指标与隐私红线，待合并）
+## 当前范围（第 1–7 批已合并 + 第 8 批：容器编排、在线热备/异地/告警与恢复演练，待合并）
 
 在第 1 批回环骨架与第 2 批核心云端同步（均已合并）的基础上，本批接入真实 Better Auth 认证与安全门禁：
 
@@ -40,6 +40,13 @@
   - `DELETE /api/routines`（保持双版本校验与返回形态）将套路软删除至 30 天回收站；新增 `GET /api/routines/trash`、`POST /api/routines/trash/restore`、`DELETE /api/routines/trash`（双版本彻底删除）、`POST /api/routines/trash/empty`，严格按账号隔离且绝不影响在用套路；满 30 天即精确拒绝恢复（`410 TRASH_ITEM_EXPIRED`）并由启动与定时维护任务自动清理。
   - 新增 `GET /api/account/export`（导出含标准 v1–v7 `routineLibrary`、回收站、偏好与非敏感账号信息的完整 JSON）、`GET /api/account/deletion`、`POST /api/account/deletion/request`（须验证当前密码 + 确认邮箱，已启用 TOTP 的管理员同时校验动态码/恢复码，立即撤销其他设备与管理员会话并进入 7 天冷静期）与 `POST /api/account/deletion/cancel`（7 天内可撤销；满 7 天即时阻断访问并彻底清除全表数据）。
   - 独立持久撤销账本（`src/revocation-ledger.mjs`，默认独立于 `DB_PATH` 的 SQLite 文件，WAL + `synchronous=FULL` + HMAC 链与元数据封印）仅存储不可逆 HMAC 摘要，覆盖已注销账号墓碑、注销申请（保留原 7 天截止日）与冷静期撤销状态（彻删优先），以及存活账号的旧密码、单/多/全设备会话、管理员短会话、一次性恢复码、消费令牌与旧邮箱撤销；遵循「先持久化独立账本再变更主库」跨库失败关闭顺序，`startServer` 与 `createAuthService` 在开放访问前强制校验账本并按最新状态幂等重放，缺失/损坏/篡改/截断/错密钥均拒绝启动。
+- **第 8 批在线热备、加密异地/去重告警接口与恢复演练**：
+  - `src/backup-runner.mjs` 与 `scripts/run-backup.mjs`（`npm run backup:run`）基于 SQLite 在线 `.backup()` API 生成一致性热备，自动执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表核验并生成 SHA-256 清单，默认本机保留 7 天，且严禁将独立持久撤销账本打包进主库热备。
+  - `src/metrics.mjs` 读取最近备份状态时优先以权威状态文件（`BACKUP_STATUS_PATH` 或 `BACKUP_DIR/backup-status.json`）为准：旧成功 `.sqlite` 文件仍在时若最近一次热备失败或状态文件损坏，必须明确返回 `status: "failed"` / `"error"`（`verified: false`）并附脱敏失败原因与历史成功文件名，绝不被旧成功文件掩盖为正常，亦不泄露宿主机绝对路径。
+  - `src/backup-offsite.mjs` 定义 30 天加密异地备份契约（AES-256-GCM 认证加密、防篡改/防错密钥失败关闭、30 天到期清理），内置禁用适配器与本地加密目录模拟适配器（零外部云请求）。
+  - `src/alerts.mjs` 定义六类运维告警（`downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`）与冷却期去重抑制、严重度升级穿透、恢复通知及路径/密钥清洗契约。
+  - `scripts/verify-restore.mjs`（`npm run verify:restore`）覆盖热备回滚后注销账号、停用账号（含重新启用后旧会话）、普通单设备撤销与普通登出会话、旧密码与一次性恢复码全部零复活，以及缺失/篡改账本阻断启动、重复重放 100% 幂等与失败热备覆盖旧成功文件展示。
+  - `Dockerfile` 与 `Dockerfile.dockerignore` 以非 root `node` 用户运行，默认仅监听 `127.0.0.1:3001`，配合 `deploy/docker-compose.yml` 与 `deploy/caddy/` 实现仅回环同源部署。
 - **同源校验与敏感请求限流**：
   - 所有写请求强制同源（`Origin` / `Referer` / `Sec-Fetch-Site`）校验，敏感认证与管理员 MFA 接口均启用速率限制（超限返回 `429` 与 `Retry-After`）。
 
@@ -52,12 +59,14 @@ cd server
 npm ci
 npm test
 npm run sim:auth
+npm run backup:run -- --db-path /tmp/sample.sqlite --backup-dir /tmp/sample-backups
 npm run verify:restore
 ```
 
-- `npm test`：运行全量服务端测试（配置与安全门禁、共享契约、第 2 批同步、第 3 批认证安全、第 6 批回收站/注销/热备防复活与第 7 批私有管理门禁/账号启停防复活/邀请注册开关/汇总指标与隐私红线审计）。
+- `npm test`：运行全量服务端测试（配置与安全门禁、共享契约、第 2 批同步、第 3 批认证安全、第 6 批回收站/注销/热备防复活、第 7 批私有管理门禁/隐私审计与第 8 批在线热备/7 天清理/失败状态覆盖/30 天加密异地/六类告警去重/恢复防复活与编排安全审计）。
 - `npm run sim:auth`：启动本机临时回环封闭模拟流程（随机临时密钥 + 临时 SQLite WAL 库 + 内存模拟邮件），端到端验证邀请注册、邮箱验证、云端套路同步、多设备单撤销与管理员 TOTP 短会话，不输出任何令牌、链接或邮箱。
-- `npm run verify:restore`：执行本地 SQLite `.backup` 热备 → 账号注销与存活账号多类凭据撤销 → 回滚旧热备 → 校验缺失/篡改失败关闭 → 多次幂等重放 → 零复活验证闭环演练。
+- `npm run backup:run`：执行一次 SQLite 在线一致性热备、完整性校验、7 天轮转清理并更新状态 JSON（支持 `--simulate-failure` 模拟失败）。
+- `npm run verify:restore`：执行本地在线热备 → 注销账号、停用账号、普通撤销/登出会话、密码重置与恢复码消费 → 模拟备份失败覆盖旧成功文件 → 回滚旧热备 → 校验缺失/篡改账本失败关闭 → 多次幂等重放 → 零复活验证闭环演练。
 
 ### 环境变量
 
@@ -86,16 +95,19 @@ npm run verify:restore
 
 ## 本批未验证边界
 
-- 尚未接入真实外部发信服务（SMTP/邮件供应商）、正式域名、Caddy 自动 HTTPS、第 8 批容器编排与定时热备/告警脚本，以及真实线上生产环境（须待第 8 批及维护者另行授权）。
+- 本机研发环境未安装 Docker Engine，尚未在本地实跑 `docker build` / `docker compose up`（已通过静态安全审计并在 CI 工作流中配置构建校验）。
+- 尚未接入真实外部发信服务（SMTP/邮件供应商）、正式域名、Caddy 自动 HTTPS、真实外部异地存储/告警服务以及真实线上生产环境（须按 [../deploy/RELEASE-CHECKLIST.md](../deploy/RELEASE-CHECKLIST.md) 另行核验并获人工批准）。
 
 ## 目录结构
 
+- `Dockerfile` / `Dockerfile.dockerignore`：非 root、仅回环默认与内置健康检查的生产级容器构建定义。
 - `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批增量迁移）与 `_journal.json`。
 - `src/config.mjs`：回环监听、数据库、回收站/注销周期、独立撤销账本、可选备份状态路径与认证安全配置校验（无默认密钥、禁生产启用）。
 - `src/crypto-utils.mjs`：HKDF 子密钥派生、HMAC-SHA256 摘要与 AES-256-GCM 密钥加解密。
 - `src/revocation-ledger.mjs`：独立持久撤销账本（HMAC 哈希链、完整性封印、跨库失败关闭、账号启停防复活与热备恢复幂等重放）。
 - `src/account-deletion.mjs`：注销前完整 JSON 导出、7 天冷静期申请/撤销、到期实时阻断与彻底清理。
-- `src/metrics.mjs`：进程内有界滑动窗口性能统计（错误率、响应时间分位）与如实读取最近备份状态。
+- `src/metrics.mjs`：进程内有界滑动窗口性能统计与权威备份状态读取（优先读取 `BACKUP_STATUS_PATH` 或 `BACKUP_DIR/backup-status.json`，失败不被旧成功文件掩盖且清洗宿主机路径）。
+- `src/backup-runner.mjs` / `src/backup-offsite.mjs` / `src/alerts.mjs`：SQLite 在线一致热备与 7 天留存、30 天 AES-256-GCM 加密异地备份契约、六类运维告警去重抑制分发器。
 - `src/admin-service.mjs`：第 7 批私有管理聚合统计、脱敏账号启停、邀请码管理与注册三模式实时开关。
 - `src/db/schema.mjs` / `src/db/client.mjs`：Drizzle 表定义、SQLite WAL 打开与可重复增量迁移。
 - `src/mailer.mjs`：仅内存可读的本地模拟邮件通道（零明文日志、无公开取信端点）。
@@ -105,5 +117,5 @@ npm run verify:restore
 - `src/auth.mjs`：Better Auth + `@better-auth/drizzle-adapter`（会话令牌 HMAC 摘要包装、停用拦截、动态注册模式、独立账本联防与安全提醒）。
 - `src/contracts.mjs` / `src/sync-store.mjs`：共享校验契约、业务同步事务与 30 天回收站存储层。
 - `src/app.mjs` / `src/index.mjs`：Hono 路由、性能采集、启动前防复活重放门禁、自动清理定时调度与回环服务启动入口。
-- `scripts/local-auth-sim.mjs` / `scripts/verify-restore.mjs`：本机封闭认证模拟（`npm run sim:auth`）与热备恢复防复活演练脚本（`npm run verify:restore`）。
-- `test/*.test.mjs`：配置/安全门禁、契约、同步、认证安全、第 6 批回收站/注销防复活与第 7 批私有管理权限矩阵及隐私审计自动化测试。
+- `scripts/local-auth-sim.mjs` / `scripts/run-backup.mjs` / `scripts/verify-restore.mjs`：本机封闭认证模拟（`npm run sim:auth`）、在线热备执行（`npm run backup:run`）与热备恢复防复活演练脚本（`npm run verify:restore`）。
+- `test/*.test.mjs`：配置/安全门禁、契约、同步、认证安全、第 6 批回收站/注销防复活、第 7 批私有管理与第 8 批热备/异地/告警/防复活及编排治理测试。

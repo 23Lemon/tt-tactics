@@ -1,0 +1,74 @@
+# 本地回环同源联调 Caddy 配置（静态 Vite 产物 + /api/* 反向代理）
+# 用法示例：
+#   CADDY_LISTEN_ADDR=127.0.0.1:18799 WEB_DIST_DIR=./web/dist API_UPSTREAM=127.0.0.1:3001 \
+#     caddy run --config deploy/caddy/Caddyfile.local --adapter caddyfile
+#
+# 安全约定：仅监听本地回环地址，关闭 admin API 与自动 HTTPS，不接触外网或系统证书目录。
+
+{
+	admin off
+	auto_https off
+}
+
+http://{$CADDY_LISTEN_ADDR:127.0.0.1:18799} {
+	encode zstd gzip
+
+	# 同源反代全部 /api 与 /api/* 请求至本机回环后端（保留 Origin / Cookie / Set-Cookie）
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy {$API_UPSTREAM:127.0.0.1:3001}
+	}
+
+	# /admin/* 子路径规范重定向至 /admin，并强制禁缓存与禁索引头
+	handle /admin/* {
+		header {
+			Cache-Control "private, no-store, no-cache, must-revalidate"
+			Pragma "no-cache"
+			Expires "0"
+			X-Robots-Tag "noindex, nofollow, noarchive"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			X-Content-Type-Options "nosniff"
+		}
+		redir * /admin 308
+	}
+
+	# /admin 私有管理页入口（SPA 壳 + 严禁缓存/索引/嵌入）
+	handle /admin {
+		root * {$WEB_DIST_DIR:./web/dist}
+		@admin_bad_method not method GET HEAD
+		respond @admin_bad_method 405 {
+			close
+		}
+		rewrite * /index.html
+		header {
+			Cache-Control "private, no-store, no-cache, must-revalidate"
+			Pragma "no-cache"
+			Expires "0"
+			X-Robots-Tag "noindex, nofollow, noarchive"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			X-Content-Type-Options "nosniff"
+		}
+		file_server
+	}
+
+	# 前端 Vite 静态构建产物（web/dist）与 SPA 回退
+	handle {
+		root * {$WEB_DIST_DIR:./web/dist}
+		@static_bad_method not method GET HEAD
+		respond @static_bad_method 405 {
+			close
+		}
+		header X-Content-Type-Options "nosniff"
+
+		@no_cache path / /index.html /sw.js
+		header @no_cache Cache-Control "no-cache"
+
+		@assets path /web-assets/*
+		header @assets Cache-Control "public, max-age=3600"
+
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -8,7 +8,7 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../server/README.md](../server/README.md)
 
-## 当前范围（第 4–6 批已合并 + 第 7 批私有管理页与隐私红线，待合并）
+## 当前范围（第 4–7 批已合并 + 第 8 批 Caddy 同源联测与失败备份展示，待合并）
 
 - **游客本地完整工作流与安全迁入（第 4 批已合并）**：无需登录即可在本地 IndexedDB（`tt-tactics:web:guest:v1`）与游客偏好区完整使用全部核心功能；登录后显式三选一迁入（默认保留本机副本、确定性 `importId` 幂等重试、失败绝不删、清除前核验实时云端完整匹配与快照绑定、跨标签锁与 `X-TT-Expected-Account` 防误写）。
 - **真断网重开与按账号隔离离线缓存（第 5 批）**：
@@ -36,22 +36,26 @@
   - 独立站 `/admin` 路由按需懒加载私有管理页（`web/src/admin-page.jsx` + `web/src/admin-client.mjs`），普通用户工作台零暴露入口；构建产物中 `admin-page` 分包被排除出 `sw.js` 预缓存清单，Service Worker 与 PWA 注册均严格绕过 `/admin*`，预览/开发服务对 `/admin*` 强制返回 `Cache-Control: private, no-store, no-cache, must-revalidate`、`X-Robots-Tag: noindex, nofollow, noarchive`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
   - 严格门禁状态机：游客登录门禁 → 非管理员 `403` 拒绝屏 → 首次管理员 TOTP 绑定与恢复码确认 → 已启用管理员 TOTP/恢复码短会话校验 → 管理台（概览与性能/备份、账号启停分页列表、邀请码分页列表、注册三模式开关）；所有管理数据仅驻留内存，不写入 `localStorage` / `sessionStorage` / `IndexedDB`；隐藏标签或离页时立即锁屏清敏（含一次性邀请码明文）并中止/丢弃过时异步响应，返回/聚焦后强制重新校验父会话与 TOTP 短会话（TOTP 绑定与输入阶段允许同管理员切换至验证器应用后继续，若期间登出或切号则立即清敏）。
   - 严格执行隐私红线：页面与接口不展示私人套路/笔记/复盘正文，账号列表不展示逐人套路或复盘统计、脱敏展示邮箱、无代登功能、零第三方追踪脚本，390×844 窄屏与 1280×800 桌面端零横向溢出。
+- **第 8 批失败备份显性呈现与本地 Caddy 同源联测**：
+  - 当旧成功热备 `.sqlite` 文件仍在备份目录、但最近一次热备失败时，`/admin` 概览卡片明确以危险徽章显示「备份失败」、失败原因、最近尝试时间及单独标注的「旧成功文件」，绝不显示「已检测到热备」或「已校验」。
+  - 新增 `web/test/batch8-ops-e2e.test.mjs` 与 `web/test/browser-batch8-caddy-walkthrough.mjs`，通过本地 Caddy（`deploy/caddy/Caddyfile.local`）托管 `web/dist/` 并同源反代 `/api/*`，在真实无头 Chrome 中验证模拟登录（含 `Origin` 与 `HttpOnly` `Cookie` 往返）、云端套路刷新持久与 `/admin` 失败备份显性呈现。
 
 ## 本地开发、构建与测试
 
 在仓库根目录执行（仅限本机回环联调，不触碰 GitHub Pages `docs/` 或 ChatGPT Site）：
 
 ```sh
-# 运行第 4–7 批自动化与全栈集成测试
+# 运行第 4–8 批自动化与全栈集成测试
 npm run test:web
 
 # 构建独立站静态产物（输出到 web/dist/，已忽略不入库）
 npm run build:web
 
-# 运行真实无头 Chrome 第 5 批离线重开、第 6 批 390px 回收站/注销与第 7 批私有管理页演练
+# 运行真实无头 Chrome 第 5 批离线重开、第 6 批 390px 回收站/注销、第 7 批私有管理页与第 8 批本地 Caddy 同源演练
 node web/test/browser-offline-reopen.mjs
 node web/test/browser-batch6-walkthrough.mjs
 node web/test/browser-batch7-admin-walkthrough.mjs
+CADDY_BIN=/path/to/caddy node web/test/browser-batch8-caddy-walkthrough.mjs
 
 # 本机回环开发模式（默认 http://127.0.0.1:18797，同源反代 /api 到 http://127.0.0.1:3001）
 npm run dev:web
@@ -62,6 +66,6 @@ npm run preview:web
 
 联调本地后端时，请将后端 `APP_ORIGIN` 设为前端访问的回环源（如 `http://127.0.0.1:18797` 或 `http://127.0.0.1:18798`）以确保同源校验与会话 Cookie 生效。
 
-## 本批未包含项（留待后续批次）
+## 上线前边界
 
-- 第 8 批：Docker/Caddy 回环编排、热备/异地与告警接口及真实线上部署。
+- 正式域名、自动 HTTPS、真实发信/异地备份/告警服务与生产部署须按 [../deploy/RELEASE-CHECKLIST.md](../deploy/RELEASE-CHECKLIST.md) 另行核验并获维护者明确批准。

@@ -10,6 +10,7 @@
     "start": "node src/index.mjs",
     "test": "node --test test/*.test.mjs",
     "sim:auth": "node scripts/local-auth-sim.mjs",
+    "backup:run": "node scripts/run-backup.mjs",
     "verify:restore": "node scripts/verify-restore.mjs"
   },
   "dependencies": {

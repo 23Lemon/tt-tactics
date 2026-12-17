@@ -1,0 +1,74 @@
+# 正式域名同源反向代理模板（存放于 /srv/tt-tactics/caddy/，待域名解析与人工批准上线后启用）
+# 注意：
+# 1. 在正式域名完成 DNS 解析并由 Caddy 自动签发 HTTPS 证书前，不得对外放开 /api/* 与用户登录。
+# 2. 修改 /etc/caddy/Caddyfile 后须以 caddy 服务用户执行 `caddy validate` 再 `reload`，避免日志属主异常。
+# 3. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy 127.0.0.1:3001
+	}
+
+	# /admin/* 子路径规范重定向至 /admin，强制防缓存与防搜索引擎索引
+	handle /admin/* {
+		header {
+			Cache-Control "private, no-store, no-cache, must-revalidate"
+			Pragma "no-cache"
+			Expires "0"
+			X-Robots-Tag "noindex, nofollow, noarchive"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			X-Content-Type-Options "nosniff"
+		}
+		redir * /admin 308
+	}
+
+	# /admin 私有管理页入口
+	handle /admin {
+		root * /srv/tt-tactics/web
+		@admin_bad_method not method GET HEAD
+		respond @admin_bad_method 405 {
+			close
+		}
+		rewrite * /index.html
+		header {
+			Cache-Control "private, no-store, no-cache, must-revalidate"
+			Pragma "no-cache"
+			Expires "0"
+			X-Robots-Tag "noindex, nofollow, noarchive"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			X-Content-Type-Options "nosniff"
+		}
+		file_server
+	}
+
+	# 同源静态 Vite 产物（/srv/tt-tactics/web）
+	handle {
+		root * /srv/tt-tactics/web
+		@static_bad_method not method GET HEAD
+		respond @static_bad_method 405 {
+			close
+		}
+
+		@no_cache path / /index.html /sw.js
+		header @no_cache Cache-Control "no-cache"
+
+		@assets path /web-assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+
+		try_files {path} /index.html
+		file_server
+	}
+}

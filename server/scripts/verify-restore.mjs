@@ -5,8 +5,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import * as OTPAuth from "otpauth"
+import { createAlertDispatcher, createMemoryAlertNotifier } from "../src/alerts.mjs"
 import { createApp } from "../src/app.mjs"
 import { createAuthService } from "../src/auth.mjs"
+import { runSqliteHotBackup } from "../src/backup-runner.mjs"
 import { resolveAuthConfig } from "../src/config.mjs"
 import { openDatabase } from "../src/db/client.mjs"
 import { createLocalMockMailer } from "../src/mailer.mjs"
@@ -75,15 +77,29 @@ async function call(app, pathname, { method = "GET", body, jar = null, headers =
   return { status: res.status, json }
 }
 
+async function registerVerifiedUser(app, mailer, { name, email, password }) {
+  const reg = await call(app, "/api/auth/sign-up/email", {
+    method: "POST",
+    body: { name, email, password },
+  })
+  assert.equal(reg.status, 200, `sign-up failed for ${email}`)
+  const token = mailer.latestFor(email, "verify-email").token
+  const ver = await call(app, `/api/auth/verify-email?token=${encodeURIComponent(token)}`)
+  assert.equal(ver.status, 200, `verify-email failed for ${email}`)
+  return reg.json.user.id
+}
+
 async function runWalkthrough() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-restore-walkthrough-"))
   const mainDbPath = path.join(tempDir, "main.sqlite")
-  const hotBackupPath = path.join(tempDir, "hot-backup.sqlite")
+  const backupDir = path.join(tempDir, "backups")
   const ledgerPath = path.join(tempDir, "independent-ledger.sqlite")
   const secret = randomBytes(32).toString("hex")
   let currentNow = Date.now()
   const now = () => currentNow
   const mailer = createLocalMockMailer({ now })
+  const alertNotifier = createMemoryAlertNotifier()
+  const alertDispatcher = createAlertDispatcher({ notifier: alertNotifier, now })
 
   let dbHandle = null
   let authService = null
@@ -100,25 +116,35 @@ async function runWalkthrough() {
       { host: "127.0.0.1", port: 3001 },
     )
     authService = createAuthService({ db: dbHandle.db, authConfig: initialAuthCfg, mailer, now })
-    const app = createApp({ db: dbHandle.db, auth: authService, now })
+    const app = createApp({ db: dbHandle.db, auth: authService, now, backupDir })
 
-    // 1. Register & verify Account A (to be deleted) and Account B (surviving admin).
-    const regA = await call(app, "/api/auth/sign-up/email", {
-      method: "POST",
-      body: { name: "注销演练甲", email: "delete-a@local.test", password: "PasswordA!123" },
+    // 1. Register & verify 4 distinct users covering every anti-resurrection category:
+    //    - Account A: 7-day deletion purge (注销)
+    //    - Account B: surviving admin (password reset + recovery code + admin session logout)
+    //    - Account C: admin-disabled account (停用)
+    //    - Account D: surviving normal user (normal single-session revoke + normal sign-out, password unchanged)
+    await registerVerifiedUser(app, mailer, {
+      name: "注销演练甲",
+      email: "delete-a@local.test",
+      password: "PasswordA!123",
     })
-    assert.equal(regA.status, 200)
-    await call(app, `/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor("delete-a@local.test", "verify-email").token)}`)
-
-    const regB = await call(app, "/api/auth/sign-up/email", {
-      method: "POST",
-      body: { name: "存活演练乙", email: "survive-b@local.test", password: "PasswordB!123" },
+    const userBId = await registerVerifiedUser(app, mailer, {
+      name: "管理演练乙",
+      email: "survive-b@local.test",
+      password: "PasswordB!123",
     })
-    assert.equal(regB.status, 200)
-    const userBId = regB.json.user.id
-    await call(app, `/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor("survive-b@local.test", "verify-email").token)}`)
+    const userCId = await registerVerifiedUser(app, mailer, {
+      name: "停用演练丙",
+      email: "disable-c@local.test",
+      password: "PasswordC!123",
+    })
+    await registerVerifiedUser(app, mailer, {
+      name: "普通会话演练丁",
+      email: "session-d@local.test",
+      password: "PasswordD!123",
+    })
 
-    // Re-bind with userB configured as server admin so we can test admin recovery code & admin session revocation too.
+    // Re-bind with userB configured as server admin.
     authService.close()
     const adminAuthCfg = resolveAuthConfig(
       {
@@ -131,17 +157,27 @@ async function runWalkthrough() {
       { host: "127.0.0.1", port: 3001 },
     )
     authService = createAuthService({ db: dbHandle.db, authConfig: adminAuthCfg, mailer, now })
-    const app2 = createApp({ db: dbHandle.db, auth: authService, now })
+    const app2 = createApp({ db: dbHandle.db, auth: authService, now, backupDir })
 
     const jarA = makeJar()
     const jarB1 = makeJar()
     const jarB2 = makeJar()
+    const jarC = makeJar()
+    const jarDRevokedSingle = makeJar()
+    const jarDSignedOut = makeJar()
+    const jarDKeptActive = makeJar()
+
     assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarA, body: { email: "delete-a@local.test", password: "PasswordA!123" } })).status, 200)
     assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarB1, body: { email: "survive-b@local.test", password: "PasswordB!123" } })).status, 200)
     assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarB2, body: { email: "survive-b@local.test", password: "PasswordB!123" } })).status, 200)
+    assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarC, body: { email: "disable-c@local.test", password: "PasswordC!123" } })).status, 200)
+    assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarDRevokedSingle, body: { email: "session-d@local.test", password: "PasswordD!123" } })).status, 200)
+    assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarDSignedOut, body: { email: "session-d@local.test", password: "PasswordD!123" } })).status, 200)
+    assert.equal((await call(app2, "/api/auth/sign-in/email", { method: "POST", jar: jarDKeptActive, body: { email: "session-d@local.test", password: "PasswordD!123" } })).status, 200)
 
-    // Create routines for A and B.
+    // Create routines before hot backup.
     const routineBId = randomUUID()
+    const routineDId = randomUUID()
     assert.equal((await call(app2, "/api/routines", {
       method: "POST",
       jar: jarA,
@@ -152,8 +188,13 @@ async function runWalkthrough() {
       jar: jarB1,
       body: { id: routineBId, title: "乙的存活套路", mode: "serve", hand: "right", status: "using", steps: BASE_STEPS },
     })).status, 201)
+    assert.equal((await call(app2, "/api/routines", {
+      method: "POST",
+      jar: jarDKeptActive,
+      body: { id: routineDId, title: "丁的存活套路", mode: "serve", hand: "right", status: "using", steps: BASE_STEPS },
+    })).status, 201)
 
-    // Setup admin TOTP for B and issue a password reset token for B BEFORE hot backup.
+    // Setup admin TOTP for B and issue a password reset token BEFORE hot backup.
     const setupMfa = await call(app2, "/api/admin/mfa/setup", {
       method: "POST",
       jar: jarB1,
@@ -175,11 +216,25 @@ async function runWalkthrough() {
     })).status, 200)
     const preBackupResetToken = mailer.latestFor("survive-b@local.test", "reset-password").token
 
-    // 2. Take real SQLite online consistent hot backup (.backup API) BEFORE revocations & account deletion!
-    await dbHandle.sqlite.backup(hotBackupPath)
+    // Capture session id of jarDRevokedSingle before backup so we can revoke it cleanly after backup.
+    const dSingleSess = await call(app2, "/api/auth/get-session", { jar: jarDRevokedSingle })
+    assert.equal(dSingleSess.status, 200)
+    const dRevokeSessionId = dSingleSess.json.session.id
+    assert.ok(dRevokeSessionId)
 
-    // 3. Perform post-backup revocations & Account A 7-day deletion purge.
-    // 3a. Account A: export JSON, request deletion, advance 7 days, purge!
+    // 2. Take real SQLite online consistent hot backup via Batch 8 backup runner BEFORE revocations!
+    const backup1 = await runSqliteHotBackup({
+      dbPath: mainDbPath,
+      backupDir,
+      alertDispatcher,
+      now,
+    })
+    assert.equal(backup1.ok, true)
+    assert.equal(backup1.verified, true)
+    const hotBackupPath = backup1.filePath
+
+    // 3. Perform post-backup mutations across ALL categories:
+    // 3a. Account A: export JSON, request deletion, advance 7 days, purge! (注销)
     const expA = await call(app2, "/api/account/export", { jar: jarA })
     assert.equal(expA.status, 200)
     assert.equal(expA.json.summary.activeRoutineCount, 1)
@@ -190,17 +245,47 @@ async function runWalkthrough() {
       body: { currentPassword: "PasswordA!123", confirmEmail: "delete-a@local.test" },
     })
     assert.equal(delReqA.status, 200)
-    currentNow += 7 * 24 * 60 * 60 * 1000
-    const maint = await app2.runMaintenance()
-    assert.equal(maint.deletions.purgedCount, 1)
 
-    // 3b. Surviving Account B: consume recovery code, logout admin session, revoke jarB2, consume reset token (changes password & revokes sessions)!
-    const verifyRec = await call(app2, "/api/admin/session/verify", {
+    // 3b. Account C: admin disables Account C! (停用)
+    currentNow += 60_000
+    const verifyAdmin = await call(app2, "/api/admin/session/verify", {
       method: "POST",
       jar: jarB1,
       body: { recoveryCode: recoveryCodeToConsume },
     })
-    assert.equal(verifyRec.status, 200)
+    assert.equal(verifyAdmin.status, 200)
+    const disableC = await call(app2, `/api/admin/users/${encodeURIComponent(userCId)}/disable`, {
+      method: "POST",
+      jar: jarB1,
+      body: { reason: "恢复演练停用测试" },
+    })
+    assert.equal(disableC.status, 200)
+    assert.equal((await call(app2, "/api/routines", { jar: jarC })).status, 401)
+
+    // 3c. Account D (normal user, password NOT changed): revoke jarDRevokedSingle via /api/auth/revoke-session
+    //     AND sign out jarDSignedOut via /api/auth/sign-out while keeping jarDKeptActive alive! (普通撤销会话)
+    const revokeDSingle = await call(app2, "/api/auth/revoke-session", {
+      method: "POST",
+      jar: jarDKeptActive,
+      body: { sessionId: dRevokeSessionId },
+    })
+    assert.equal(revokeDSingle.status, 200)
+    assert.equal(revokeDSingle.json.status, true)
+    const signOutD = await call(app2, "/api/auth/sign-out", {
+      method: "POST",
+      jar: jarDSignedOut,
+      body: {},
+    })
+    assert.equal(signOutD.status, 200)
+    assert.equal((await call(app2, "/api/routines", { jar: jarDRevokedSingle })).status, 401)
+    assert.equal((await call(app2, "/api/routines", { jar: jarDSignedOut })).status, 401)
+    assert.equal((await call(app2, "/api/routines", { jar: jarDKeptActive })).status, 200)
+
+    // 3d. Advance 7 days to purge Account A, then log out admin session & reset Account B password.
+    currentNow += 7 * 24 * 60 * 60 * 1000
+    const maint = await app2.runMaintenance()
+    assert.equal(maint.deletions.purgedCount, 1)
+
     const adminLogout = await call(app2, "/api/admin/session/logout", { method: "POST", jar: jarB1 })
     assert.equal(adminLogout.status, 200)
     const resetB = await call(app2, "/api/auth/reset-password", {
@@ -208,6 +293,19 @@ async function runWalkthrough() {
       body: { token: preBackupResetToken, newPassword: "PasswordB!New456" },
     })
     assert.equal(resetB.status, 200)
+
+    // 3e. Also test backup failure while older successful backup file remains in backupDir!
+    currentNow += 60_000
+    const failedBackup = await runSqliteHotBackup({
+      dbPath: mainDbPath,
+      backupDir,
+      alertDispatcher,
+      simulateFailureReason: "模拟磁盘已满导致热备失败",
+      now,
+    })
+    assert.equal(failedBackup.ok, false)
+    assert.equal(failedBackup.status, "failed")
+    assert.equal(fs.existsSync(hotBackupPath), true, "older successful backup file must remain intact")
 
     // Close original DB & auth handles.
     authService.close()
@@ -268,17 +366,19 @@ async function runWalkthrough() {
     replayLedger.close()
 
     assert.equal(replay1.actions.accountsPurged, 1)
+    assert.equal(replay1.actions.accountsDisabled, 1)
     assert.equal(replay1.actions.passwordsRevoked, 1)
-    assert.ok(replay1.actions.sessionsRevoked >= 2)
+    assert.ok(replay1.actions.sessionsRevoked >= 5, `expected >= 5 revoked sessions, got ${replay1.actions.sessionsRevoked}`)
     assert.equal(replay1.actions.recoveryCodesConsumed, 1)
     assert.equal(replay1.actions.verificationsRevoked, 1)
     // Repeated replay is 100% idempotent (0 duplicate mutations).
     assert.equal(replay2.actions.accountsPurged, 0)
+    assert.equal(replay2.actions.accountsDisabled, 0)
     assert.equal(replay2.actions.passwordsRevoked, 0)
     assert.equal(replay2.actions.sessionsRevoked, 0)
     assert.equal(replay2.actions.recoveryCodesConsumed, 0)
 
-    // 6. Open service ONLY after replay and verify zero resurrection!
+    // 6. Open service ONLY after replay and verify ZERO resurrection across ALL categories!
     const restoredCfg = resolveAuthConfig(
       {
         AUTH_SECRET: secret,
@@ -291,19 +391,39 @@ async function runWalkthrough() {
       { host: "127.0.0.1", port: 3001 },
     )
     authService = createAuthService({ db: dbHandle.db, authConfig: restoredCfg, mailer, now })
-    const restoredApp = createApp({ db: dbHandle.db, auth: authService, now })
+    const restoredApp = createApp({ db: dbHandle.db, auth: authService, now, backupDir })
 
-    // Account A is permanently dead.
+    // 6a. Account A (deleted / 注销) is permanently dead.
     assert.equal((await call(restoredApp, "/api/routines", { jar: jarA })).status, 401)
     assert.equal((await call(restoredApp, "/api/auth/sign-in/email", { method: "POST", body: { email: "delete-a@local.test", password: "PasswordA!123" } })).status, 401)
 
-    // Surviving Account B's old password, old sessions, old reset token, and old recovery code are all revoked.
+    // 6b. Account C (disabled / 停用) remains disabled & pre-backup session is dead!
+    assert.equal((await call(restoredApp, "/api/routines", { jar: jarC })).status, 401)
+    const signInC = await call(restoredApp, "/api/auth/sign-in/email", {
+      method: "POST",
+      body: { email: "disable-c@local.test", password: "PasswordC!123" },
+    })
+    assert.equal(signInC.status, 403)
+    assert.equal(signInC.json.code, "ACCOUNT_DISABLED")
+
+    // 6c. Account D (normal revoked session & normal sign-out / 普通撤销会话) do NOT resurrect,
+    //     while unrevoked jarDKeptActive STILL WORKS and keeps its routine!
+    assert.equal((await call(restoredApp, "/api/routines", { jar: jarDRevokedSingle })).status, 401)
+    assert.equal((await call(restoredApp, "/api/routines", { jar: jarDSignedOut })).status, 401)
+    const listD = await call(restoredApp, "/api/routines", { jar: jarDKeptActive })
+    assert.equal(listD.status, 200)
+    assert.equal(listD.json.items.length, 1)
+    assert.equal(listD.json.items[0].id, routineDId)
+
+    // 6d. Surviving Account B's old password, old sessions, old reset token, and old recovery code are all revoked.
     assert.equal((await call(restoredApp, "/api/routines", { jar: jarB1 })).status, 401)
     assert.equal((await call(restoredApp, "/api/routines", { jar: jarB2 })).status, 401)
     assert.equal((await call(restoredApp, "/api/auth/sign-in/email", { method: "POST", body: { email: "survive-b@local.test", password: "PasswordB!123" } })).status, 401)
     assert.equal((await call(restoredApp, "/api/auth/reset-password", { method: "POST", body: { token: preBackupResetToken, newPassword: "Hijack!9999" } })).status, 400)
 
-    // Surviving Account B can recover via a fresh password reset and still retains their routine!
+    // 6e. Recover Account B via fresh password reset, verify admin overview explicitly shows failed backup
+    //     despite older successful backup file still existing in backupDir, and verify re-enabling Account C
+    //     does NOT resurrect Account C's pre-disable session!
     assert.equal((await call(restoredApp, "/api/auth/request-password-reset", { method: "POST", body: { email: "survive-b@local.test" } })).status, 200)
     const freshToken = mailer.latestFor("survive-b@local.test", "reset-password").token
     assert.notEqual(freshToken, preBackupResetToken)
@@ -315,6 +435,7 @@ async function runWalkthrough() {
     assert.equal(listB.status, 200)
     assert.equal(listB.json.items.length, 1)
     assert.equal(listB.json.items[0].id, routineBId)
+
     // Consumed recovery code stays unusable after recovery!
     const reuseRec = await call(restoredApp, "/api/admin/session/verify", {
       method: "POST",
@@ -323,11 +444,41 @@ async function runWalkthrough() {
     })
     assert.equal(reuseRec.status, 401)
 
+    // Verify admin via TOTP, check failed backup visibility despite stale good file, and check re-enable Account C!
+    const verifyTotpAfterRestore = await call(restoredApp, "/api/admin/session/verify", {
+      method: "POST",
+      jar: jarBRecovered,
+      body: { totpCode: totp.generate({ timestamp: now() }) },
+    })
+    assert.equal(verifyTotpAfterRestore.status, 200)
+
+    const overviewAfterFailure = await call(restoredApp, "/api/admin/overview", { jar: jarBRecovered })
+    assert.equal(overviewAfterFailure.status, 200)
+    assert.equal(overviewAfterFailure.json.backup.status, "failed")
+    assert.equal(overviewAfterFailure.json.backup.verified, false)
+    assert.equal(overviewAfterFailure.json.backup.lastSuccessFileName, backup1.fileName)
+    assert.match(overviewAfterFailure.json.backup.message, /模拟磁盘已满导致热备失败/)
+
+    const enableC = await call(restoredApp, `/api/admin/users/${encodeURIComponent(userCId)}/enable`, {
+      method: "POST",
+      jar: jarBRecovered,
+      body: {},
+    })
+    assert.equal(enableC.status, 200)
+    // Pre-disable session jarC MUST STILL NOT resurrect even after Account C is re-enabled!
+    assert.equal((await call(restoredApp, "/api/routines", { jar: jarC })).status, 401)
+
     console.log(
       JSON.stringify({
         ok: true,
         missingLedgerBlocked: missingBlocked,
         tamperedLedgerBlocked: tamperedBlocked,
+        deletedAccountNonResurrection: true,
+        disabledAccountNonResurrection: true,
+        normalRevokedSessionNonResurrection: true,
+        normalSignOutNonResurrection: true,
+        unrevokedSessionPreserved: true,
+        failedBackupVisibleOverStaleSuccessFile: true,
         firstReplayActions: replay1.actions,
         secondReplayActions: replay2.actions,
         survivingRoutinePreserved: true,
