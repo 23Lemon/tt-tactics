@@ -15,7 +15,7 @@ function makeAdminError(status, payload, fallback) {
 export function createAdminClient({ fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
   async function requestJson(
     path,
-    { method = "GET", body, expectedAccountId = "" } = {},
+    { method = "GET", body, expectedAccountId = "", signal } = {},
     fallbackError = "管理接口请求失败，请稍后重试。",
   ) {
     const normalizedExpected =
@@ -34,9 +34,16 @@ export function createAdminClient({ fetchImpl = (...args) => globalThis.fetch(..
         credentials: "same-origin",
         cache: "no-store",
         headers: Object.keys(headers).length ? headers : undefined,
+        ...(signal ? { signal } : {}),
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
-    } catch {
+    } catch (cause) {
+      if (cause?.name === "AbortError" || signal?.aborted) {
+        const abortErr = new Error("请求已取消。")
+        abortErr.name = "AbortError"
+        abortErr.code = "REQUEST_ABORTED"
+        throw abortErr
+      }
       const error = new Error("无法连接本地服务，请稍后重试。")
       error.status = 0
       error.code = "NETWORK_ERROR"
@@ -166,11 +173,11 @@ export function createAdminClient({ fetchImpl = (...args) => globalThis.fetch(..
     )
   }
 
-  async function getOverview({ expectedAccountId = "" } = {}) {
-    return requestJson("/api/admin/overview", { method: "GET", expectedAccountId }, "无法加载管理概览数据。")
+  async function getOverview({ expectedAccountId = "", signal } = {}) {
+    return requestJson("/api/admin/overview", { method: "GET", expectedAccountId, signal }, "无法加载管理概览数据。")
   }
 
-  async function listUsers({ q = "", status = "all", limit = 50, offset = 0, expectedAccountId = "" } = {}) {
+  async function listUsers({ q = "", status = "all", limit = 20, offset = 0, expectedAccountId = "", signal } = {}) {
     const params = new URLSearchParams()
     if (q.trim()) params.set("q", q.trim())
     if (status && status !== "all") params.set("status", status)
@@ -178,34 +185,35 @@ export function createAdminClient({ fetchImpl = (...args) => globalThis.fetch(..
     params.set("offset", String(offset))
     return requestJson(
       `/api/admin/users?${params.toString()}`,
-      { method: "GET", expectedAccountId },
+      { method: "GET", expectedAccountId, signal },
       "无法加载账号列表。",
     )
   }
 
-  async function disableUser(userId, { reason = "", expectedAccountId = "" } = {}) {
+  async function disableUser(userId, { reason = "", expectedAccountId = "", signal } = {}) {
     return requestJson(
       `/api/admin/users/${encodeURIComponent(userId)}/disable`,
-      { method: "POST", body: { reason }, expectedAccountId },
+      { method: "POST", body: { reason }, expectedAccountId, signal },
       "停用账号失败。",
     )
   }
 
-  async function enableUser(userId, { expectedAccountId = "" } = {}) {
+  async function enableUser(userId, { expectedAccountId = "", signal } = {}) {
     return requestJson(
       `/api/admin/users/${encodeURIComponent(userId)}/enable`,
-      { method: "POST", body: {}, expectedAccountId },
+      { method: "POST", body: {}, expectedAccountId, signal },
       "恢复启用账号失败。",
     )
   }
 
-  async function listInvites({ status = "all", limit = 100, expectedAccountId = "" } = {}) {
+  async function listInvites({ status = "all", limit = 20, offset = 0, expectedAccountId = "", signal } = {}) {
     const params = new URLSearchParams()
     if (status && status !== "all") params.set("status", status)
     params.set("limit", String(limit))
+    params.set("offset", String(offset))
     return requestJson(
       `/api/admin/invites?${params.toString()}`,
-      { method: "GET", expectedAccountId },
+      { method: "GET", expectedAccountId, signal },
       "无法加载邀请码列表。",
     )
   }

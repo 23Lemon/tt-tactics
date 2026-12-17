@@ -39,6 +39,14 @@ const SESSION_TOKEN_DIGEST_PREFIX = "sha256:"
 const FAILED_LOGIN_ALERT_THRESHOLD = 3
 const VALID_REGISTRATION_MODES = new Set(["open", "invite-only", "closed"])
 
+export class AuthStorageError extends Error {
+  constructor(code = "AUTH_STORAGE_UNAVAILABLE", message = "认证状态存储暂不可用，已安全拒绝请求。", { cause } = {}) {
+    super(message, cause ? { cause } : undefined)
+    this.name = "AuthStorageError"
+    this.code = code
+  }
+}
+
 function isSessionDigest(value) {
   return typeof value === "string" && value.startsWith(SESSION_TOKEN_DIGEST_PREFIX)
 }
@@ -346,19 +354,25 @@ export function createAuthService({
   })
 
   function getRegistrationMode() {
+    let row
     try {
-      const row = db
+      row = db
         .select({ value: siteSettings.value })
         .from(siteSettings)
         .where(eq(siteSettings.key, "registration_mode"))
         .get()
-      if (row && VALID_REGISTRATION_MODES.has(row.value)) {
-        return row.value
-      }
-    } catch {
-      // Fall back to static authConfig if site_settings is not yet present.
+    } catch (error) {
+      throw new AuthStorageError("AUTH_STORAGE_UNAVAILABLE", "注册策略存储读取失败，已安全拒绝注册。", {
+        cause: error,
+      })
     }
-    return authConfig.registrationMode
+    if (!row) {
+      return authConfig.registrationMode
+    }
+    if (!VALID_REGISTRATION_MODES.has(row.value)) {
+      throw new AuthStorageError("AUTH_STORAGE_UNAVAILABLE", "注册策略配置异常，已安全拒绝注册。")
+    }
+    return row.value
   }
 
   function isAccountDisabled(userId) {
@@ -366,16 +380,19 @@ export function createAuthService({
     const ledgerState = ledger.getLatestAccountControlState(userId)
     if (ledgerState.state === "disabled") return true
     if (ledgerState.state === "enabled" || ledgerState.state === "deleted") return false
+    let row
     try {
-      const row = db
+      row = db
         .select({ disabledAt: accountControls.disabledAt })
         .from(accountControls)
         .where(eq(accountControls.userId, userId))
         .get()
-      return Boolean(row && row.disabledAt !== null)
-    } catch {
-      return false
+    } catch (error) {
+      throw new AuthStorageError("AUTH_STORAGE_UNAVAILABLE", "账号状态存储读取失败，已安全拒绝访问。", {
+        cause: error,
+      })
     }
+    return Boolean(row && row.disabledAt !== null)
   }
 
   const baseDrizzleAdapter = drizzleAdapter(db, {
@@ -491,7 +508,17 @@ export function createAuthService({
       user: {
         create: {
           before: async () => {
-            const registrationMode = getRegistrationMode()
+            let registrationMode
+            try {
+              registrationMode = getRegistrationMode()
+            } catch (error) {
+              const ctx = signupContextStorage.getStore()
+              if (ctx) ctx.storageError = error
+              throw new APIError("SERVICE_UNAVAILABLE", {
+                code: "AUTH_STORAGE_UNAVAILABLE",
+                message: "注册策略存储读取失败，已安全拒绝注册。",
+              })
+            }
             if (registrationMode === "closed") {
               const ctx = signupContextStorage.getStore()
               if (ctx) ctx.inviteError = "REGISTRATION_CLOSED"

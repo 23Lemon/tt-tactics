@@ -107,9 +107,10 @@ export function createInviteStore(db, { secret, now = () => Date.now() }) {
       }
     },
 
-    listInvites({ status = "all", limit = 100 } = {}) {
+    listInvites({ status = "all", limit = 50, offset = 0 } = {}) {
       const currentTime = now()
-      const cappedLimit = Number.isSafeInteger(limit) ? Math.min(200, Math.max(1, limit)) : 100
+      const cappedLimit = Number.isSafeInteger(limit) ? Math.min(200, Math.max(1, limit)) : 50
+      const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
       const rows = db
         .select({
           id: inviteCodes.id,
@@ -122,7 +123,7 @@ export function createInviteStore(db, { secret, now = () => Date.now() }) {
           updatedAt: inviteCodes.updatedAt,
         })
         .from(inviteCodes)
-        .orderBy(desc(inviteCodes.createdAt))
+        .orderBy(desc(inviteCodes.createdAt), desc(inviteCodes.id))
         .all()
 
       const summary = {
@@ -152,7 +153,11 @@ export function createInviteStore(db, { secret, now = () => Date.now() }) {
         }
       }
       return {
-        items: enriched.slice(0, cappedLimit),
+        items: enriched.slice(safeOffset, safeOffset + cappedLimit),
+        totalMatched: enriched.length,
+        limit: cappedLimit,
+        offset: safeOffset,
+        hasMore: safeOffset + cappedLimit < enriched.length,
         summary,
       }
     },

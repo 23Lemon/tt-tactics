@@ -384,6 +384,25 @@
   background: var(--rally-danger-bg, #fdf1ef);
 }
 
+.admin-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rally-line, #d5dfd9);
+  font-size: 13px;
+  color: var(--rally-muted, #4f6359);
+}
+
+.admin-pagination-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 @media (max-width: 720px) {
   .admin-two-col {
     grid-template-columns: minmax(0, 1fr);

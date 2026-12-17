@@ -10,6 +10,12 @@ import { resolveAuthConfig } from "../../server/src/config.mjs"
 import { openDatabase } from "../../server/src/db/client.mjs"
 import { createLocalMockMailer } from "../../server/src/mailer.mjs"
 import { createAdminClient } from "../src/admin-client.mjs"
+import {
+  computePagination,
+  isResponseFresh,
+  resolveRevalidationDecision,
+  resolveVisibilityHideAction,
+} from "../src/admin-session-guard.mjs"
 import { createAuthClient } from "../src/auth-client.mjs"
 import { registerWebServiceWorker } from "../src/pwa.mjs"
 
@@ -207,8 +213,24 @@ test("Batch 7 E2E: web admin client gate, TOTP setup/verify, user disable/enable
     expectedAccountId: adminUser.id,
   })
   assert.ok(inv.invite.code)
-  const invList = await adminClient.listInvites({ status: "active", expectedAccountId: adminUser.id })
+  const invList = await adminClient.listInvites({ status: "active", limit: 1, offset: 0, expectedAccountId: adminUser.id })
   assert.equal(invList.items.length, 1)
+  assert.equal(invList.totalMatched, 1)
+  assert.equal(invList.hasMore, false)
+
+  // Verify user list row contains ZERO per-user routine/review counts (strictly account status metadata)
+  const usersPage = await adminClient.listUsers({ limit: 1, offset: 0, expectedAccountId: adminUser.id })
+  assert.equal(usersPage.items.length, 1)
+  assert.equal(usersPage.totalMatched, 2)
+  assert.equal(usersPage.hasMore, true)
+  assert.equal(usersPage.items[0].routineCount, undefined)
+  assert.equal(usersPage.items[0].trashedRoutineCount, undefined)
+  assert.equal(usersPage.items[0].reviewCount, undefined)
+  const usersPage2 = await adminClient.listUsers({ limit: 1, offset: 1, expectedAccountId: adminUser.id })
+  assert.equal(usersPage2.items.length, 1)
+  assert.equal(usersPage2.hasMore, false)
+  assert.notEqual(usersPage2.items[0].id, usersPage.items[0].id)
+
   await adminClient.disableInvite(inv.invite.id, { expectedAccountId: adminUser.id })
   const invDisabled = await adminClient.listInvites({ status: "disabled", expectedAccountId: adminUser.id })
   assert.equal(invDisabled.items.length, 1)
@@ -256,6 +278,7 @@ test("Batch 7 security boundaries: SW bypasses /admin, PWA skips registration on
     "../src/main.jsx",
     "../src/admin-page.jsx",
     "../src/admin-client.mjs",
+    "../src/admin-session-guard.mjs",
     "../src/admin-page.css",
   ]
   const thirdPartyPattern = /google-analytics|googletagmanager|gtag|mixpanel|amplitude|posthog|sentry|clarity\.ms|hm\.baidu|umami|plausible|segment\.io|https?:\/\//i
@@ -267,4 +290,93 @@ test("Batch 7 security boundaries: SW bypasses /admin, PWA skips registration on
       `${rel} must contain zero third-party tracking or external URLs`,
     )
   }
+})
+
+test("Batch 7 admin session guard: hide locks/wipes dashboard, preserves TOTP app-switch for same admin, rejects stale async, and paginates", () => {
+  // 1. Authenticated dashboard hidden -> immediately lock & wipe everything + abort in-flight
+  const hideAuthed = resolveVisibilityHideAction({ gateStatus: "authenticated", eventType: "visibilitychange" })
+  assert.equal(hideAuthed.action, "lock_and_wipe")
+  assert.equal(hideAuthed.nextGateStatus, "revalidating")
+  assert.equal(hideAuthed.wipeDashboard, true)
+  assert.equal(hideAuthed.wipeSetupSecret, true)
+  assert.equal(hideAuthed.abortInFlight, true)
+
+  // 2. TOTP setup/verify tab-switch to authenticator app -> preserves TOTP secret/input (not wiped on hidden)
+  const hideSetup = resolveVisibilityHideAction({ gateStatus: "mfa_setup_required", eventType: "visibilitychange" })
+  assert.equal(hideSetup.action, "preserve_for_totp_switch")
+  assert.equal(hideSetup.wipeSetupSecret, false)
+  const hideVerify = resolveVisibilityHideAction({ gateStatus: "mfa_verify_required", eventType: "visibilitychange" })
+  assert.equal(hideVerify.action, "preserve_for_totp_switch")
+  assert.equal(hideVerify.wipeSetupSecret, false)
+
+  // 3. pagehide (leaving page) ALWAYS locks & wipes including setupSecret
+  const pageHideSetup = resolveVisibilityHideAction({ gateStatus: "mfa_setup_required", eventType: "pagehide" })
+  assert.equal(pageHideSetup.action, "lock_and_wipe")
+  assert.equal(pageHideSetup.wipeSetupSecret, true)
+
+  // 4. Revalidation on return: preserves MFA form ONLY if exact same admin stays in same MFA step
+  const sameAdminMfaReturn = resolveRevalidationDecision({
+    prevGateStatus: "mfa_setup_required",
+    prevUserId: "admin-1",
+    nextSession: { status: "authenticated", user: { id: "admin-1" } },
+    nextAdminCheck: { status: "mfa_setup_required" },
+  })
+  assert.equal(sameAdminMfaReturn.preserveMfaForm, true)
+  assert.equal(sameAdminMfaReturn.wipeSetupSecret, false)
+
+  const switchedUserReturn = resolveRevalidationDecision({
+    prevGateStatus: "mfa_setup_required",
+    prevUserId: "admin-1",
+    nextSession: { status: "authenticated", user: { id: "player-2" } },
+    nextAdminCheck: { status: "forbidden" },
+  })
+  assert.equal(switchedUserReturn.preserveMfaForm, false)
+  assert.equal(switchedUserReturn.wipeSetupSecret, true)
+  assert.equal(switchedUserReturn.wipeDashboard, true)
+
+  const signedOutReturn = resolveRevalidationDecision({
+    prevGateStatus: "mfa_verify_required",
+    prevUserId: "admin-1",
+    nextSession: { status: "guest", user: null },
+    nextAdminCheck: { status: "unauthenticated" },
+  })
+  assert.equal(signedOutReturn.preserveMfaForm, false)
+  assert.equal(signedOutReturn.wipeSetupSecret, true)
+
+  // 5. Stale async response rejection
+  assert.equal(
+    isResponseFresh({ requestSeq: 3, currentSeq: 3, requestAccountId: "a", activeAccountId: "a", gateLocked: false }),
+    true,
+  )
+  assert.equal(
+    isResponseFresh({ requestSeq: 2, currentSeq: 3, requestAccountId: "a", activeAccountId: "a", gateLocked: false }),
+    false,
+  )
+  assert.equal(
+    isResponseFresh({ requestSeq: 3, currentSeq: 3, requestAccountId: "a", activeAccountId: "a", gateLocked: true }),
+    false,
+  )
+  assert.equal(
+    isResponseFresh({ requestSeq: 3, currentSeq: 3, requestAccountId: "a", activeAccountId: "b", gateLocked: false }),
+    false,
+  )
+
+  // 6. Pagination calculations
+  const p1 = computePagination({ totalMatched: 45, limit: 20, offset: 0 })
+  assert.deepEqual(p1, {
+    page: 1,
+    totalPages: 3,
+    totalMatched: 45,
+    limit: 20,
+    offset: 0,
+    hasPrev: false,
+    hasNext: true,
+    prevOffset: 0,
+    nextOffset: 20,
+  })
+  const p3 = computePagination({ totalMatched: 45, limit: 20, offset: 40 })
+  assert.equal(p3.page, 3)
+  assert.equal(p3.hasPrev, true)
+  assert.equal(p3.hasNext, false)
+  assert.equal(p3.prevOffset, 20)
 })

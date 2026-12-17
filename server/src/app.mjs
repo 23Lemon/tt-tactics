@@ -2,7 +2,7 @@ import { Hono } from "hono"
 import { performance } from "node:perf_hooks"
 import { ADMIN_SESSION_COOKIE_NAME } from "./admin-auth.mjs"
 import { createAdminService } from "./admin-service.mjs"
-import { createAuthService } from "./auth.mjs"
+import { AuthStorageError, createAuthService } from "./auth.mjs"
 import {
   hasClientOwnerField,
   isValidUuid,
@@ -535,6 +535,7 @@ export function createApp({
         claimedInviteId: null,
         committed: false,
         inviteError: null,
+        storageError: null,
       }
 
       try {
@@ -543,6 +544,15 @@ export function createApp({
             buildForwardedJsonRequest(c.req.raw, forwardPayload, { expectedOrigin }),
           ),
         )
+        if (signupCtx.storageError) {
+          return c.json(
+            {
+              error: signupCtx.storageError.message || "注册策略存储暂不可用，已安全拒绝注册。",
+              code: "AUTH_STORAGE_UNAVAILABLE",
+            },
+            503,
+          )
+        }
         if (signupCtx.inviteError) {
           return c.json(
             {
@@ -1400,10 +1410,12 @@ export function createApp({
     const gate = await requireVerifiedAdminSession(c)
     if (!gate.ok) return gate.response
     const status = c.req.query("status") ?? "all"
-    const rawLimit = Number(c.req.query("limit") ?? "100")
+    const rawLimit = Number(c.req.query("limit") ?? "50")
+    const rawOffset = Number(c.req.query("offset") ?? "0")
     const result = adminService.listInvites({
       status,
-      limit: Number.isSafeInteger(rawLimit) ? rawLimit : 100,
+      limit: Number.isSafeInteger(rawLimit) ? rawLimit : 50,
+      offset: Number.isSafeInteger(rawOffset) ? rawOffset : 0,
     })
     return c.json(result, 200)
   })
@@ -1957,10 +1969,34 @@ export function createApp({
   })
 
   app.onError((error, c) => {
+    const pathname = new URL(c.req.url).pathname
+    const isAdminRoute = pathname === "/api/admin" || pathname.startsWith("/api/admin/")
     if (error instanceof RevocationLedgerError) {
+      if (isAdminRoute) {
+        applyAdminHeaders(c)
+        return c.json(
+          {
+            error: "独立撤销记录不可用，为保障凭据安全已拒绝本次操作。",
+            code: "REVOCATION_LEDGER_UNAVAILABLE",
+          },
+          503,
+        )
+      }
       return ledgerUnavailableResponse(c)
     }
-    applyPublicHeaders(c)
+    if (error instanceof AuthStorageError) {
+      if (isAdminRoute) applyAdminHeaders(c)
+      else applyPrivateHeaders(c)
+      return c.json(
+        {
+          error: error.message || "认证状态存储暂不可用，已安全拒绝请求。",
+          code: error.code || "AUTH_STORAGE_UNAVAILABLE",
+        },
+        503,
+      )
+    }
+    if (isAdminRoute) applyAdminHeaders(c)
+    else applyPublicHeaders(c)
     return c.json({ error: "Internal Server Error" }, 500)
   })
 

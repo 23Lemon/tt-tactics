@@ -16,9 +16,18 @@ import {
   Users,
 } from "lucide-react"
 import { createAdminClient } from "./admin-client.mjs"
+import {
+  computePagination,
+  isResponseFresh,
+  resolveRevalidationDecision,
+  resolveVisibilityHideAction,
+} from "./admin-session-guard.mjs"
 import { createAuthClient } from "./auth-client.mjs"
 import { publishAuthScopeChange, subscribeAuthScopeChanges } from "./scoped-drafts.mjs"
 import "./admin-page.css"
+
+const USER_PAGE_SIZE = 20
+const INVITE_PAGE_SIZE = 20
 
 function formatTime(msOrIso) {
   if (!msOrIso) return "—"
@@ -133,7 +142,9 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const [invitesData, setInvitesData] = useState(null)
   const [userQuery, setUserQuery] = useState("")
   const [userStatusFilter, setUserStatusFilter] = useState("all")
+  const [userOffset, setUserOffset] = useState(0)
   const [inviteStatusFilter, setInviteStatusFilter] = useState("all")
+  const [inviteOffset, setInviteOffset] = useState(0)
   const [selectedRegMode, setSelectedRegMode] = useState("invite-only")
 
   // Invite creation state
@@ -152,21 +163,43 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const [panelNotice, setPanelNotice] = useState("")
 
   const checkSeqRef = useRef(0)
+  const dataReqSeqRef = useRef(0)
+  const gateStatusRef = useRef("loading")
+  const parentUserIdRef = useRef("")
+  const isLockedRef = useRef(false)
+  const activeControllerRef = useRef(null)
 
-  const clearSensitiveMemoryState = useCallback(() => {
-    setSetupSecret(null)
-    setSetupPassword("")
-    setTotpCode("")
-    setRecoveryCode("")
+  const abortAndBumpDataRequests = useCallback(() => {
+    if (activeControllerRef.current) {
+      try {
+        activeControllerRef.current.abort()
+      } catch { /* ignore */ }
+      activeControllerRef.current = null
+    }
+    dataReqSeqRef.current += 1
+  }, [])
+
+  const clearDashboardMemoryState = useCallback(() => {
+    abortAndBumpDataRequests()
     setCreatedInvite(null)
     setOverview(null)
     setUsersData(null)
     setInvitesData(null)
     setPendingDisableUserId("")
     setDisableReason("")
+    setPanelBusy("")
     setPanelError("")
     setPanelNotice("")
-  }, [])
+  }, [abortAndBumpDataRequests])
+
+  const clearSensitiveMemoryState = useCallback(() => {
+    clearDashboardMemoryState()
+    setSetupSecret(null)
+    setSetupPassword("")
+    setTotpCode("")
+    setRecoveryCode("")
+    setUseRecoveryMode(false)
+  }, [clearDashboardMemoryState])
 
   // Enforce private page title & noindex robots meta tag; never register SW on /admin.
   useEffect(() => {
@@ -188,57 +221,149 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     }
   }, [])
 
-  const evaluateGate = useCallback(async () => {
-    const seq = ++checkSeqRef.current
-    setGateError("")
-    const session = await authClient.getSession()
-    if (seq !== checkSeqRef.current) return
+  const evaluateGate = useCallback(
+    async ({ reason = "init" } = {}) => {
+      const seq = ++checkSeqRef.current
+      const prevGateStatus = gateStatusRef.current
+      const prevUserId = parentUserIdRef.current
+      if (reason !== "focus") {
+        setGateError("")
+      }
 
-    if (session.status === "unavailable") {
-      clearSensitiveMemoryState()
-      setParentUser(null)
-      setGate({ status: "unavailable", error: "当前无法连接本地后端服务，请稍后重试。" })
-      return
-    }
-    if (session.status === "disabled") {
-      clearSensitiveMemoryState()
-      setParentUser(null)
-      setGate({ status: "disabled", error: "服务端认证未配置，默认拒绝访问管理页面。" })
-      return
-    }
-    if (session.status !== "authenticated" || !session.user) {
-      clearSensitiveMemoryState()
-      setParentUser(null)
-      setGate({ status: "unauthenticated" })
-      return
-    }
+      const session = await authClient.getSession()
+      if (seq !== checkSeqRef.current) return
 
-    setParentUser(session.user)
-    const adminCheck = await adminClient.getAdminSession({ expectedAccountId: session.user.id })
-    if (seq !== checkSeqRef.current) return
+      if (session.status === "unavailable") {
+        isLockedRef.current = true
+        clearSensitiveMemoryState()
+        parentUserIdRef.current = ""
+        setParentUser(null)
+        gateStatusRef.current = "unavailable"
+        setGate({ status: "unavailable", error: "当前无法连接本地后端服务，请稍后重试。" })
+        return
+      }
+      if (session.status === "disabled") {
+        isLockedRef.current = true
+        clearSensitiveMemoryState()
+        parentUserIdRef.current = ""
+        setParentUser(null)
+        gateStatusRef.current = "disabled"
+        setGate({ status: "disabled", error: "服务端认证未配置，默认拒绝访问管理页面。" })
+        return
+      }
+      if (session.status !== "authenticated" || !session.user) {
+        isLockedRef.current = true
+        clearSensitiveMemoryState()
+        parentUserIdRef.current = ""
+        setParentUser(null)
+        gateStatusRef.current = "unauthenticated"
+        setGate({ status: "unauthenticated" })
+        return
+      }
 
-    if (adminCheck.status !== "authenticated") {
-      setOverview(null)
-      setUsersData(null)
-      setInvitesData(null)
-      setCreatedInvite(null)
-    }
-    setGate(adminCheck)
-  }, [authClient, adminClient, clearSensitiveMemoryState])
+      const adminCheck = await adminClient.getAdminSession({ expectedAccountId: session.user.id })
+      if (seq !== checkSeqRef.current) return
+
+      const decision = resolveRevalidationDecision({
+        prevGateStatus,
+        prevUserId,
+        nextSession: session,
+        nextAdminCheck: adminCheck,
+      })
+
+      if (decision.wipeSetupSecret) {
+        setSetupSecret(null)
+        setSetupPassword("")
+        setTotpCode("")
+        setRecoveryCode("")
+        setUseRecoveryMode(false)
+      }
+      if (decision.wipeDashboard || (prevUserId && prevUserId !== session.user.id)) {
+        clearDashboardMemoryState()
+      }
+
+      parentUserIdRef.current = session.user.id
+      setParentUser(session.user)
+      isLockedRef.current = adminCheck.status !== "authenticated"
+      gateStatusRef.current = adminCheck.status
+      setGate(adminCheck)
+    },
+    [authClient, adminClient, clearSensitiveMemoryState, clearDashboardMemoryState],
+  )
+
+  const lockAndWipeForLeave = useCallback(
+    (eventType) => {
+      const action = resolveVisibilityHideAction({
+        gateStatus: gateStatusRef.current,
+        eventType,
+      })
+      if (action.action === "lock_and_wipe") {
+        isLockedRef.current = true
+        checkSeqRef.current += 1
+        clearSensitiveMemoryState()
+        gateStatusRef.current = action.nextGateStatus
+        setGate({ status: action.nextGateStatus })
+        return
+      }
+      if (action.action === "preserve_for_totp_switch") {
+        clearDashboardMemoryState()
+      }
+    },
+    [clearSensitiveMemoryState, clearDashboardMemoryState],
+  )
 
   useEffect(() => {
-    void evaluateGate()
+    void evaluateGate({ reason: "init" })
     const unsubscribe = subscribeAuthScopeChanges(() => {
+      isLockedRef.current = true
+      checkSeqRef.current += 1
       clearSensitiveMemoryState()
-      void evaluateGate()
+      gateStatusRef.current = "revalidating"
+      setGate({ status: "revalidating" })
+      void evaluateGate({ reason: "auth-scope" })
     })
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        lockAndWipeForLeave("visibilitychange")
+      } else if (document.visibilityState === "visible") {
+        void evaluateGate({ reason: "return" })
+      }
+    }
+    const onPageHide = () => {
+      lockAndWipeForLeave("pagehide")
+    }
+    const onPageShow = () => {
+      void evaluateGate({ reason: "return" })
+    }
+    const onFocus = () => {
+      if (
+        gateStatusRef.current === "revalidating" ||
+        gateStatusRef.current === "authenticated" ||
+        gateStatusRef.current === "mfa_setup_required" ||
+        gateStatusRef.current === "mfa_verify_required"
+      ) {
+        void evaluateGate({ reason: "focus" })
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    window.addEventListener("pagehide", onPageHide)
+    window.addEventListener("pageshow", onPageShow)
+    window.addEventListener("focus", onFocus)
     return () => {
       unsubscribe()
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.removeEventListener("pagehide", onPageHide)
+      window.removeEventListener("pageshow", onPageShow)
+      window.removeEventListener("focus", onFocus)
+      abortAndBumpDataRequests()
     }
-  }, [evaluateGate, clearSensitiveMemoryState])
+  }, [evaluateGate, clearSensitiveMemoryState, lockAndWipeForLeave, abortAndBumpDataRequests])
 
   const handleApiError = useCallback(
     (problem, fallback) => {
+      if (problem?.name === "AbortError" || problem?.code === "REQUEST_ABORTED") {
+        return
+      }
       if (
         problem?.status === 401 ||
         problem?.status === 403 ||
@@ -246,8 +371,11 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
         problem?.code === "ADMIN_FORBIDDEN" ||
         problem?.code === "ACCOUNT_MISMATCH"
       ) {
+        isLockedRef.current = true
         clearSensitiveMemoryState()
-        void evaluateGate()
+        gateStatusRef.current = "revalidating"
+        setGate({ status: "revalidating" })
+        void evaluateGate({ reason: "auth-error" })
         setGateError(problem instanceof Error ? problem.message : "管理员会话已失效，请重新完成 TOTP 验证。")
         return
       }
@@ -257,30 +385,92 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   )
 
   const refreshAll = useCallback(
-    async ({ q = userQuery, uStatus = userStatusFilter, iStatus = inviteStatusFilter } = {}) => {
-      if (gate.status !== "authenticated" || !parentUser?.id) return
+    async ({
+      q = userQuery,
+      uStatus = userStatusFilter,
+      uOffset = userOffset,
+      iStatus = inviteStatusFilter,
+      iOffset = inviteOffset,
+    } = {}) => {
+      const expectedAccountId = parentUserIdRef.current
+      if (gateStatusRef.current !== "authenticated" || !expectedAccountId || isLockedRef.current) return
+      abortAndBumpDataRequests()
+      const reqSeq = dataReqSeqRef.current
+      const controller = typeof AbortController === "function" ? new AbortController() : null
+      activeControllerRef.current = controller
+      const signal = controller?.signal
+
       setPanelBusy("refresh")
       setPanelError("")
       try {
-        const expectedAccountId = parentUser.id
         const [ov, us, inv] = await Promise.all([
-          adminClient.getOverview({ expectedAccountId }),
-          adminClient.listUsers({ q, status: uStatus, limit: 50, offset: 0, expectedAccountId }),
-          adminClient.listInvites({ status: iStatus, limit: 100, expectedAccountId }),
+          adminClient.getOverview({ expectedAccountId, signal }),
+          adminClient.listUsers({
+            q,
+            status: uStatus,
+            limit: USER_PAGE_SIZE,
+            offset: uOffset,
+            expectedAccountId,
+            signal,
+          }),
+          adminClient.listInvites({
+            status: iStatus,
+            limit: INVITE_PAGE_SIZE,
+            offset: iOffset,
+            expectedAccountId,
+            signal,
+          }),
         ])
+        if (
+          !isResponseFresh({
+            requestSeq: reqSeq,
+            currentSeq: dataReqSeqRef.current,
+            requestAccountId: expectedAccountId,
+            activeAccountId: parentUserIdRef.current,
+            gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+          })
+        ) {
+          return
+        }
         setOverview(ov)
         setUsersData(us)
         setInvitesData(inv)
+        if (us && typeof us.offset === "number") setUserOffset(us.offset)
+        if (inv && typeof inv.offset === "number") setInviteOffset(inv.offset)
         if (ov?.registration?.mode) {
           setSelectedRegMode(ov.registration.mode)
         }
       } catch (problem) {
-        handleApiError(problem, "加载管理数据失败。")
+        if (
+          isResponseFresh({
+            requestSeq: reqSeq,
+            currentSeq: dataReqSeqRef.current,
+            requestAccountId: expectedAccountId,
+            activeAccountId: parentUserIdRef.current,
+            gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+          })
+        ) {
+          handleApiError(problem, "加载管理数据失败。")
+        }
       } finally {
-        setPanelBusy("")
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null
+        }
+        if (reqSeq === dataReqSeqRef.current) {
+          setPanelBusy("")
+        }
       }
     },
-    [gate.status, parentUser?.id, adminClient, userQuery, userStatusFilter, inviteStatusFilter, handleApiError],
+    [
+      adminClient,
+      userQuery,
+      userStatusFilter,
+      userOffset,
+      inviteStatusFilter,
+      inviteOffset,
+      abortAndBumpDataRequests,
+      handleApiError,
+    ],
   )
 
   useEffect(() => {
@@ -294,13 +484,19 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     if (gate.status !== "authenticated" || !Number.isFinite(gate.expiresAt)) return
     const remaining = gate.expiresAt - Date.now()
     if (remaining <= 0) {
+      isLockedRef.current = true
       clearSensitiveMemoryState()
-      void evaluateGate()
+      gateStatusRef.current = "revalidating"
+      setGate({ status: "revalidating" })
+      void evaluateGate({ reason: "expired" })
       return
     }
     const timer = setTimeout(() => {
+      isLockedRef.current = true
       clearSensitiveMemoryState()
-      void evaluateGate()
+      gateStatusRef.current = "revalidating"
+      setGate({ status: "revalidating" })
+      void evaluateGate({ reason: "expired" })
     }, Math.min(remaining + 250, 60 * 60 * 1000))
     return () => clearTimeout(timer)
   }, [gate.status, gate.expiresAt, clearSensitiveMemoryState, evaluateGate])
@@ -314,7 +510,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       const signedIn = await authClient.signIn({ email: loginEmail, password: loginPassword })
       setLoginPassword("")
       publishAuthScopeChange(signedIn.user.id, { reason: "sign-in" })
-      await evaluateGate()
+      await evaluateGate({ reason: "sign-in" })
     } catch (problem) {
       setGateError(problem instanceof Error ? problem.message : "登录失败，请检查邮箱与密码。")
     } finally {
@@ -329,9 +525,13 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     try {
       const prevId = parentUser?.id ?? null
       await authClient.signOut({ expectedAccountId: prevId ?? "" })
+      isLockedRef.current = true
+      checkSeqRef.current += 1
       clearSensitiveMemoryState()
+      parentUserIdRef.current = ""
       setParentUser(null)
       publishAuthScopeChange(null, { reason: "sign-out", previousAccountId: prevId })
+      gateStatusRef.current = "unauthenticated"
       setGate({ status: "unauthenticated" })
     } catch (problem) {
       setGateError(problem instanceof Error ? problem.message : "退出登录失败。")
@@ -342,18 +542,23 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   async function handleSetupMfa(event) {
     event.preventDefault()
-    if (gateBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (gateBusy || !expectedAccountId) return
+    const seq = checkSeqRef.current
     setGateBusy(true)
     setGateError("")
     try {
       const result = await adminClient.setupMfa({
         currentPassword: setupPassword,
-        expectedAccountId: parentUser.id,
+        expectedAccountId,
       })
+      if (seq !== checkSeqRef.current || parentUserIdRef.current !== expectedAccountId) return
       setSetupPassword("")
       setSetupSecret(result)
     } catch (problem) {
-      setGateError(problem instanceof Error ? problem.message : "初始化 TOTP 失败。")
+      if (seq === checkSeqRef.current) {
+        setGateError(problem instanceof Error ? problem.message : "初始化 TOTP 失败。")
+      }
     } finally {
       setGateBusy(false)
     }
@@ -361,16 +566,21 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   async function handleConfirmMfa(event) {
     event.preventDefault()
-    if (gateBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (gateBusy || !expectedAccountId) return
+    const seq = checkSeqRef.current
     setGateBusy(true)
     setGateError("")
     try {
-      await adminClient.confirmMfa({ totpCode, expectedAccountId: parentUser.id })
+      await adminClient.confirmMfa({ totpCode, expectedAccountId })
+      if (seq !== checkSeqRef.current || parentUserIdRef.current !== expectedAccountId) return
       setSetupSecret(null)
       setTotpCode("")
-      await evaluateGate()
+      await evaluateGate({ reason: "mfa-confirm" })
     } catch (problem) {
-      setGateError(problem instanceof Error ? problem.message : "TOTP 确认失败。")
+      if (seq === checkSeqRef.current) {
+        setGateError(problem instanceof Error ? problem.message : "TOTP 确认失败。")
+      }
     } finally {
       setGateBusy(false)
     }
@@ -378,67 +588,122 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   async function handleVerifyAdmin(event) {
     event.preventDefault()
-    if (gateBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (gateBusy || !expectedAccountId) return
+    const seq = checkSeqRef.current
     setGateBusy(true)
     setGateError("")
     try {
       await adminClient.verifyAdminSession({
         totpCode: useRecoveryMode ? "" : totpCode,
         recoveryCode: useRecoveryMode ? recoveryCode : "",
-        expectedAccountId: parentUser.id,
+        expectedAccountId,
       })
+      if (seq !== checkSeqRef.current || parentUserIdRef.current !== expectedAccountId) return
       setTotpCode("")
       setRecoveryCode("")
-      await evaluateGate()
+      await evaluateGate({ reason: "mfa-verify" })
     } catch (problem) {
-      setGateError(problem instanceof Error ? problem.message : "二次验证失败。")
+      if (seq === checkSeqRef.current) {
+        setGateError(problem instanceof Error ? problem.message : "二次验证失败。")
+      }
     } finally {
       setGateBusy(false)
     }
   }
 
   async function handleAdminLogout() {
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId) return
     setPanelBusy("admin-logout")
     try {
-      await adminClient.logoutAdminSession({ expectedAccountId: parentUser.id })
+      await adminClient.logoutAdminSession({ expectedAccountId })
     } catch { /* proceed to clear local state regardless */ }
+    isLockedRef.current = true
     clearSensitiveMemoryState()
-    setPanelBusy("")
-    await evaluateGate()
+    gateStatusRef.current = "revalidating"
+    setGate({ status: "revalidating" })
+    await evaluateGate({ reason: "admin-logout" })
   }
 
-  async function handleSearchUsers(event) {
-    event?.preventDefault?.()
-    if (!parentUser?.id) return
+  async function fetchUsersPage({ q = userQuery, status = userStatusFilter, offset = 0 } = {}) {
+    const expectedAccountId = parentUserIdRef.current
+    if (!expectedAccountId || isLockedRef.current || gateStatusRef.current !== "authenticated") return
+    abortAndBumpDataRequests()
+    const reqSeq = dataReqSeqRef.current
+    const controller = typeof AbortController === "function" ? new AbortController() : null
+    activeControllerRef.current = controller
     setPanelBusy("users")
     setPanelError("")
     try {
       const next = await adminClient.listUsers({
-        q: userQuery,
-        status: userStatusFilter,
-        limit: 50,
-        offset: 0,
-        expectedAccountId: parentUser.id,
+        q,
+        status,
+        limit: USER_PAGE_SIZE,
+        offset,
+        expectedAccountId,
+        signal: controller?.signal,
       })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setUsersData(next)
+      setUserOffset(next.offset ?? offset)
     } catch (problem) {
-      handleApiError(problem, "查询账号列表失败。")
+      if (
+        isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        handleApiError(problem, "查询账号列表失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (activeControllerRef.current === controller) activeControllerRef.current = null
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
+  async function handleSearchUsers(event) {
+    event?.preventDefault?.()
+    setUserOffset(0)
+    await fetchUsersPage({ q: userQuery, status: userStatusFilter, offset: 0 })
+  }
+
   async function handleDisableUser(targetUserId) {
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId || isLockedRef.current) return
+    const reqSeq = ++dataReqSeqRef.current
     setPanelBusy(`disable:${targetUserId}`)
     setPanelError("")
     setPanelNotice("")
     try {
       const res = await adminClient.disableUser(targetUserId, {
         reason: disableReason,
-        expectedAccountId: parentUser.id,
+        expectedAccountId,
       })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setPendingDisableUserId("")
       setDisableReason("")
       setPanelNotice(
@@ -446,31 +711,50 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       )
       await refreshAll()
     } catch (problem) {
-      handleApiError(problem, "停用账号失败。")
+      if (reqSeq === dataReqSeqRef.current) {
+        handleApiError(problem, "停用账号失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
   async function handleEnableUser(targetUserId) {
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId || isLockedRef.current) return
+    const reqSeq = ++dataReqSeqRef.current
     setPanelBusy(`enable:${targetUserId}`)
     setPanelError("")
     setPanelNotice("")
     try {
-      await adminClient.enableUser(targetUserId, { expectedAccountId: parentUser.id })
+      await adminClient.enableUser(targetUserId, { expectedAccountId })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setPanelNotice("已恢复启用该账号（停用前被撤销的旧会话不会复活，用户须重新登录）。")
       await refreshAll()
     } catch (problem) {
-      handleApiError(problem, "恢复启用账号失败。")
+      if (reqSeq === dataReqSeqRef.current) {
+        handleApiError(problem, "恢复启用账号失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
   async function handleCreateInvite(event) {
     event.preventDefault()
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId || isLockedRef.current) return
+    const reqSeq = ++dataReqSeqRef.current
     setPanelBusy("create-invite")
     setPanelError("")
     setPanelNotice("")
@@ -479,68 +763,147 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
         label: inviteLabel,
         maxUses: Number(inviteMaxUses),
         expiresInHours: Number(inviteHours),
-        expectedAccountId: parentUser.id,
+        expectedAccountId,
       })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setCreatedInvite(res.invite)
       setInviteLabel("")
+      setInviteOffset(0)
       setPanelNotice("已生成新邀请码，明文仅展示一次，请立即复制分发。")
-      await refreshAll()
+      await refreshAll({ iOffset: 0 })
     } catch (problem) {
-      handleApiError(problem, "创建邀请码失败。")
+      if (reqSeq === dataReqSeqRef.current) {
+        handleApiError(problem, "创建邀请码失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
   async function handleDisableInvite(inviteId) {
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId || isLockedRef.current) return
+    const reqSeq = ++dataReqSeqRef.current
     setPanelBusy(`disable-invite:${inviteId}`)
     setPanelError("")
     setPanelNotice("")
     try {
-      await adminClient.disableInvite(inviteId, { expectedAccountId: parentUser.id })
+      await adminClient.disableInvite(inviteId, { expectedAccountId })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setPanelNotice("已立即停用该邀请码，新注册将无法再使用。")
       await refreshAll()
     } catch (problem) {
-      handleApiError(problem, "停用邀请码失败。")
+      if (reqSeq === dataReqSeqRef.current) {
+        handleApiError(problem, "停用邀请码失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
+    }
+  }
+
+  async function fetchInvitesPage({ status = inviteStatusFilter, offset = 0 } = {}) {
+    const expectedAccountId = parentUserIdRef.current
+    if (!expectedAccountId || isLockedRef.current || gateStatusRef.current !== "authenticated") return
+    abortAndBumpDataRequests()
+    const reqSeq = dataReqSeqRef.current
+    const controller = typeof AbortController === "function" ? new AbortController() : null
+    activeControllerRef.current = controller
+    setPanelBusy("invites")
+    setPanelError("")
+    try {
+      const next = await adminClient.listInvites({
+        status,
+        limit: INVITE_PAGE_SIZE,
+        offset,
+        expectedAccountId,
+        signal: controller?.signal,
+      })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
+      setInvitesData(next)
+      setInviteOffset(next.offset ?? offset)
+    } catch (problem) {
+      if (
+        isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        handleApiError(problem, "加载邀请码列表失败。")
+      }
+    } finally {
+      if (activeControllerRef.current === controller) activeControllerRef.current = null
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
   async function handleFilterInvites(nextStatus) {
     setInviteStatusFilter(nextStatus)
-    if (!parentUser?.id) return
-    setPanelBusy("invites")
-    setPanelError("")
-    try {
-      const next = await adminClient.listInvites({
-        status: nextStatus,
-        limit: 100,
-        expectedAccountId: parentUser.id,
-      })
-      setInvitesData(next)
-    } catch (problem) {
-      handleApiError(problem, "加载邀请码列表失败。")
-    } finally {
-      setPanelBusy("")
-    }
+    setInviteOffset(0)
+    await fetchInvitesPage({ status: nextStatus, offset: 0 })
   }
 
   async function handleSaveRegistrationMode(event) {
     event.preventDefault()
-    if (panelBusy || !parentUser?.id) return
+    const expectedAccountId = parentUserIdRef.current
+    if (panelBusy || !expectedAccountId || isLockedRef.current) return
+    const reqSeq = ++dataReqSeqRef.current
     setPanelBusy("reg-mode")
     setPanelError("")
     setPanelNotice("")
     try {
-      await adminClient.setRegistrationMode(selectedRegMode, { expectedAccountId: parentUser.id })
+      await adminClient.setRegistrationMode(selectedRegMode, { expectedAccountId })
+      if (
+        !isResponseFresh({
+          requestSeq: reqSeq,
+          currentSeq: dataReqSeqRef.current,
+          requestAccountId: expectedAccountId,
+          activeAccountId: parentUserIdRef.current,
+          gateLocked: isLockedRef.current || gateStatusRef.current !== "authenticated",
+        })
+      ) {
+        return
+      }
       setPanelNotice(`注册开关已切换为「${selectedRegMode}」并实时生效。`)
       await refreshAll()
     } catch (problem) {
-      handleApiError(problem, "更新注册开关失败。")
+      if (reqSeq === dataReqSeqRef.current) {
+        handleApiError(problem, "更新注册开关失败。")
+      }
     } finally {
-      setPanelBusy("")
+      if (reqSeq === dataReqSeqRef.current) setPanelBusy("")
     }
   }
 
@@ -554,12 +917,16 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   }
 
   // Gate views: NEVER render admin panels until server confirms configured admin + parent session + valid TOTP short session!
-  if (gate.status === "loading") {
+  if (gate.status === "loading" || gate.status === "revalidating") {
     return (
       <div className="admin-shell">
         <div className="admin-gate-card" role="status">
-          <h1>正在校验私有管理权限…</h1>
-          <p>服务端正在核验登录态、管理员白名单与 TOTP 短会话。</p>
+          <h1>{gate.status === "revalidating" ? "已自动清敏并锁定，正在重新核验…" : "正在校验私有管理权限…"}</h1>
+          <p>
+            {gate.status === "revalidating"
+              ? "离开页面后已清空内存中的管理数据与一次性邀请码，返回后正在重新校验当前父会话与 TOTP 短会话。"
+              : "服务端正在核验登录态、管理员白名单与 TOTP 短会话。"}
+          </p>
         </div>
       </div>
     )
@@ -800,6 +1167,16 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   // Authenticated Admin Dashboard
   const backupBadge = backupStatusBadge(overview?.backup)
+  const userPagination = computePagination({
+    totalMatched: usersData?.totalMatched ?? 0,
+    limit: usersData?.limit ?? USER_PAGE_SIZE,
+    offset: usersData?.offset ?? userOffset,
+  })
+  const invitePagination = computePagination({
+    totalMatched: invitesData?.totalMatched ?? 0,
+    limit: invitesData?.limit ?? INVITE_PAGE_SIZE,
+    offset: invitesData?.offset ?? inviteOffset,
+  })
 
   return (
     <div className="admin-shell">
@@ -1004,7 +1381,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
           <section className="admin-panel" aria-label="账号启停管理">
             <div className="admin-card">
               <h2>
-                <Users size={16} aria-hidden="true"/>账号启停控制（仅状态与数量，不展示私人内容）
+                <Users size={16} aria-hidden="true"/>账号启停控制（仅账号状态，不展示私人数据或逐人业务统计）
               </h2>
               <p className="admin-card-sub">
                 共 {usersData?.summary?.total ?? 0} 个账号 · 正常 {usersData?.summary?.active ?? 0} · 已停用 {usersData?.summary?.disabled ?? 0} · 冷静期注销中 {usersData?.summary?.pendingDeletion ?? 0} · 未验证 {usersData?.summary?.unverified ?? 0}
@@ -1023,7 +1400,8 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   onChange={(e) => {
                     const nextStatus = e.target.value
                     setUserStatusFilter(nextStatus)
-                    void refreshAll({ uStatus: nextStatus })
+                    setUserOffset(0)
+                    void fetchUsersPage({ q: userQuery, status: nextStatus, offset: 0 })
                   }}
                 >
                   <option value="all">全部状态</option>
@@ -1064,8 +1442,6 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                         <div className="admin-meta-line">
                           <span>注册于 {formatTime(u.createdAt)}</span>
                           <span>在线会话：{u.activeSessionCount}</span>
-                          <span>套路数：{u.routineCount}（回收站 {u.trashedRoutineCount}）</span>
-                          <span>复盘次数：{u.reviewCount}</span>
                         </div>
                         {u.disabled && u.disabledReason && (
                           <div className="admin-meta-line">
@@ -1143,6 +1519,31 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   })
                 )}
               </div>
+              {userPagination.totalMatched > 0 && (
+                <div className="admin-pagination" aria-label="账号列表分页">
+                  <span>
+                    第 {userPagination.page} / {userPagination.totalPages} 页（共 {userPagination.totalMatched} 个匹配账号）
+                  </span>
+                  <div className="admin-pagination-actions">
+                    <button
+                      type="button"
+                      className="rally-button"
+                      disabled={Boolean(panelBusy) || !userPagination.hasPrev}
+                      onClick={() => void fetchUsersPage({ offset: userPagination.prevOffset })}
+                    >
+                      上一页
+                    </button>
+                    <button
+                      type="button"
+                      className="rally-button"
+                      disabled={Boolean(panelBusy) || !userPagination.hasNext}
+                      onClick={() => void fetchUsersPage({ offset: userPagination.nextOffset })}
+                    >
+                      下一页
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -1271,6 +1672,31 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   })
                 )}
               </div>
+              {invitePagination.totalMatched > 0 && (
+                <div className="admin-pagination" aria-label="邀请码列表分页">
+                  <span>
+                    第 {invitePagination.page} / {invitePagination.totalPages} 页（共 {invitePagination.totalMatched} 条匹配邀请码）
+                  </span>
+                  <div className="admin-pagination-actions">
+                    <button
+                      type="button"
+                      className="rally-button"
+                      disabled={Boolean(panelBusy) || !invitePagination.hasPrev}
+                      onClick={() => void fetchInvitesPage({ offset: invitePagination.prevOffset })}
+                    >
+                      上一页
+                    </button>
+                    <button
+                      type="button"
+                      className="rally-button"
+                      disabled={Boolean(panelBusy) || !invitePagination.hasNext}
+                      onClick={() => void fetchInvitesPage({ offset: invitePagination.nextOffset })}
+                    >
+                      下一页
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}

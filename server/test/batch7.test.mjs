@@ -918,18 +918,49 @@ test("aggregate-only stats, real performance metrics, truthful backup status, an
     thirdPartyTracking: false,
   })
 
-  // Users list returns masked email + aggregate counts only
+  // Users list returns strictly whitelisted account-status metadata ONLY (zero per-user routine/review counts!)
+  const ALLOWED_USER_FIELDS = [
+    "activeSessionCount",
+    "createdAt",
+    "deletionScheduledPurgeAt",
+    "deletionStatus",
+    "disabled",
+    "disabledAt",
+    "disabledReason",
+    "emailMasked",
+    "emailVerified",
+    "id",
+    "isAdmin",
+    "name",
+    "status",
+  ]
+  const ALLOWED_INVITE_FIELDS = [
+    "createdAt",
+    "disabledAt",
+    "expiresAt",
+    "id",
+    "label",
+    "maxUses",
+    "remainingUses",
+    "status",
+    "updatedAt",
+    "usedCount",
+  ]
   const usersRes = await h.req("/api/admin/users", { jar: adminJar })
   assert.equal(usersRes.status, 200)
   const playerRow = usersRes.json.items.find((u) => u.id === player.id)
   assert.ok(playerRow)
+  assert.deepEqual(Object.keys(playerRow).sort(), ALLOWED_USER_FIELDS)
   assert.equal(playerRow.emailMasked, "pr***@example.test")
   assert.equal(playerRow.email, undefined)
-  assert.equal(playerRow.routineCount, 1)
-  assert.equal(playerRow.trashedRoutineCount, 1)
-  assert.equal(playerRow.reviewCount, 1)
+  assert.equal(playerRow.routineCount, undefined)
+  assert.equal(playerRow.trashedRoutineCount, undefined)
+  assert.equal(playerRow.reviewCount, undefined)
 
   const invitesRes = await h.req("/api/admin/invites", { jar: adminJar })
+  for (const invRow of invitesRes.json.items) {
+    assert.deepEqual(Object.keys(invRow).sort(), ALLOWED_INVITE_FIELDS)
+  }
   const settingsRes = await h.req("/api/admin/settings", { jar: adminJar })
 
   // DEEP PRIVACY REDLINE AUDIT: NONE of the admin API payloads may contain any private user text or secrets!
@@ -994,4 +1025,143 @@ test("aggregate-only stats, real performance metrics, truthful backup status, an
   assert.equal(ovDir.json.backup.fileName, "hot-20261217.sqlite")
   assert.equal(ovDir.json.backup.verified, null)
   assert.equal(JSON.stringify(ovDir.json.backup).includes(h.tempDir), false)
+})
+
+test("admin user and invite lists support full pagination beyond 50 users and 100 invites", async (t) => {
+  const h = createBatch7Harness(t, { registrationMode: "open" })
+  const { user: adminUser } = await h.registerUser({
+    name: "分页管理员",
+    email: "admin-page@example.test",
+    password: "AdminPassword!123",
+  })
+  h.remountWithAdmins([adminUser.id])
+  const adminJar = (await h.signIn("admin-page@example.test", "AdminPassword!123")).jar
+  await h.enrollAdminTotp(adminJar, "AdminPassword!123")
+
+  // Seed 55 additional users directly into SQLite (total = 56 > default 50 limit)
+  const insertUserStmt = h.database.sqlite.prepare(
+    `INSERT INTO user (id, name, email, email_verified, created_at, updated_at)
+     VALUES (?, ?, ?, 1, ?, ?)`,
+  )
+  const baseTs = h.getNow() - 100_000
+  for (let i = 1; i <= 55; i += 1) {
+    const ts = baseTs + i * 10
+    insertUserStmt.run(`bulk-user-${String(i).padStart(3, "0")}`, `批量球友${i}`, `bulk${i}@example.test`, ts, ts)
+  }
+
+  // Page 1 (first 50) & Page 2 (remaining 6, including oldest bulk-user-001!)
+  const page1Users = await h.req("/api/admin/users?limit=50&offset=0", { jar: adminJar })
+  assert.equal(page1Users.status, 200)
+  assert.equal(page1Users.json.items.length, 50)
+  assert.equal(page1Users.json.totalMatched, 56)
+  assert.equal(page1Users.json.limit, 50)
+  assert.equal(page1Users.json.offset, 0)
+  assert.equal(page1Users.json.hasMore, true)
+
+  const page2Users = await h.req("/api/admin/users?limit=50&offset=50", { jar: adminJar })
+  assert.equal(page2Users.status, 200)
+  assert.equal(page2Users.json.items.length, 6)
+  assert.equal(page2Users.json.totalMatched, 56)
+  assert.equal(page2Users.json.offset, 50)
+  assert.equal(page2Users.json.hasMore, false)
+
+  const oldestUser = page2Users.json.items.find((u) => u.id === "bulk-user-001")
+  assert.ok(oldestUser, "oldest user beyond top 50 must be reachable via offset pagination")
+  const disableOldest = await h.req(`/api/admin/users/${oldestUser.id}/disable`, {
+    method: "POST",
+    jar: adminJar,
+    body: { reason: "分页停用测试" },
+  })
+  assert.equal(disableOldest.status, 200)
+  assert.equal(disableOldest.json.user.disabled, true)
+
+  // Seed 105 invite codes (total > 100)
+  for (let i = 1; i <= 105; i += 1) {
+    h.authService.invites.createInvite({ label: `批量邀请-${i}`, maxUses: 1, expiresInMs: 86_400_000 })
+  }
+
+  const page1Invites = await h.req("/api/admin/invites?limit=100&offset=0", { jar: adminJar })
+  assert.equal(page1Invites.status, 200)
+  assert.equal(page1Invites.json.items.length, 100)
+  assert.equal(page1Invites.json.totalMatched, 105)
+  assert.equal(page1Invites.json.offset, 0)
+  assert.equal(page1Invites.json.hasMore, true)
+
+  const page2Invites = await h.req("/api/admin/invites?limit=100&offset=100", { jar: adminJar })
+  assert.equal(page2Invites.status, 200)
+  assert.equal(page2Invites.json.items.length, 5)
+  assert.equal(page2Invites.json.totalMatched, 105)
+  assert.equal(page2Invites.json.offset, 100)
+  assert.equal(page2Invites.json.hasMore, false)
+
+  // Ensure no overlap between page 1 and page 2, and page 2 invite can be disabled cleanly!
+  const p1Ids = new Set(page1Invites.json.items.map((i) => i.id))
+  for (const item of page2Invites.json.items) {
+    assert.equal(p1Ids.has(item.id), false)
+  }
+  const targetPage2Invite = page2Invites.json.items[0]
+  const disablePage2Inv = await h.req(`/api/admin/invites/${targetPage2Invite.id}/disable`, {
+    method: "POST",
+    jar: adminJar,
+    body: {},
+  })
+  assert.equal(disablePage2Inv.status, 200)
+  assert.equal(disablePage2Inv.json.invite.status, "disabled")
+})
+
+test("auth.mjs getRegistrationMode and isAccountDisabled fail closed on DB read errors while preserving normal unset config fallback", async (t) => {
+  const h = createBatch7Harness(t, { registrationMode: "open" })
+
+  // 1. Normal unset state: site_settings has no row -> falls back to authConfig.registrationMode ("open")
+  assert.equal(h.authService.getRegistrationMode(), "open")
+  const { user: player } = await h.registerUser({
+    name: "正常球友",
+    email: "failclosed-player@example.test",
+    password: "FailClosed!123",
+  })
+  const playerJar = (await h.signIn("failclosed-player@example.test", "FailClosed!123")).jar
+  assert.equal((await h.req("/api/routines", { jar: playerJar })).status, 200)
+
+  // 2. Corrupted registration_mode value in site_settings -> fail closed (503 AUTH_STORAGE_UNAVAILABLE), NEVER fall back to open!
+  h.database.sqlite
+    .prepare(
+      `INSERT INTO site_settings (key, value, updated_at, updated_by)
+       VALUES ('registration_mode', 'corrupted-mode', ?, 'test')`,
+    )
+    .run(h.getNow())
+  const corruptedRegSignup = await h.req("/api/auth/sign-up/email", {
+    method: "POST",
+    body: { name: "异常配置注册", email: "corrupt-reg@example.test", password: "StrongPassword!123" },
+  })
+  assert.equal(corruptedRegSignup.status, 503)
+  assert.equal(corruptedRegSignup.json.code, "AUTH_STORAGE_UNAVAILABLE")
+
+  // 3. DB read error on site_settings (table missing/broken) -> fail closed (503 AUTH_STORAGE_UNAVAILABLE), NEVER allow open signup!
+  h.database.sqlite.exec("DROP TABLE site_settings")
+  const brokenSiteSettingsSignup = await h.req("/api/auth/sign-up/email", {
+    method: "POST",
+    body: { name: "断库注册", email: "broken-reg@example.test", password: "StrongPassword!123" },
+  })
+  assert.equal(brokenSiteSettingsSignup.status, 503)
+  assert.equal(brokenSiteSettingsSignup.json.code, "AUTH_STORAGE_UNAVAILABLE")
+
+  // 4. DB read error on account_controls -> fail closed (503 AUTH_STORAGE_UNAVAILABLE) on sign-in, active session API, and reset!
+  h.database.sqlite.exec("DROP TABLE account_controls")
+
+  const brokenSignIn = await h.req("/api/auth/sign-in/email", {
+    method: "POST",
+    body: { email: "failclosed-player@example.test", password: "FailClosed!123" },
+  })
+  assert.equal(brokenSignIn.status, 503)
+  assert.equal(brokenSignIn.json.code, "AUTH_STORAGE_UNAVAILABLE")
+
+  const brokenSessionApi = await h.req("/api/routines", { jar: playerJar })
+  assert.equal(brokenSessionApi.status, 503)
+  assert.equal(brokenSessionApi.json.code, "AUTH_STORAGE_UNAVAILABLE")
+
+  const brokenGetSession = await h.req("/api/auth/get-session", { jar: playerJar })
+  assert.equal(brokenGetSession.status, 503)
+  assert.equal(brokenGetSession.json.code, "AUTH_STORAGE_UNAVAILABLE")
+
+  assert.throws(() => h.authService.isAccountDisabled(player.id), (err) => err?.code === "AUTH_STORAGE_UNAVAILABLE")
 })

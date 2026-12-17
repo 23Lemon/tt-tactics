@@ -215,7 +215,7 @@ export function createAdminService({
     }
   }
 
-  function buildSanitizedUserRow(userRow, { controlRow, deletionRow, activeSessionCount, routineStats }) {
+  function buildSanitizedUserRow(userRow, { controlRow, deletionRow, activeSessionCount }) {
     const ledgerControl = authService.ledger.getLatestAccountControlState(userRow.id)
     const ledgerDeletion = authService.ledger.getLatestDeletionLifecycle(userRow.id)
 
@@ -251,6 +251,7 @@ export function createAdminService({
     else if (pendingDeletion) status = "pending_deletion"
     else if (!userRow.emailVerified) status = "unverified"
 
+    // Strict account-status whitelist ONLY — zero per-user routine/review counts or private content!
     return {
       id: userRow.id,
       name: userRow.name ?? "",
@@ -265,9 +266,6 @@ export function createAdminService({
       deletionScheduledPurgeAt: pendingDeletion ? pendingDeletion.scheduledPurgeAt : null,
       createdAt: toTimestampMs(userRow.createdAt),
       activeSessionCount,
-      routineCount: routineStats?.activeRoutineCount ?? 0,
-      trashedRoutineCount: routineStats?.trashedRoutineCount ?? 0,
-      reviewCount: routineStats?.reviewCount ?? 0,
     }
   }
 
@@ -283,7 +281,7 @@ export function createAdminService({
       .prepare(
         `SELECT id, name, email, email_verified AS emailVerified, created_at AS createdAt
          FROM user
-         ORDER BY created_at DESC`,
+         ORDER BY created_at DESC, id DESC`,
       )
       .all()
 
@@ -314,29 +312,6 @@ export function createAdminService({
         .map((row) => [row.userId, Number(row.cnt) || 0]),
     )
 
-    // Strictly aggregate counts ONLY — never select routine title, note, steps, category, or review text!
-    const routineStatsMap = new Map(
-      sqlite
-        .prepare(
-          `SELECT
-             owner AS userId,
-             SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) AS activeRoutineCount,
-             SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS trashedRoutineCount,
-             COALESCE(SUM(CASE WHEN json_valid(reviews) THEN json_array_length(reviews) ELSE 0 END), 0) AS reviewCount
-           FROM routines
-           GROUP BY owner`,
-        )
-        .all()
-        .map((row) => [
-          row.userId,
-          {
-            activeRoutineCount: Number(row.activeRoutineCount) || 0,
-            trashedRoutineCount: Number(row.trashedRoutineCount) || 0,
-            reviewCount: Number(row.reviewCount) || 0,
-          },
-        ]),
-    )
-
     const summary = {
       total: 0,
       active: 0,
@@ -351,7 +326,6 @@ export function createAdminService({
         controlRow: controlMap.get(row.id) ?? null,
         deletionRow: deletionMap.get(row.id) ?? null,
         activeSessionCount: sessionCounts.get(row.id) ?? 0,
-        routineStats: routineStatsMap.get(row.id) ?? null,
       })
       if (!sanitized) continue
 
@@ -379,6 +353,9 @@ export function createAdminService({
     return {
       items: filtered.slice(safeOffset, safeOffset + cappedLimit),
       totalMatched: filtered.length,
+      limit: cappedLimit,
+      offset: safeOffset,
+      hasMore: safeOffset + cappedLimit < filtered.length,
       summary,
     }
   }
@@ -699,9 +676,9 @@ export function createAdminService({
     }
   }
 
-  function listInvites({ status = "all", limit = 100 } = {}) {
+  function listInvites({ status = "all", limit = 50, offset = 0 } = {}) {
     const normalized = INVITE_STATUS_FILTERS.has(status) ? status : "all"
-    return authService.invites.listInvites({ status: normalized, limit })
+    return authService.invites.listInvites({ status: normalized, limit, offset })
   }
 
   function disableInvite({ inviteId, adminUserId }) {

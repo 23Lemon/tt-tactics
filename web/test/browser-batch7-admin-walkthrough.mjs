@@ -298,6 +298,20 @@ async function runBrowserAdminWalkthrough() {
     const adminUser = await seedUser("浏览器管理员", adminEmail, adminPass)
     await seedUser("浏览器普通球友", playerEmail, playerPass)
 
+    // Seed 23 additional bulk users + 22 bulk invites so real UI pagination (> 20 page size) is exercised!
+    const bulkUserStmt = database.sqlite.prepare(
+      `INSERT INTO user (id, name, email, email_verified, created_at, updated_at)
+       VALUES (?, ?, ?, 1, ?, ?)`,
+    )
+    const baseBulkTs = Date.now() - 500_000
+    for (let i = 1; i <= 23; i += 1) {
+      const ts = baseBulkTs + i * 10
+      bulkUserStmt.run(`browser-bulk-${String(i).padStart(2, "0")}`, `分页测试球友${i}`, `pageuser${i}@local.test`, ts, ts)
+    }
+    for (let i = 1; i <= 22; i += 1) {
+      authService.invites.createInvite({ label: `历史邀请-${i}`, maxUses: 1, expiresInMs: 86_400_000 })
+    }
+
     // Player creates one private routine so totals are non-zero and privacy audit checks DOM
     const pLogin = await app.request(`${webOrigin}/api/auth/sign-in/email`, {
       method: "POST",
@@ -400,6 +414,19 @@ async function runBrowserAdminWalkthrough() {
     })
     const otpauthUri = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
     assert.ok(otpauthUri.startsWith("otpauth://totp/"))
+
+    // Verify TOTP app-switch usability: switching away to authenticator app (visibility hidden -> visible)
+    // while same admin remains logged in MUST preserve otpauthUri so setup can complete!
+    await client.eval(`(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    })()`)
+    await new Promise((r) => setTimeout(r, 250))
+    const preservedOtpauthUri = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
+    assert.equal(preservedOtpauthUri, otpauthUri, "TOTP setup secret must be preserved across authenticator app switch for same admin")
+
     await setInputValue(client, 'input[inputmode="numeric"]', generateTotpFromUri(otpauthUri, Date.now()))
     await clickButtonByText(client, "确认启用并进入管理台")
 
@@ -414,15 +441,26 @@ async function runBrowserAdminWalkthrough() {
     assert.equal(overviewText.includes(PRIVATE_TITLE), false, "private routine title must NEVER appear in admin DOM")
     assert.equal(overviewText.includes(PRIVATE_NOTE), false, "private routine note must NEVER appear in admin DOM")
 
-    // 4. Switch to Users tab -> disable player -> verify player cookie rejected -> re-enable player
+    // 4. Switch to Users tab -> verify zero per-user routine/review counts, pagination to page 2, disable/enable player
     await clickButtonByText(client, "账号启停")
     await waitFor(() => client.eval(`document.body.textContent.includes('浏览器普通球友')`), { label: "users tab" })
     await checkNoHorizontalOverflow(client, "admin-users-390px")
-    assert.equal(
-      await client.eval(`document.body.textContent.includes(${JSON.stringify(playerEmail)})`),
-      false,
-      "raw email must be masked in admin user list",
-    )
+    const usersTabText = await client.eval(`document.body.textContent`)
+    assert.equal(usersTabText.includes(playerEmail), false, "raw email must be masked in admin user list")
+    assert.equal(usersTabText.includes("套路数："), false, "per-user routineCount must NEVER be displayed in users tab")
+    assert.equal(usersTabText.includes("复盘次数："), false, "per-user reviewCount must NEVER be displayed in users tab")
+    assert.ok(usersTabText.includes("第 1 / 2 页"), "users pagination must show 2 pages for 25 users")
+
+    // Navigate to page 2 of users and verify older bulk users are reachable, then navigate back to page 1
+    await clickButtonByText(client, "下一页")
+    await waitFor(() => client.eval(`document.body.textContent.includes('第 2 / 2 页') && document.body.textContent.includes('分页测试球友1')`), {
+      label: "users page 2",
+    })
+    await checkNoHorizontalOverflow(client, "admin-users-page2-390px")
+    await clickButtonByText(client, "上一页")
+    await waitFor(() => client.eval(`document.body.textContent.includes('第 1 / 2 页') && document.body.textContent.includes('浏览器普通球友')`), {
+      label: "users back to page 1",
+    })
 
     await clickButtonByText(client, "停用账号")
     await waitFor(() => client.eval(`document.body.textContent.includes('确认停用并立即撤会话')`), {
@@ -449,7 +487,23 @@ async function runBrowserAdminWalkthrough() {
     await waitFor(() => client.eval(`document.body.textContent.includes('新邀请码（仅展示一次')`), {
       label: "invite created once",
     })
+    const createdInviteCode = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
+    assert.ok(createdInviteCode.length >= 10)
     await checkNoHorizontalOverflow(client, "admin-invite-created-390px")
+
+    // Verify invites pagination (23 total invites -> 2 pages), navigate to page 2 & back
+    assert.ok(
+      await client.eval(`document.body.textContent.includes('第 1 / 2 页')`),
+      "invites pagination must show 2 pages",
+    )
+    await clickButtonByText(client, "下一页")
+    await waitFor(() => client.eval(`document.body.textContent.includes('第 2 / 2 页')`), { label: "invites page 2" })
+    await checkNoHorizontalOverflow(client, "admin-invites-page2-390px")
+    await clickButtonByText(client, "上一页")
+    await waitFor(() => client.eval(`document.body.textContent.includes('第 1 / 2 页') && document.body.textContent.includes('窄屏实测邀请码')`), {
+      label: "invites back to page 1",
+    })
+
     await clickButtonByText(client, "立即停用")
     await waitFor(() => client.eval(`document.body.textContent.includes('已立即停用该邀请码')`), {
       label: "invite disabled",
@@ -476,13 +530,47 @@ async function runBrowserAdminWalkthrough() {
     await waitFor(() => client.eval(`document.body.textContent.includes('活跃与注册概况')`), { label: "desktop overview" })
     await checkNoHorizontalOverflow(client, "admin-overview-1280px")
 
-    // 8. Admin logout -> immediately drops back to TOTP verify gate and leaves zero admin data in storage!
-    await clickButtonByText(client, "退出管理会话")
-    await waitFor(() => client.eval(`document.body.textContent.includes('开启短时管理员会话')`), {
-      label: "back to totp verify gate",
+    // 8. Tab-hide IMMEDIATE lock & wipe + cross-tab parent sign-out revalidation!
+    // Generate one more invite so a one-time plaintext code is actively visible on screen,
+    // then hide the tab -> must IMMEDIATELY lock & wipe plaintext invite + dashboard!
+    await clickButtonByText(client, "邀请码")
+    await waitFor(() => client.eval(`document.body.textContent.includes('生成邀请码')`), { label: "invites tab 2" })
+    await clickButtonByText(client, "生成邀请码")
+    await waitFor(() => client.eval(`document.body.textContent.includes('新邀请码（仅展示一次')`), {
+      label: "second invite plaintext visible",
     })
+    const secondInviteCode = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
+    assert.ok(secondInviteCode.length >= 10)
+
+    await client.eval(`(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    })()`)
+    await waitFor(() => client.eval(`document.body.textContent.includes('已自动清敏并锁定')`), {
+      label: "immediate lock screen on tab hide",
+    })
+    const lockedDomText = await client.eval(`document.body.textContent`)
+    assert.equal(lockedDomText.includes(secondInviteCode), false, "one-time invite plaintext must be wiped immediately on tab hide")
+    assert.equal(lockedDomText.includes("窄屏实测邀请码"), false, "dashboard data must be wiped immediately on tab hide")
+
+    // Simulate another tab revoking/signing out the parent session on the server while this tab is hidden,
+    // then return to this tab -> must transition directly to login gate with ZERO stale data!
+    authService.revokeAllSessions(adminUser.id)
+    await client.eval(`(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    })()`)
+    await waitFor(() => client.eval(`document.body.textContent.includes('管理员登录')`), {
+      label: "revalidation after cross-tab signout lands on login gate",
+    })
+    const afterReturnText = await client.eval(`document.body.textContent`)
+    assert.equal(afterReturnText.includes(secondInviteCode), false)
+    assert.equal(afterReturnText.includes("活跃与注册概况"), false)
+
     const leakedStorage = await client.eval(`JSON.stringify({ ls: localStorage, ss: sessionStorage })`)
     assert.equal(leakedStorage.includes("窄屏实测邀请码"), false)
+    assert.equal(leakedStorage.includes(createdInviteCode), false)
+    assert.equal(leakedStorage.includes(secondInviteCode), false)
     assert.equal(leakedStorage.includes(otpauthUri), false)
 
     // 9. Verify ZERO third-party requests occurred during entire /admin session!
@@ -503,13 +591,15 @@ async function runBrowserAdminWalkthrough() {
           "admin-anti-cache-noindex-headers",
           "guest-login-gate",
           "regular-user-403-denial",
-          "admin-totp-setup-and-confirm",
+          "admin-totp-setup-preserved-across-app-switch",
           "overview-metrics-and-unknown-backup",
-          "zero-private-content-in-dom",
+          "zero-private-content-and-zero-per-user-counts-in-dom",
+          "users-and-invites-pagination",
           "user-disable-immediate-revoke-and-enable",
           "invite-create-once-and-disable",
           "registration-mode-live-switch",
-          "admin-logout-clears-state",
+          "tab-hide-immediate-lock-and-wipe",
+          "cross-tab-logout-revalidation-on-return",
           "zero-horizontal-overflow-390px-and-1280px",
           "zero-third-party-requests",
         ],
