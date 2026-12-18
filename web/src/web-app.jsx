@@ -2050,11 +2050,31 @@ export default function WebApp() {
   const [urlAuthLanding] = useState(() => {
     try {
       const url = new URL(window.location.href)
-      const resetToken = url.searchParams.get("resetToken") || ""
+      let resetToken = ""
+      let touched = false
+
+      // Prefer URL fragment (#resetToken=...) so browsers never send the token in HTTP logs or Referer.
+      if (url.hash && url.hash.length > 1) {
+        const hashParams = new URLSearchParams(url.hash.slice(1))
+        const fromHash = hashParams.get("resetToken") || ""
+        if (fromHash) {
+          resetToken = fromHash
+          hashParams.delete("resetToken")
+          const nextHash = hashParams.toString()
+          url.hash = nextHash ? `#${nextHash}` : ""
+          touched = true
+        }
+      }
+      if (!resetToken) {
+        const fromQuery = url.searchParams.get("resetToken") || ""
+        if (fromQuery) {
+          resetToken = fromQuery
+        }
+      }
+
       const authAction = url.searchParams.get("authAction") || ""
       const status = url.searchParams.get("status") || ""
       const code = url.searchParams.get("code") || ""
-      let touched = false
       for (const param of ["resetToken", "authAction", "status", "code"]) {
         if (url.searchParams.has(param)) {
           url.searchParams.delete(param)

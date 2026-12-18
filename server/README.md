@@ -89,14 +89,14 @@ npm run verify:restore
 | `DB_BUSY_TIMEOUT_MS` | `5000` | SQLite `busy_timeout` 锁等待毫秒数（`100`–`60000`） |
 | `AUTH_SECRET` | 无默认值 | 至少 32 位高熵随机密钥；非生产未配置默认拒绝，生产未配置直接启动失败 |
 | `APP_ORIGIN` | 非生产由回环地址派生；生产必填 | 非生产仅允许回环 `http://`；生产必须为正式精确 `https://` 域名源 |
-| `MAIL_PROVIDER` | 非生产 `mock` / 生产 `resend` | 邮件提供方：`mock`（仅非生产）或 `resend`（生产强制） |
-| `RESEND_API_KEY` | 空 | `MAIL_PROVIDER=resend` 时必填，须为 `re_` 开头的真实非占位密钥 |
+| `MAIL_PROVIDER` | 非生产 `mock` / 生产必填 `resend` | 非生产仅允许 `mock`（禁外发）；生产必须显式设置 `resend` |
+| `RESEND_API_KEY` | 空 | `MAIL_PROVIDER=resend` 时必填，须为 `re_` 开头的高熵真实非占位密钥（拒绝 mock/fake/test/placeholder 等） |
 | `MAIL_FROM` | 空 | `MAIL_PROVIDER=resend` 时必填，生产须为已验证正式域名（禁止 `resend.dev`） |
 | `MAIL_BRAND_NAME` | `乒乓球发接发技战术平台` | 中文邮件模板品牌名（严格转义） |
 | `MAIL_SITE_URL` | 缺省等于 `APP_ORIGIN` | 邮件模板中展示的站点地址（生产须与 `APP_ORIGIN` 一致） |
 | `MAIL_REPLY_TO` | 空 | 可选回复邮箱地址 |
-| `MAIL_DAILY_LIMIT` | `90` | SQLite 持久每日发信保守上限（低于 Resend 免费套餐 100/日） |
-| `MAIL_MONTHLY_LIMIT` | `2700` | SQLite 持久每月发信保守上限（低于 Resend 免费套餐 3000/月） |
+| `MAIL_DAILY_LIMIT` | `90` | SQLite 持久每日发信保守上限（`1`–`100`，不可超免费套餐 `100/日`；主库回退后须与 Resend 控制台对账） |
+| `MAIL_MONTHLY_LIMIT` | `2700` | SQLite 持久每月发信保守上限（`1`–`3000`，不可超免费套餐 `3000/月`；主库回退后须与 Resend 控制台对账） |
 | `MAIL_TIMEOUT_MS` | `8000` | 单次 Resend 请求超时毫秒数（`1000`–`30000`） |
 | `MAIL_MAX_RETRIES` | `2` | 瞬态故障/429 有限重试次数（`0`–`3`，重试复用同一 `Idempotency-Key`） |
 | `AUTH_REGISTRATION_MODE` | `invite-only` | 注册策略：`invite-only`（默认）/ `closed` / `open` |
@@ -107,7 +107,8 @@ npm run verify:restore
 | `EMAIL_VERIFICATION_TTL_SECONDS` | `1800`（30 分钟） | 邮箱验证/换绑令牌有效期（`60`–`3600` 秒） |
 | `ADMIN_SESSION_TTL_SECONDS` | `900`（15 分钟） | 管理员 TOTP 短会话有效期（`60`–`1800` 秒） |
 | `REVOCATION_LEDGER_PATH` | 非生产可派生；生产必填独立路径 | 独立持久撤销账本文件路径（禁止与 `DB_PATH` 相同或使用 `:memory:`） |
-| `REVOCATION_LEDGER_REQUIRE_EXISTING` | `false` | 设为 `true` 时（如恢复演练/灾备启动）若撤销账本缺失则直接拒绝启动 |
+| `REVOCATION_LEDGER_REQUIRE_EXISTING` | 非生产 `false` / 生产 `true` | 生产默认强制要求账本已存在；任何已有数据/已恢复主库缺失账本均阻断启动，禁止静默重建 |
+| `REVOCATION_LEDGER_ALLOW_BOOTSTRAP` | `false` | 仅生产全新空库首次初始化账本时临时设为 `true`，完成后须移除；主库已有任意数据时仍拒绝重建 |
 | `TRASH_RETENTION_SECONDS` | `2592000`（30 天） | 回收站保留期（秒，60 秒–365 天） |
 | `ACCOUNT_DELETION_GRACE_SECONDS` | `604800`（7 天） | 账号注销冷静期（秒，60 秒–90 天） |
 | `CLEANUP_INTERVAL_MS` | `900000`（15 分钟） | 过期回收站与到期注销自动清理间隔毫秒数（`0` 仅禁用定时，不禁用启动/实时校验） |
@@ -116,8 +117,8 @@ npm run verify:restore
 
 ## 本批未验证边界
 
-- 本机研发环境未安装 Docker Engine 与 Caddy，尚未在本机实跑 `docker build` / `docker run` / `docker compose up` 或本地 Caddy 实机验证（已在 CI 工作流中配置镜像构建与容器内 `closed-e2e-verify.mjs` 校验，实机操作见 [../deploy/CLOSED-VERIFICATION.md](../deploy/CLOSED-VERIFICATION.md)）。
-- 尚未向真实 Resend 服务发送真实外部邮件，也未接触生产服务器、正式域名、自动 HTTPS、真实异地存储或真实告警通道（均留待第 10 批人工实机核验并明确授权）。
+- 本机研发环境未安装 Docker Engine，尚未在本机实跑 `docker build` / `docker run` / `docker compose up`（已在 CI 工作流中配置镜像构建与容器内 `closed-e2e-verify.mjs` 校验，实机操作见 [../deploy/CLOSED-VERIFICATION.md](../deploy/CLOSED-VERIFICATION.md)）。
+- 尚未向真实 Resend 服务发送真实外部邮件，也未接触生产服务器、正式域名、公网自动 HTTPS、真实异地存储或真实告警通道（均留待第 10 批人工实机核验并明确授权）。
 
 ## 目录结构
 

@@ -22,8 +22,8 @@
 | 路径 | 职责 | 建议权限与属主 | 第 10 批运行依赖/挂载说明 |
 | --- | --- | --- | --- |
 | `/srv/tt-tactics/app/` | 仓库检出或发布目录（Compose 编排、`deploy/scripts/`、宿主机热备脚本） | 目录 `0750`，部署用户 | 宿主机 cron/systemd 调用 `backup-cron.sh` 与 `switch-web-release.sh` |
-| `/srv/tt-tactics/releases/web/` | 静态前端版本化产物目录（每次发布独立子目录，默认保留最近 5 版） | 目录 `0755`，文件 `0644`（`caddy` 可读） | 由 `deploy/scripts/switch-web-release.sh` 原子管理 |
-| `/srv/tt-tactics/web` | 指向当前生效静态版本的原子软链接（Caddy `root * /srv/tt-tactics/web`） | 软链接，目标对 `caddy` 可读 | `deploy` 与 `rollback` 原子切换，零半更新态 |
+| `/srv/tt-tactics/releases/web/` | 静态前端版本化产物目录（每次发布独立子目录，带 `.tt-web-release` 标记，默认保留最近 5 版） | 目录 `0755`，文件 `0644`（父级 `/srv/tt-tactics` 须对 `caddy` 可遍历，如 `0751`/`0755` 或同组 `0750`） | 由 `deploy/scripts/switch-web-release.sh` 原子管理（仅清理自身标记目录，不碰无关目录与符号链接） |
+| `/srv/tt-tactics/web` | 指向当前生效静态版本的原子软链接（Caddy `root * /srv/tt-tactics/web`） | 软链接，目标对 `caddy` 只读可遍历（无全局写） | `deploy` 与 `rollback` 原子切换，零半更新态 |
 | `/srv/tt-tactics/data/` | SQLite 主库（`tt-tactics.sqlite` + WAL/SHM）与独立持久撤销账本（`revocation-ledger.sqlite`） | 目录 `0750`，文件 `0640`，属主与容器 `APP_UID:APP_GID` 对齐 | 读写挂载至容器 `/srv/tt-tactics/data`；严禁将撤销账本打包进主库热备或随主库回滚覆盖 |
 | `/srv/tt-tactics/backups/` | SQLite 在线一致性热备（`.sqlite` + `.manifest.json`，本机保留 7 天） | 目录 `0750`，宿主机备份用户可写，容器只读 | 只读挂载至容器 `/srv/tt-tactics/backups:ro` |
 | `/srv/tt-tactics/env/` | 宿主机受限环境变量文件（`server.env`） | 目录 `0700`，文件 `0600` | 由 Compose `env_file` 注入，严禁入库或打入镜像 |
@@ -38,7 +38,8 @@
   - **本机在线热备**：`deploy/scripts/backup-cron.sh` → `server/scripts/run-backup.mjs` → `server/src/backup-runner.mjs`（SQLite 在线 `.backup()` + `integrity_check` + `foreign_key_check` + 7 天留存 + 独立状态文件更新）。
   - **30 天加密异地备份接口**：`server/src/backup-offsite.mjs`（AES-256-GCM 认证加密、防篡改与 30 天到期淘汰，默认禁用，第 10 批按需接入真实对象存储适配器并离线保管加密密钥）。
   - **六类去重告警接口**：`server/src/alerts.mjs`（覆盖 `downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`，支持冷却去重、严重度升级穿透、恢复通知与敏感路径/密钥清洗；可通过 `ALERT_LOG_PATH` / `ALERT_STATE_PATH` 落盘 JSONL 或在第 10 批注入真实通知适配器）。
-  - **Resend 免费套餐发信接口**：`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs`（生产强制 `MAIL_PROVIDER=resend`、持久 SQLite 日/月保守配额默认 `90/2700`、超时有限重试、`Idempotency-Key` 去重与限频可恢复）。
+  - **Resend 免费套餐发信接口**：`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs`（非生产仅允许 `mock` 禁止外发；生产必须显式 `MAIL_PROVIDER=resend`、持久 SQLite 日/月保守配额默认 `90/2700` 且硬上限锁定 `100/3000`、任何不确定网络错误保守计入额度、不截短长 `Retry-After`、并发串行限频、禁止跟随重定向；重置密码链接采用 `/#resetToken=...` 片段防日志与 `Referer` 泄露）。
+  - **主库回退后的邮件额度对账**：`mail_quota_counters` 与 `mail_delivery_log` 随主库 `tt-tactics.sqlite` 持久保存；若主库从较早热备回退，本地当日/当月已发计数会随之回退，恢复上线前**必须核对 Resend 控制台当日/当月实际已发量**，按需临时调低 `MAIL_DAILY_LIMIT` / `MAIL_MONTHLY_LIMIT` 或校准计数，防止突破免费套餐 100/日、3000/月上限。
 
 ### SQLite 与 Drizzle 持久化约束
 
@@ -56,8 +57,9 @@
   - 云平台防火墙与宿主机防火墙双重收敛入站流量，仅开放必要的 SSH 与 Web 入口端口。
   - 所有容器服务**必须**仅绑定宿主机回环地址（`127.0.0.1`），严禁将内部或后端端口直接暴露到 `0.0.0.0`（避免 Docker 自动写入的防火墙规则绕过宿主机防火墙）。
 - **运行模式与默认安全关闭**：
-  - 明确区分 `development`（默认）、`closed-test`（封闭容器/回环测试）与 `production`（正式生产）三种模式。
-  - 生产模式默认关闭，必须同时显式配置 `NODE_ENV=production`、`APP_RUNTIME_MODE=production`、`ENABLE_PRODUCTION_RUNTIME=true`，且强制校验强随机 `AUTH_SECRET`、精确官方 `https://` `APP_ORIGIN`、独立 `REVOCATION_LEDGER_PATH`、真实 `MAIL_PROVIDER=resend`（拒绝 `mock`、拒绝 `resend.dev` 沙箱发件域与占位密钥）与合法 `TRUST_PROXY=loopback`；任一缺失即启动失败关闭。
+  - 明确区分 `development`（默认）、`closed-test`（封闭容器/回环测试）与 `production`（正式生产）三种模式；非生产严禁配置 `MAIL_PROVIDER=resend` 外发真实邮件。
+  - 生产模式默认关闭，必须同时显式配置 `NODE_ENV=production`、`APP_RUNTIME_MODE=production`、`ENABLE_PRODUCTION_RUNTIME=true` 与显式 `MAIL_PROVIDER=resend`，且强制校验高熵 `AUTH_SECRET`、精确官方 `https://` `APP_ORIGIN`、独立 `REVOCATION_LEDGER_PATH`、真实 Resend 密钥（拒绝占位/mock 值与 `resend.dev` 沙箱发件域）与合法 `TRUST_PROXY=loopback`；任一缺失即启动失败关闭。
+  - 生产模式默认强制独立撤销账本已存在（防恢复缺失账本时静默重建）；仅全新空库首次初始化时可临时显式设置 `REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true`（完成后立即移除），且只要主库已存在 `ledger_sync_state` 或任意用户/会话/业务记录，即使误留 bootstrap 开关亦一律以 `LEDGER_MISSING` 失败关闭。
 - **Host / Origin / 代理信任与 Cookie 防护**：
   - 生产态非健康检查接口强制校验精确 `Host` 与代理头（兼容回环 `GET /api/health` 探针），剥离不可信代理头；仅当 `TRUST_PROXY=loopback` 且真实 TCP 对端为回环地址时才采用 Caddy 注入的 `X-Real-IP` 或右侧可信 `X-Forwarded-For` 做限流与审计，防止伪造头绕过限流。
   - HTTPS 生产态普通会话使用 `__Secure-better-auth.session_token`（`HttpOnly; Secure; SameSite=Lax`），管理员 TOTP 短会话使用 `__Secure-tt_admin_session`（`HttpOnly; Secure; SameSite=Strict; Path=/api/admin`），并拒绝不安全同名降级 Cookie。
@@ -91,7 +93,7 @@
 
 ## 5. 当前状态与待办事项
 
-当前已完成第一阶段服务器基础环境初始化，且仓库内 **第 1–8 批已全部合并至 `main`**（第 8 批 #47 已合并）；**第 9 批**已完成生产运行模式门禁（开发/封闭测试/生产）、Host/Origin/代理信任/限流防伪/安全 Cookie/响应头/异常脱敏硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重、独立站邮件链接可用性验证）、Dockerfile/Compose/Caddy/版本化构建/静态原子切换脚本、受控迁移脚本与封闭容器真实 HTTP 联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)），待评审合并。本机无 Docker Engine 与 Caddy，且未接触生产服务器或真实 Resend 发信。
+当前已完成第一阶段服务器基础环境初始化，且仓库内 **第 1–8 批已全部合并至 `main`**（第 8 批 #47 已合并）；**第 9 批**已完成生产运行模式门禁（开发/封闭测试/生产）、Host/Origin/代理信任/限流防伪/安全 Cookie/响应头/异常脱敏硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重与独立站邮件链接可用性）、Dockerfile/Compose/Caddy/版本化构建/静态原子切换脚本、受控迁移脚本与封闭容器真实 HTTP 联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)），待评审合并。本机无 Docker Engine，且未接触生产服务器、公网 HTTPS 或真实 Resend 发信。
 
 后续待完成事项（真实上线须维护者实机验证并另行授权）：
 

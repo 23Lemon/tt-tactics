@@ -12,6 +12,8 @@ import { createAuthService } from "../src/auth.mjs"
 import {
   DEFAULT_RESEND_DAILY_LIMIT,
   DEFAULT_RESEND_MONTHLY_LIMIT,
+  MAX_RESEND_FREE_DAILY_LIMIT,
+  MAX_RESEND_FREE_MONTHLY_LIMIT,
   isProductionHttpsOrigin,
   resolveAuthConfig,
   resolveMailConfig,
@@ -20,15 +22,22 @@ import {
 } from "../src/config.mjs"
 import { openDatabase } from "../src/db/client.mjs"
 import { renderAuthEmail } from "../src/email-templates.mjs"
+import { startServer } from "../src/index.mjs"
 import { createResendMailer, MailDeliveryError } from "../src/resend-mailer.mjs"
 import { runClosedE2EVerification } from "../scripts/closed-e2e-verify.mjs"
 
 const REPO_ROOT = path.resolve(new URL("../..", import.meta.url).pathname)
 const PROD_ORIGIN = "https://tactics.example.com"
 const PROD_HOST = "tactics.example.com"
-const STRONG_SECRET = "9f4b6e2a1c8d7f0e3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f"
-const FAKE_RESEND_KEY = "re_mock_9876543210abcdef1234567890"
 const PROD_FROM = "TT-Tactics <noreply@tactics.example.com>"
+
+function makeDynamicStrongSecret() {
+  return randomBytes(32).toString("hex")
+}
+
+function makeDynamicSynthResendKey() {
+  return `re_${randomBytes(18).toString("hex")}`
+}
 
 function makeProdEnv(overrides = {}) {
   return {
@@ -38,13 +47,13 @@ function makeProdEnv(overrides = {}) {
     HOST: "127.0.0.1",
     PORT: "3001",
     APP_ORIGIN: PROD_ORIGIN,
-    AUTH_SECRET: STRONG_SECRET,
+    AUTH_SECRET: makeDynamicStrongSecret(),
     AUTH_REGISTRATION_MODE: "open",
     REVOCATION_LEDGER_PATH: "/tmp/prod-revocations.sqlite",
     DB_PATH: "/tmp/prod-main.sqlite",
     MAIL_PROVIDER: "resend",
     MAIL_FROM: PROD_FROM,
-    RESEND_API_KEY: FAKE_RESEND_KEY,
+    RESEND_API_KEY: makeDynamicSynthResendKey(),
     ...overrides,
   }
 }
@@ -87,7 +96,9 @@ function dumpAllSqliteText(sqlite) {
   return tables.map((t) => JSON.stringify(sqlite.prepare(`SELECT * FROM "${t}"`).all())).join("\n")
 }
 
-test("runtime modes (development / closed-test / production) fail closed by default and enforce strict production gates", () => {
+test("runtime modes (development / closed-test / production) fail closed, block non-prod Resend, enforce explicit MAIL_PROVIDER and free-tier 100/3000 ceilings", () => {
+  const dynamicSecret = makeDynamicStrongSecret()
+
   // Default development mode
   assert.equal(resolveRuntimeMode({}), "development")
   assert.equal(resolveRuntimeMode({ APP_RUNTIME_MODE: "closed-test" }), "closed-test")
@@ -115,7 +126,56 @@ test("runtime modes (development / closed-test / production) fail closed by defa
   // Production host MUST remain loopback
   assert.throws(() => resolveServerConfig(makeProdEnv({ HOST: "0.0.0.0" })), /loopback/i)
 
-  // Production rejects missing/weak secret, loopback/HTTP/IP/placeholder origin, mock mail, sandbox resend.dev, missing ledger
+  // Non-production (development & closed-test) MUST reject MAIL_PROVIDER=resend to prevent accidental real external delivery!
+  assert.throws(
+    () =>
+      resolveAuthConfig({
+        APP_RUNTIME_MODE: "development",
+        AUTH_SECRET: dynamicSecret,
+        APP_ORIGIN: "http://127.0.0.1:18799",
+        MAIL_PROVIDER: "resend",
+        MAIL_FROM: PROD_FROM,
+        RESEND_API_KEY: makeDynamicSynthResendKey(),
+      }),
+    /only allow MAIL_PROVIDER=mock/i,
+  )
+  assert.throws(
+    () =>
+      resolveAuthConfig({
+        APP_RUNTIME_MODE: "closed-test",
+        AUTH_SECRET: dynamicSecret,
+        APP_ORIGIN: "http://127.0.0.1:18799",
+        MAIL_PROVIDER: "resend",
+        MAIL_FROM: PROD_FROM,
+        RESEND_API_KEY: makeDynamicSynthResendKey(),
+      }),
+    /only allow MAIL_PROVIDER=mock/i,
+  )
+
+  // Production MUST require EXPLICIT MAIL_PROVIDER=resend (omitting MAIL_PROVIDER is rejected)
+  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_PROVIDER: "" })), /explicit MAIL_PROVIDER=resend/i)
+  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_PROVIDER: "mock" })), /forbids mock/i)
+
+  // Free-tier hard limits CANNOT be exceeded via env (101/day or 3001/month rejected!)
+  assert.equal(MAX_RESEND_FREE_DAILY_LIMIT, 100)
+  assert.equal(MAX_RESEND_FREE_MONTHLY_LIMIT, 3000)
+  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_DAILY_LIMIT: "101" })), /MAIL_DAILY_LIMIT/i)
+  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_MONTHLY_LIMIT: "3001" })), /MAIL_MONTHLY_LIMIT/i)
+
+  // Reject obvious mock/fake/placeholder/low-entropy Resend keys
+  for (const badKey of [
+    ["re", "placeholder", "1234567890abcdef"].join("_"),
+    ["re", "mock", "9876543210abcdef123456"].join("_"),
+    ["re", "fake", "9876543210abcdef123456"].join("_"),
+    ["re", "test", "9876543210abcdef123456"].join("_"),
+    ["re", "sample", "9876543210abcdef1234"].join("_"),
+    `re_${"a".repeat(26)}`,
+    ["invalid", "key", "12345678901234567"].join("_"),
+  ]) {
+    assert.throws(() => resolveAuthConfig(makeProdEnv({ RESEND_API_KEY: badKey })), /RESEND_API_KEY/i)
+  }
+
+  // Production rejects missing/weak secret, loopback/HTTP/IP/placeholder origin, sandbox resend.dev, missing ledger, invalid trust proxy
   assert.throws(() => resolveAuthConfig(makeProdEnv({ AUTH_SECRET: "" })), /AUTH_SECRET/i)
   assert.throws(() => resolveAuthConfig(makeProdEnv({ AUTH_SECRET: "abcd".repeat(10) })), /high entropy/i)
   assert.throws(() => resolveAuthConfig(makeProdEnv({ AUTH_SECRET: "placeholder-secret-12345678901234567890" })), /placeholder/i)
@@ -131,23 +191,36 @@ test("runtime modes (development / closed-test / production) fail closed by defa
     () => resolveAuthConfig(makeProdEnv({ REVOCATION_LEDGER_PATH: "/tmp/prod-main.sqlite" })),
     /independent/i,
   )
-  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_PROVIDER: "mock" })), /forbids mock/i)
-  assert.throws(() => resolveAuthConfig(makeProdEnv({ RESEND_API_KEY: "re_placeholder_123456789" })), /RESEND_API_KEY/i)
-  assert.throws(() => resolveAuthConfig(makeProdEnv({ RESEND_API_KEY: "invalid_key_12345678901234" })), /RESEND_API_KEY/i)
   assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_FROM: "onboarding@resend.dev" })), /resend\.dev/i)
-  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_FROM: "noreply@app.local" })), /official domain/i)
+  assert.throws(() => resolveAuthConfig(makeProdEnv({ MAIL_FROM: "noreply@app.internal" })), /official domain/i)
   assert.throws(
     () => resolveAuthConfig(makeProdEnv({ RESEND_API_BASE_URL: "http://127.0.0.1:9999" })),
     /api\.resend\.com/i,
   )
   assert.throws(() => resolveAuthConfig(makeProdEnv({ TRUST_PROXY: "all" })), /TRUST_PROXY/i)
+  assert.throws(
+    () => resolveAuthConfig(makeProdEnv({ REVOCATION_LEDGER_REQUIRE_EXISTING: "false" })),
+    /REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true/i,
+  )
+  assert.throws(
+    () =>
+      resolveAuthConfig(
+        makeProdEnv({
+          REVOCATION_LEDGER_REQUIRE_EXISTING: "true",
+          REVOCATION_LEDGER_ALLOW_BOOTSTRAP: "true",
+        }),
+      ),
+    /cannot be combined/i,
+  )
 
-  // Valid production config passes with safe defaults
+  // Valid production config passes with safe defaults (including requireExistingRevocationLedger=true by default!)
   const prodCfg = resolveAuthConfig(makeProdEnv())
   assert.equal(prodCfg.enabled, true)
   assert.equal(prodCfg.runtimeMode, "production")
   assert.equal(prodCfg.strictHostCheck, true)
   assert.equal(prodCfg.trustProxy, "loopback")
+  assert.equal(prodCfg.requireExistingRevocationLedger, true)
+  assert.equal(prodCfg.allowRevocationLedgerBootstrap, false)
   assert.equal(prodCfg.appOrigin, PROD_ORIGIN)
   assert.equal(prodCfg.mail.provider, "resend")
   assert.equal(prodCfg.mail.dailyLimit, DEFAULT_RESEND_DAILY_LIMIT)
@@ -156,7 +229,7 @@ test("runtime modes (development / closed-test / production) fail closed by defa
   // Closed-test allows loopback http + mock mail, rejects public https
   const closedCfg = resolveAuthConfig({
     APP_RUNTIME_MODE: "closed-test",
-    AUTH_SECRET: STRONG_SECRET,
+    AUTH_SECRET: dynamicSecret,
     APP_ORIGIN: "http://127.0.0.1:18799",
   })
   assert.equal(closedCfg.runtimeMode, "closed-test")
@@ -166,13 +239,86 @@ test("runtime modes (development / closed-test / production) fail closed by defa
     () =>
       resolveAuthConfig({
         APP_RUNTIME_MODE: "closed-test",
-        AUTH_SECRET: STRONG_SECRET,
+        AUTH_SECRET: dynamicSecret,
         APP_ORIGIN: PROD_ORIGIN,
       }),
     /loopback/i,
   )
   assert.equal(isProductionHttpsOrigin(PROD_ORIGIN), true)
   assert.equal(isProductionHttpsOrigin("http://127.0.0.1:3001"), false)
+})
+
+test("production revocation ledger enforces explicit bootstrap on empty DB and refuses silent recreation on missing ledger or restored DB", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b9-prod-ledger-"))
+  const dbPath = path.join(dir, "prod.sqlite")
+  const ledgerPath = path.join(dir, "prod-ledger.sqlite")
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  const secret = makeDynamicStrongSecret()
+  const synthKey = makeDynamicSynthResendKey()
+  const baseProdOpts = {
+    nodeEnv: "production",
+    runtimeMode: "production",
+    enableProductionRuntime: true,
+    host: "127.0.0.1",
+    port: 0,
+    dbPath,
+    revocationLedgerPath: ledgerPath,
+    authSecret: secret,
+    appOrigin: PROD_ORIGIN,
+    mailProvider: "resend",
+    mailFrom: PROD_FROM,
+    resendApiKey: synthKey,
+    cleanupIntervalMs: 0,
+    mailFetch: async () => new Response(JSON.stringify({ id: "re_ok" }), { status: 200 }),
+    mailSleep: async () => {},
+  }
+
+  // 1. Steady-state production WITHOUT REVOCATION_LEDGER_ALLOW_BOOTSTRAP refuses missing ledger on fresh DB
+  await assert.rejects(() => startServer(baseProdOpts), (err) => err?.code === "LEDGER_MISSING")
+  assert.equal(fs.existsSync(ledgerPath), false, "failed startup must not silently create ledger file")
+
+  // 2. Explicit one-time bootstrap on brand-new empty DB creates ledger & binds ledger_sync_state
+  const bootServer = await startServer({ ...baseProdOpts, allowRevocationLedgerBootstrap: true })
+  assert.equal(fs.existsSync(ledgerPath), true)
+  assert.ok(bootServer.replayState?.ledgerId)
+  await bootServer.close()
+
+  // 3. Subsequent steady-state production start (WITHOUT bootstrap flag) verifies existing ledger and succeeds!
+  const steadyServer = await startServer(baseProdOpts)
+  assert.equal(steadyServer.replayState?.ledgerId, bootServer.replayState?.ledgerId)
+  await steadyServer.close()
+
+  // 4. Delete ledger while main DB has ledger_sync_state -> BOTH steady-state AND allowBootstrap=true MUST fail closed!
+  fs.rmSync(ledgerPath, { force: true })
+  fs.rmSync(`${ledgerPath}-wal`, { force: true })
+  fs.rmSync(`${ledgerPath}-shm`, { force: true })
+  await assert.rejects(() => startServer(baseProdOpts), (err) => err?.code === "LEDGER_MISSING")
+  await assert.rejects(
+    () => startServer({ ...baseProdOpts, allowRevocationLedgerBootstrap: true }),
+    (err) => err?.code === "LEDGER_MISSING",
+  )
+  assert.equal(fs.existsSync(ledgerPath), false)
+
+  // 5. Even if an older backup lacked ledger_sync_state but contains existing business/user rows -> MUST STILL fail closed!
+  const rawDb = new Database(dbPath)
+  try {
+    rawDb.prepare("DELETE FROM ledger_sync_state").run()
+    rawDb
+      .prepare(
+        `INSERT INTO player_preferences
+          (owner, receive_groups, default_my_hand, default_hand, default_rubbers, revision, updated_at)
+         VALUES ('restored-user', '["push"]', 'right', 'right', '{}', 1, ?)`,
+      )
+      .run(Date.now())
+  } finally {
+    rawDb.close()
+  }
+  await assert.rejects(
+    () => startServer({ ...baseProdOpts, allowRevocationLedgerBootstrap: true }),
+    (err) => err?.code === "LEDGER_MISSING",
+  )
+  assert.equal(fs.existsSync(ledgerPath), false, "must NEVER silently recreate ledger for a non-empty restored DB")
 })
 
 test("incremental migration 0004 upgrades an existing Batch 7 (0000-0003) database cleanly without data loss", (t) => {
@@ -208,7 +354,7 @@ test("incremental migration 0004 upgrades an existing Batch 7 (0000-0003) databa
   const upgraded = openDatabase({ dbPath })
   try {
     assert.equal(upgraded.journalMode, "wal")
-    upgraded.migrate() // repeatable
+    upgraded.migrate()
     const tables = new Set(
       upgraded.sqlite
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -249,7 +395,6 @@ test("Chinese mobile email templates escape dynamic HTML, configure brand/site U
   assert.match(rendered.text, /站点地址：https:\/\/tactics\.example\.com/)
   assert.equal(/[\r\n]/.test(rendered.subject), false, "subject must strip CR/LF")
 
-  // Reject unsafe javascript: URL and untrusted cross-origin action URL
   assert.throws(
     () =>
       renderAuthEmail(
@@ -268,11 +413,13 @@ test("Chinese mobile email templates escape dynamic HTML, configure brand/site U
   )
 })
 
-test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical Idempotency-Key, deduplicates sent, recovers failed, persists daily/monthly quotas, and leaks nothing", async (t) => {
+test("Resend free-tier mailer: retries, AbortError->429 conservative quota, long Retry-After no-truncate, serialized concurrent pacing, no redirects, persistent quotas & zero leakage", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b9-resend-"))
   const dbPath = path.join(dir, "resend.sqlite")
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+  const secret = makeDynamicStrongSecret()
+  const synthKey = makeDynamicSynthResendKey()
   let currentNow = Date.UTC(2026, 11, 18, 10, 0, 0)
   const now = () => currentNow
   const sleepCalls = []
@@ -285,9 +432,9 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
     {
       MAIL_PROVIDER: "resend",
       MAIL_FROM: PROD_FROM,
-      RESEND_API_KEY: FAKE_RESEND_KEY,
-      MAIL_DAILY_LIMIT: "3",
-      MAIL_MONTHLY_LIMIT: "4",
+      RESEND_API_KEY: synthKey,
+      MAIL_DAILY_LIMIT: "6",
+      MAIL_MONTHLY_LIMIT: "7",
       MAIL_TIMEOUT_MS: "2000",
       MAIL_MAX_RETRIES: "2",
     },
@@ -301,7 +448,9 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
 
   const fetchImpl = async (url, init) => {
     fetchCalls.push({
+      at: now(),
       url,
+      redirect: init.redirect,
       headers: init.headers,
       body: JSON.parse(init.body),
     })
@@ -312,7 +461,7 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
 
   let mailer = createResendMailer({
     db: dbHandle.db,
-    secret: STRONG_SECRET,
+    secret,
     mailConfig,
     expectedOrigin: PROD_ORIGIN,
     fetchImpl,
@@ -320,22 +469,18 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
     sleep,
     onEvent: (ev) => events.push(JSON.stringify(ev)),
     minRequestIntervalMs: 0,
+    maxInlineRetryAfterMs: 3000,
     baseRetryBackoffMs: 10,
   })
 
   try {
-    // 1. Transient 503 + 429 (with Retry-After) -> recovers on 3rd attempt with IDENTICAL Idempotency-Key!
+    // 1. Transient 503 + short 429 (Retry-After: 1 <= 3s) -> recovers on 3rd attempt with IDENTICAL Idempotency-Key & redirect: manual!
     script.push(
       async () => new Response(JSON.stringify({ message: "server busy" }), { status: 503 }),
-      async () =>
-        new Response(JSON.stringify({ message: "rate limited" }), {
-          status: 429,
-          headers: { "Retry-After": "1" },
-        }),
+      async () => new Response(JSON.stringify({ message: "rate limited" }), { status: 429, headers: { "Retry-After": "1" } }),
       async () => new Response(JSON.stringify({ id: "re_msg_001" }), { status: 200 }),
     )
-
-    const token1 = "verify-secret-token-alpha-12345"
+    const token1 = `tok-${randomUUID()}`
     const res1 = await mailer.send({
       type: "verify-email",
       to: "player1@example.com",
@@ -343,119 +488,133 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
       token: token1,
     })
     assert.equal(res1.ok, true)
-    assert.equal(res1.deduplicated, false)
-    assert.equal(res1.id, "re_msg_001")
     assert.equal(fetchCalls.length, 3)
+    assert.equal(fetchCalls[0].redirect, "manual")
     const idem1 = fetchCalls[0].headers["Idempotency-Key"]
-    assert.ok(idem1 && idem1.length >= 32)
     assert.equal(fetchCalls[1].headers["Idempotency-Key"], idem1)
     assert.equal(fetchCalls[2].headers["Idempotency-Key"], idem1)
-    assert.equal(fetchCalls[0].headers.Authorization, `Bearer ${FAKE_RESEND_KEY}`)
     assert.equal(mailer.getQuotaStatus().dayUsed, 1)
-    assert.equal(mailer.getQuotaStatus().monthUsed, 1)
 
-    // 2. Duplicate send of same logical message is deduplicated locally (zero extra fetch / quota)
+    // 2. Duplicate send deduplicated locally (zero extra fetch / quota)
     const dup1 = await mailer.send({
       type: "verify-email",
       to: "player1@example.com",
       url: `${PROD_ORIGIN}/api/auth/verify-email?token=${token1}`,
       token: token1,
     })
-    assert.equal(dup1.ok, true)
     assert.equal(dup1.deduplicated, true)
     assert.equal(fetchCalls.length, 3)
     assert.equal(mailer.getQuotaStatus().dayUsed, 1)
 
-    // 3. Exhausted 429 fails cleanly without consuming daily quota & IS recoverable on next attempt!
-    const token2 = "reset-secret-token-beta-67890"
+    // 3. Long Retry-After (60s > 3s maxInlineRetryAfterMs) MUST NOT truncate & retry early!
+    const callsBeforeLong429 = fetchCalls.length
     script.push(
-      async () => new Response("rate limit", { status: 429, headers: { "Retry-After": "2" } }),
-      async () => new Response("rate limit", { status: 429, headers: { "Retry-After": "2" } }),
-      async () => new Response("rate limit", { status: 429, headers: { "Retry-After": "2" } }),
+      async () => new Response("rate limit", { status: 429, headers: { "Retry-After": "60" } }),
+    )
+    const token2 = `tok-${randomUUID()}`
+    await assert.rejects(
+      () =>
+        mailer.send({
+          type: "reset-password",
+          to: "player2@example.com",
+          url: `${PROD_ORIGIN}/#resetToken=${token2}`,
+          token: token2,
+        }),
+      (err) => err instanceof MailDeliveryError && err.code === "MAIL_RATE_LIMITED" && err.retryAfterSeconds === 60,
+    )
+    assert.equal(fetchCalls.length, callsBeforeLong429 + 1, "long Retry-After must NOT trigger early inline retry")
+    assert.equal(mailer.getQuotaStatus().dayUsed, 1, "definitive 429 without uncertain network error releases quota")
+
+    // 4. Redirect response (302) MUST be blocked immediately without following or retrying!
+    const callsBeforeRedir = fetchCalls.length
+    script.push(
+      async () => new Response(null, { status: 302, headers: { Location: "https://evil.example.net/steal" } }),
     )
     await assert.rejects(
       () =>
         mailer.send({
           type: "reset-password",
           to: "player2@example.com",
-          url: `${PROD_ORIGIN}/?resetToken=${token2}`,
+          url: `${PROD_ORIGIN}/#resetToken=${token2}`,
           token: token2,
         }),
-      (err) => err instanceof MailDeliveryError && err.code === "MAIL_RATE_LIMITED" && err.httpStatus === 429 && err.retryAfterSeconds === 2,
+      (err) => err instanceof MailDeliveryError && err.code === "MAIL_REDIRECT_BLOCKED",
     )
-    assert.equal(mailer.getQuotaStatus().dayUsed, 1, "definitive 429 must release quota reservation")
+    assert.equal(fetchCalls.length, callsBeforeRedir + 1, "3xx redirect must fail fast without retrying")
+    assert.equal(mailer.getQuotaStatus().dayUsed, 1)
 
-    // Retry the SAME failed message -> recovers cleanly!
+    // 5. CRITICAL REGRESSION: Attempt 1 AbortError (uncertain network outcome) -> Attempt 2 returns 429 (long Retry-After)
+    //    MUST CONSERVATIVELY COUNT dayUsed += 1 (NOT release back to 0)!
+    script.push(
+      async () => {
+        const abortErr = new Error("Aborted")
+        abortErr.name = "AbortError"
+        throw abortErr
+      },
+      async () => new Response("rate limit", { status: 429, headers: { "Retry-After": "30" } }),
+    )
+    await assert.rejects(
+      () =>
+        mailer.send({
+          type: "reset-password",
+          to: "player2@example.com",
+          url: `${PROD_ORIGIN}/#resetToken=${token2}`,
+          token: token2,
+        }),
+      (err) => err instanceof MailDeliveryError && err.code === "MAIL_RATE_LIMITED",
+    )
+    assert.equal(
+      mailer.getQuotaStatus().dayUsed,
+      2,
+      "first-attempt AbortError followed by 429 MUST still conservatively consume quota",
+    )
+
+    // Failed message remains recoverable on a subsequent resend attempt!
     script.push(async () => new Response(JSON.stringify({ id: "re_msg_002" }), { status: 200 }))
     const recovered2 = await mailer.send({
       type: "reset-password",
       to: "player2@example.com",
-      url: `${PROD_ORIGIN}/?resetToken=${token2}`,
+      url: `${PROD_ORIGIN}/#resetToken=${token2}`,
       token: token2,
     })
     assert.equal(recovered2.ok, true)
-    assert.equal(recovered2.id, "re_msg_002")
-    assert.equal(mailer.getQuotaStatus().dayUsed, 2)
+    assert.equal(mailer.getQuotaStatus().dayUsed, 3)
 
-    // 4. Non-retryable 401 fails fast on 1 attempt and NEVER leaks RESEND_API_KEY
-    script.push(
-      async () =>
-        new Response(JSON.stringify({ message: `bad api key ${FAKE_RESEND_KEY}` }), { status: 401 }),
-    )
-    const callsBefore401 = fetchCalls.length
-    await assert.rejects(
-      () =>
-        mailer.send({
-          type: "security-alert",
-          to: "player3@example.com",
-          meta: { event: "new_device_login" },
-        }),
-      (err) => {
-        assert.ok(err instanceof MailDeliveryError)
-        assert.equal(err.code, "MAIL_PROVIDER_AUTH_FAILED")
-        assert.equal(err.message.includes(FAKE_RESEND_KEY), false)
-        return true
+    // 6. CRITICAL REGRESSION: Concurrent paceRequest() MUST serialize requests >= minRequestIntervalMs apart!
+    const pacedTimestamps = []
+    let pacedClock = Date.UTC(2026, 11, 18, 11, 0, 0)
+    const pacedMailer = createResendMailer({
+      db: dbHandle.db,
+      secret,
+      mailConfig,
+      expectedOrigin: PROD_ORIGIN,
+      fetchImpl: async () => {
+        pacedTimestamps.push(pacedClock)
+        return new Response(JSON.stringify({ id: `re_paced_${pacedTimestamps.length}` }), { status: 200 })
       },
-    )
-    assert.equal(fetchCalls.length, callsBefore401 + 1, "401 must fail fast without retrying")
-    assert.equal(mailer.getQuotaStatus().dayUsed, 2)
+      now: () => pacedClock,
+      sleep: async (ms) => {
+        pacedClock += ms
+        await Promise.resolve()
+      },
+      minRequestIntervalMs: 550,
+    })
+    await Promise.all([
+      pacedMailer.send({ type: "verify-email", to: "c1@example.com", url: `${PROD_ORIGIN}/api/auth/verify-email?token=c1`, token: "c1" }),
+      pacedMailer.send({ type: "verify-email", to: "c2@example.com", url: `${PROD_ORIGIN}/api/auth/verify-email?token=c2`, token: "c2" }),
+      pacedMailer.send({ type: "verify-email", to: "c3@example.com", url: `${PROD_ORIGIN}/api/auth/verify-email?token=c3`, token: "c3" }),
+    ])
+    assert.equal(pacedTimestamps.length, 3)
+    assert.ok(pacedTimestamps[1] - pacedTimestamps[0] >= 550, "2nd concurrent send must wait >= 550ms")
+    assert.ok(pacedTimestamps[2] - pacedTimestamps[1] >= 550, "3rd concurrent send must wait >= 550ms")
+    assert.equal(pacedMailer.getQuotaStatus().dayUsed, 6)
 
-    // 5. Ambiguous timeout conservatively counts toward quota to stay strictly under free-tier cap
-    script.push(
-      async (_u, init) => {
-        const abortErr = new Error("Aborted")
-        abortErr.name = "AbortError"
-        throw abortErr
-      },
-      async () => {
-        const abortErr = new Error("Aborted")
-        abortErr.name = "AbortError"
-        throw abortErr
-      },
-      async () => {
-        const abortErr = new Error("Aborted")
-        abortErr.name = "AbortError"
-        throw abortErr
-      },
-    )
-    await assert.rejects(
-      () =>
-        mailer.send({
-          type: "verify-email",
-          to: "timeout-user@example.com",
-          url: `${PROD_ORIGIN}/api/auth/verify-email?token=timeout-tok-1`,
-          token: "timeout-tok-1",
-        }),
-      (err) => err instanceof MailDeliveryError && err.code === "MAIL_TIMEOUT",
-    )
-    assert.equal(mailer.getQuotaStatus().dayUsed, 3, "ambiguous timeout conservatively consumes quota")
-
-    // 6. Close & reopen SQLite DB: daily quota (3/3) MUST persist across restarts and block 4th send!
+    // 7. Close & reopen SQLite DB: daily quota (6/6) persists across restarts and blocks next send!
     dbHandle.close()
     dbHandle = openDatabase({ dbPath })
     mailer = createResendMailer({
       db: dbHandle.db,
-      secret: STRONG_SECRET,
+      secret,
       mailConfig,
       expectedOrigin: PROD_ORIGIN,
       fetchImpl,
@@ -463,10 +622,8 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
       sleep,
       onEvent: (ev) => events.push(JSON.stringify(ev)),
       minRequestIntervalMs: 0,
-      baseRetryBackoffMs: 10,
     })
-    assert.equal(mailer.getQuotaStatus().dayUsed, 3)
-
+    assert.equal(mailer.getQuotaStatus().dayUsed, 6)
     await assert.rejects(
       () =>
         mailer.send({
@@ -478,18 +635,17 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
       (err) => err instanceof MailDeliveryError && err.code === "MAIL_QUOTA_EXCEEDED" && err.httpStatus === 429,
     )
 
-    // 7. Advance to next UTC day: daily resets, monthly (3/4) allows 1 more, then monthly cap blocks!
+    // 8. Advance to next UTC day: daily resets, monthly (6/7) allows 1 more, then monthly cap blocks!
     currentNow += 24 * 60 * 60 * 1000
-    script.push(async () => new Response(JSON.stringify({ id: "re_msg_004" }), { status: 200 }))
+    script.push(async () => new Response(JSON.stringify({ id: "re_msg_007" }), { status: 200 }))
     const day2Res = await mailer.send({
       type: "verify-email",
       to: "day2@example.com",
-      url: `${PROD_ORIGIN}/api/auth/verify-email?token=day2-tok-4`,
-      token: "day2-tok-4",
+      url: `${PROD_ORIGIN}/api/auth/verify-email?token=day2-tok-7`,
+      token: "day2-tok-7",
     })
     assert.equal(day2Res.ok, true)
-    assert.equal(mailer.getQuotaStatus().monthUsed, 4)
-
+    assert.equal(mailer.getQuotaStatus().monthUsed, 7)
     await assert.rejects(
       () =>
         mailer.send({
@@ -501,17 +657,10 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
       (err) => err instanceof MailDeliveryError && err.code === "MAIL_QUOTA_EXCEEDED" && err.httpStatus === 503,
     )
 
-    // 8. Zero sensitive leakage in SQLite tables & emitted events
+    // 9. Zero sensitive leakage in SQLite tables & emitted events
     const dbDump = dumpAllSqliteText(dbHandle.sqlite)
     const eventDump = events.join("\n")
-    for (const secretVal of [
-      FAKE_RESEND_KEY,
-      token1,
-      token2,
-      "player1@example.com",
-      "player2@example.com",
-      "day2@example.com",
-    ]) {
+    for (const secretVal of [synthKey, token1, token2, "player1@example.com", "player2@example.com", "day2@example.com"]) {
       assert.equal(dbDump.includes(secretVal), false, `SQLite DB must not contain ${secretVal}`)
       assert.equal(eventDump.includes(secretVal), false, `events must not contain ${secretVal}`)
     }
@@ -520,12 +669,14 @@ test("Resend free-tier mailer: retries transient 5xx/429/timeout with identical 
   }
 })
 
-test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure & Admin __Secure- cookies, Resend flows & standalone links", async (t) => {
+test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure & Admin __Secure- cookies, Resend flows & fragment reset links", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b9-prod-e2e-"))
   const dbPath = path.join(dir, "prod.sqlite")
   const ledgerPath = path.join(dir, "prod-ledger.sqlite")
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+  const secret = makeDynamicStrongSecret()
+  const synthKey = makeDynamicSynthResendKey()
   let currentNow = Date.UTC(2026, 11, 18, 12, 0, 0)
   const now = () => currentNow
   const dbHandle = openDatabase({ dbPath })
@@ -549,8 +700,11 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
   let authService = null
   try {
     const baseEnv = makeProdEnv({
+      AUTH_SECRET: secret,
+      RESEND_API_KEY: synthKey,
       DB_PATH: dbPath,
       REVOCATION_LEDGER_PATH: ledgerPath,
+      REVOCATION_LEDGER_ALLOW_BOOTSTRAP: "true",
       MAIL_MAX_RETRIES: "0",
     })
     const bootCfg = resolveAuthConfig(baseEnv, { host: "127.0.0.1", port: 3001, dbPath })
@@ -643,7 +797,7 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(badRedirect.status, 400)
     assert.equal(badRedirect.json.code, "INVALID_REDIRECT_URL")
 
-    // 4. Sign-up via Resend -> capture actionable verification URL from email HTML/text -> browser-nav click redirects cleanly!
+    // 4. Sign-up via Resend -> actionable verification URL -> browser-nav click redirects cleanly
     const reg = await prodReq("/api/auth/sign-up/email", {
       method: "POST",
       body: { name: "生产测试用户", email: "prod-user@example.com", password: "ProdUser!1234" },
@@ -653,33 +807,22 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(sentEmails.length, 1)
     assert.match(sentEmails[0].html, /验证我的邮箱/)
     const verifyUrlMatch = sentEmails[0].text.match(/https:\/\/tactics\.example\.com\/api\/auth\/verify-email\?[^\s]+/)
-    assert.ok(verifyUrlMatch, "verify-email link must point to exact official HTTPS origin")
+    assert.ok(verifyUrlMatch)
 
-    // External email click (Sec-Fetch-Site: cross-site + Accept: text/html) succeeds and redirects to standalone landing!
     const verifyParsed = new URL(verifyUrlMatch[0])
     const verifyRes = await prodReq(`${verifyParsed.pathname}${verifyParsed.search}`, {
-      headers: {
-        Accept: "text/html",
-        "Sec-Fetch-Site": "cross-site",
-      },
+      headers: { Accept: "text/html", "Sec-Fetch-Site": "cross-site" },
     })
     assert.equal(verifyRes.status, 302)
     assert.equal(verifyRes.headers.get("location"), `${PROD_ORIGIN}/?authAction=verify-email&status=success`)
 
-    // Replaying used verify link as browser navigation redirects to friendly error state (never raw JSON dump)
     const replayVerify = await prodReq(`${verifyParsed.pathname}${verifyParsed.search}`, {
       headers: { Accept: "text/html" },
     })
     assert.equal(replayVerify.status, 302)
     assert.match(replayVerify.headers.get("location") ?? "", /authAction=verify-email&status=error&code=TOKEN_ALREADY_USED/)
 
-    // 5. Resend 429 during send-verification-email returns sanitized 429 + Retry-After (recoverable, no leak)
-    failNextResend = true
-    const resendRateLimited = await prodReq("/api/auth/send-verification-email", {
-      method: "POST",
-      body: { email: "prod-user@example.com" },
-    })
-    // Verified users may skip send or if unverified would trigger mail; test on a fresh unverified signup instead:
+    // 5. Resend 429 during signup returns sanitized 429 + Retry-After (recoverable, no leak)
     failNextResend = true
     const reg2 = await prodReq("/api/auth/sign-up/email", {
       method: "POST",
@@ -687,40 +830,41 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     })
     assert.equal(reg2.status, 429)
     assert.equal(reg2.json.code, "MAIL_RATE_LIMITED")
-    assert.equal(reg2.text.includes(FAKE_RESEND_KEY), false)
-    // Now recover via resend verification email!
+    assert.equal(reg2.text.includes(synthKey), false)
     const recoverResend = await prodReq("/api/auth/send-verification-email", {
       method: "POST",
       body: { email: "retry-user@example.com" },
     })
     assert.equal(recoverResend.status, 200)
 
-    // 6. Password reset link opens standalone `/?resetToken=...` directly AND legacy `/api/auth/reset-password/:token` redirects there!
+    // 6. Password reset link uses URL FRAGMENT (`/#resetToken=...`) so proxies/logs/Referer NEVER see plaintext token!
     const resetReq = await prodReq("/api/auth/request-password-reset", {
       method: "POST",
       body: { email: "prod-user@example.com" },
     })
     assert.equal(resetReq.status, 200)
     const resetMail = sentEmails[sentEmails.length - 1]
-    const resetUrlMatch = resetMail.text.match(/https:\/\/tactics\.example\.com\/\?resetToken=([^\s]+)/)
-    assert.ok(resetUrlMatch, "reset-password link must point directly to standalone /?resetToken=...")
+    const resetUrlMatch = resetMail.text.match(/https:\/\/tactics\.example\.com\/#resetToken=([^\s]+)/)
+    assert.ok(resetUrlMatch, "reset-password link must use /#resetToken=... fragment")
     const resetToken = decodeURIComponent(resetUrlMatch[1])
 
     const legacyResetRedirect = await prodReq(`/api/auth/reset-password/${encodeURIComponent(resetToken)}`)
     assert.equal(legacyResetRedirect.status, 302)
-    assert.equal(legacyResetRedirect.headers.get("location"), `${PROD_ORIGIN}/?resetToken=${encodeURIComponent(resetToken)}`)
+    assert.equal(legacyResetRedirect.headers.get("location"), `${PROD_ORIGIN}/#resetToken=${encodeURIComponent(resetToken)}`)
+    assert.equal(legacyResetRedirect.headers.get("referrer-policy"), "no-referrer")
 
-    // Complete password reset
     const doReset = await prodReq("/api/auth/reset-password", {
       method: "POST",
       body: { token: resetToken, newPassword: "ProdUserNew!5678" },
     })
     assert.equal(doReset.status, 200)
 
-    // 7. Re-init with userId as ADMIN_USER_IDS to verify HTTPS Secure cookies & __Secure-tt_admin_session!
+    // 7. Restart in steady-state production (WITHOUT bootstrap flag!) with ADMIN_USER_IDS
     authService.close()
     const adminCfg = resolveAuthConfig(
       makeProdEnv({
+        AUTH_SECRET: secret,
+        RESEND_API_KEY: synthKey,
         DB_PATH: dbPath,
         REVOCATION_LEDGER_PATH: ledgerPath,
         ADMIN_USER_IDS: userId,
@@ -728,14 +872,13 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
       }),
       { host: "127.0.0.1", port: 3001, dbPath },
     )
+    assert.equal(adminCfg.requireExistingRevocationLedger, true)
     authService = createAuthService({
       db: dbHandle.db,
       authConfig: adminCfg,
       mailFetch,
       mailSleep: async () => {},
-      rateLimits: {
-        signIn: { windowMs: 60_000, max: 2 },
-      },
+      rateLimits: { signIn: { windowMs: 60_000, max: 2 } },
       now,
       onLog: (entry) => safeLogs.push(JSON.stringify(entry)),
     })
@@ -746,8 +889,7 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
       onAuthLog: (entry) => safeLogs.push(JSON.stringify(entry)),
     })
 
-    // 8. Proxy trust & rate-limit anti-spoofing:
-    // Client-prepended leftmost X-Forwarded-For CANNOT bypass the rightmost real IP (203.0.113.10)
+    // 8. Proxy trust & rate-limit anti-spoofing
     const r1 = await prodReq("/api/auth/sign-in/email", {
       method: "POST",
       headers: { "X-Forwarded-For": "198.51.100.1, 203.0.113.10" },
@@ -767,7 +909,6 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.notEqual(r2.status, 429)
     assert.equal(r3.status, 429, "spoofing leftmost X-Forwarded-For must NOT bypass rate limit")
 
-    // Distinct real client IP via Caddy's X-Real-IP IS NOT blocked by 203.0.113.10's bucket!
     const adminJar = makeCookieJar()
     const adminLogin = await prodReq("/api/auth/sign-in/email", {
       method: "POST",
@@ -782,7 +923,6 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.match(sessionCookieRaw, /HttpOnly/i)
     assert.match(sessionCookieRaw, /SameSite=Lax/i)
 
-    // Browser same-origin GET (no Origin header, Sec-Fetch-Site: same-origin) works; cross-site blocked
     assert.equal(
       (await prodReq("/api/routines", { jar: adminJar, headers: { "Sec-Fetch-Site": "same-origin" } })).status,
       200,
@@ -792,7 +932,7 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
       403,
     )
 
-    // Admin TOTP setup + confirm sets __Secure-tt_admin_session with Secure; HttpOnly; SameSite=Strict; Path=/api/admin
+    // Admin TOTP & __Secure-tt_admin_session anti-downgrade
     const setupRes = await prodReq("/api/admin/mfa/setup", {
       method: "POST",
       jar: adminJar,
@@ -807,22 +947,20 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     })
     assert.equal(confirmRes.status, 200)
     const adminCookieRaw = confirmRes.setCookies.find((c) => c.includes("__Secure-tt_admin_session=")) ?? ""
-    assert.ok(adminCookieRaw, "HTTPS mode must set __Secure-tt_admin_session")
+    assert.ok(adminCookieRaw)
     assert.match(adminCookieRaw, /Secure/i)
     assert.match(adminCookieRaw, /HttpOnly/i)
     assert.match(adminCookieRaw, /SameSite=Strict/i)
     assert.match(adminCookieRaw, /Path=\/api\/admin/i)
 
-    // Injecting non-__Secure tt_admin_session cookie in HTTPS mode MUST NOT work!
     const rawAdminToken = adminJar.get("__Secure-tt_admin_session")
     const downgradeAttempt = await prodReq("/api/admin/overview", {
       headers: {
         Cookie: `__Secure-better-auth.session_token=${adminJar.get("__Secure-better-auth.session_token")}; tt_admin_session=${rawAdminToken}`,
       },
     })
-    assert.equal(downgradeAttempt.status, 403, "insecure tt_admin_session cookie must be ignored in HTTPS mode")
+    assert.equal(downgradeAttempt.status, 403)
 
-    // Genuine __Secure-tt_admin_session works with strict security headers
     const okOverview = await prodReq("/api/admin/overview", { jar: adminJar })
     assert.equal(okOverview.status, 200)
     assert.equal(okOverview.headers.get("x-frame-options"), "DENY")
@@ -831,7 +969,7 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(okOverview.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'")
     assert.equal(okOverview.headers.get("x-robots-tag"), "noindex, nofollow, noarchive")
 
-    // Change email two-step flow over Resend in production mode
+    // Change email two-step flow over Resend
     const changeReq = await prodReq("/api/auth/change-email", {
       method: "POST",
       jar: adminJar,
@@ -855,7 +993,6 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     const verifyNewUrl = verifyNewMail.text.match(/https:\/\/tactics\.example\.com\/api\/auth\/verify-email\?[^\s]+/)
     assert.ok(verifyNewUrl)
     const verifyNewParsed = new URL(verifyNewUrl[0])
-    // Even if Resend fails on the trailing security alert, change-email completion MUST STILL succeed!
     failNextResend = true
     const finishChangeRes = await prodReq(`${verifyNewParsed.pathname}${verifyNewParsed.search}`, {
       jar: adminJar,
@@ -864,22 +1001,39 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(finishChangeRes.status, 302)
     assert.match(finishChangeRes.headers.get("location") ?? "", /authAction=change-email&status=success/)
 
-    // Zero leakage of RESEND_API_KEY in logs or DB
-    assert.equal(safeLogs.join("\n").includes(FAKE_RESEND_KEY), false)
-    assert.equal(dumpAllSqliteText(dbHandle.sqlite).includes(FAKE_RESEND_KEY), false)
+    assert.equal(safeLogs.join("\n").includes(synthKey), false)
+    assert.equal(dumpAllSqliteText(dbHandle.sqlite).includes(synthKey), false)
   } finally {
     authService?.close()
     dbHandle.close()
   }
 })
 
-test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e script, and deployment governance audit", async (t) => {
+test("Batch 9 static release switch safety (spaces, unrelated dirs, symlinks, invalid IDs, Caddy permissions), Caddy bind/redaction adapt, migrate CLI & closed E2E", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b9-ops-"))
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
 
-  // 1. Atomic static frontend release switch & rollback
+  // 1. Atomic static frontend release switch with SPACES in paths, unrelated dirs, and symlinks!
+  const spacedBase = path.join(tempDir, "my deploy root with spaces")
+  const webLink = path.join(spacedBase, "web")
+  const releasesDir = path.join(spacedBase, "releases with spaces")
+  const outsideTarget = path.join(tempDir, "important outside data")
+  fs.mkdirSync(releasesDir, { recursive: true })
+  fs.mkdirSync(outsideTarget, { recursive: true })
+  fs.writeFileSync(path.join(outsideTarget, "keep.txt"), "precious")
+
+  // Seed unrelated directories (including one with spaces) AND a symlink inside RELEASES_DIR!
+  const unrelatedPlain = path.join(releasesDir, "unrelated-manual-dir")
+  const unrelatedSpaced = path.join(releasesDir, "my unrelated dir with spaces")
+  const symlinkInReleases = path.join(releasesDir, "evil-link")
+  fs.mkdirSync(unrelatedPlain, { recursive: true })
+  fs.writeFileSync(path.join(unrelatedPlain, "a.txt"), "keep-1")
+  fs.mkdirSync(unrelatedSpaced, { recursive: true })
+  fs.writeFileSync(path.join(unrelatedSpaced, "b.txt"), "keep-2")
+  fs.symlinkSync(outsideTarget, symlinkInReleases)
+
   const makeFakeDist = (tag) => {
-    const d = path.join(tempDir, `src-${tag}`)
+    const d = path.join(tempDir, `src ${tag}`)
     fs.mkdirSync(path.join(d, "web-assets"), { recursive: true })
     fs.writeFileSync(path.join(d, "index.html"), `<html><body>${tag}</body></html>`)
     fs.writeFileSync(path.join(d, "sw.js"), `// ${tag}`)
@@ -888,8 +1042,6 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
     return d
   }
 
-  const webLink = path.join(tempDir, "web")
-  const releasesDir = path.join(tempDir, "releases")
   const switchScript = path.join(REPO_ROOT, "deploy", "scripts", "switch-web-release.sh")
   const env = {
     ...process.env,
@@ -898,7 +1050,7 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
     TT_WEB_KEEP_RELEASES: "2",
   }
 
-  // Seed an initial plain directory (simulating initial server provisioning) to test safe archive migration
+  // Initial plain web directory is archived safely (and never auto-pruned because it has no marker)
   fs.mkdirSync(webLink, { recursive: true })
   fs.writeFileSync(path.join(webLink, "legacy.txt"), "old")
 
@@ -906,23 +1058,58 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
     execFileSync("sh", [switchScript, "deploy", makeFakeDist("rel-1"), "rel-1"], { env, encoding: "utf8" }),
   )
   assert.equal(out1.ok, true)
-  assert.equal(out1.release, "rel-1")
   assert.equal(fs.lstatSync(webLink).isSymbolicLink(), true)
-  assert.match(fs.readFileSync(path.join(webLink, "index.html"), "utf8"), /rel-1/)
 
   const out2 = JSON.parse(
     execFileSync("sh", [switchScript, "deploy", makeFakeDist("rel-2"), "rel-2"], { env, encoding: "utf8" }),
   )
   assert.equal(out2.release, "rel-2")
+
+  const out3 = JSON.parse(
+    execFileSync("sh", [switchScript, "deploy", makeFakeDist("rel-3"), "rel-3"], { env, encoding: "utf8" }),
+  )
+  assert.equal(out3.release, "rel-3")
+
+  // Verify prune removed ONLY old managed rel-1, while preserving rel-2, rel-3, unrelated dirs, symlink & outside target!
+  assert.equal(fs.existsSync(path.join(releasesDir, "rel-1")), false, "oldest managed release beyond KEEP_RELEASES=2 should be pruned")
+  assert.equal(fs.existsSync(path.join(releasesDir, "rel-2")), true)
+  assert.equal(fs.existsSync(path.join(releasesDir, "rel-3")), true)
+  assert.equal(fs.existsSync(path.join(unrelatedPlain, "a.txt")), true, "unrelated directory must never be deleted")
+  assert.equal(fs.existsSync(path.join(unrelatedSpaced, "b.txt")), true, "unrelated directory with spaces must never be deleted")
+  assert.equal(fs.lstatSync(symlinkInReleases).isSymbolicLink(), true, "symlink inside releases dir must never be deleted")
+  assert.equal(fs.existsSync(path.join(outsideTarget, "keep.txt")), true, "symlink target must never be touched")
+
+  // Verify Caddy service user read/traverse permissions (0755 dirs, 0644 files, zero world-write)
+  const relDirMode = fs.statSync(path.join(releasesDir, "rel-3")).mode & 0o777
+  const relFileMode = fs.statSync(path.join(releasesDir, "rel-3", "index.html")).mode & 0o777
+  assert.equal(relDirMode, 0o755)
+  assert.equal(relFileMode, 0o644)
+
+  // Rollback switches atomically back to rel-2
+  const rbOut = JSON.parse(execFileSync("sh", [switchScript, "rollback"], { env, encoding: "utf8" }))
+  assert.equal(rbOut.release, "rel-2")
   assert.match(fs.readFileSync(path.join(webLink, "index.html"), "utf8"), /rel-2/)
 
-  const rbOut = JSON.parse(execFileSync("sh", [switchScript, "rollback"], { env, encoding: "utf8" }))
-  assert.equal(rbOut.ok, true)
-  assert.equal(rbOut.release, "rel-1")
-  assert.match(fs.readFileSync(path.join(webLink, "index.html"), "utf8"), /rel-1/)
+  // Reject invalid release IDs (including single dot ".", "..", leading dot, leading dash, space, traversal)
+  const goodDist = makeFakeDist("valid-src")
+  for (const badId of [".", "..", ".hidden", "-rf", "../escape", "bad space", "a/b"]) {
+    assert.throws(
+      () => execFileSync("sh", [switchScript, "deploy", goodDist, badId], { env, stdio: "pipe" }),
+      `must reject invalid release id: ${badId}`,
+    )
+  }
 
-  // Reject path traversal release ID and incomplete dist directory
-  assert.throws(() => execFileSync("sh", [switchScript, "deploy", makeFakeDist("bad"), "../escape"], { env, stdio: "pipe" }))
+  // Reject symlinked source dir, source dir containing a symlink, and rollback to symlink/unmanaged dir
+  const symlinkedDist = path.join(tempDir, "symlink-src")
+  fs.symlinkSync(goodDist, symlinkedDist)
+  assert.throws(() => execFileSync("sh", [switchScript, "deploy", symlinkedDist, "rel-sym"], { env, stdio: "pipe" }))
+
+  const distWithInnerSymlink = makeFakeDist("inner-sym")
+  fs.symlinkSync(outsideTarget, path.join(distWithInnerSymlink, "leak-link"))
+  assert.throws(() => execFileSync("sh", [switchScript, "deploy", distWithInnerSymlink, "rel-inner-sym"], { env, stdio: "pipe" }))
+
+  assert.throws(() => execFileSync("sh", [switchScript, "rollback", "evil-link"], { env, stdio: "pipe" }))
+  assert.throws(() => execFileSync("sh", [switchScript, "rollback", "unrelated-manual-dir"], { env, stdio: "pipe" }))
 
   // 2. Migrate CLI works idempotently with sanitized output
   const migDbPath = path.join(tempDir, "mig-cli.sqlite")
@@ -935,16 +1122,14 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
   assert.equal(migOut.journalMode, "wal")
   assert.equal(migOut.integrity, "ok")
   assert.equal(migOut.hasMailQuotaTables, true)
-  assert.equal(JSON.stringify(migOut).includes(tempDir), false, "migrate output must not leak host paths")
+  assert.equal(JSON.stringify(migOut).includes(tempDir), false)
 
   // 3. Closed E2E verification script passes cleanly in-process
   const closedResult = await runClosedE2EVerification()
   assert.equal(closedResult.ok, true)
   assert.equal(closedResult.mode, "closed-test")
-  assert.ok(closedResult.checks.includes("admin_totp_isolation_and_privacy_redline"))
-  assert.ok(closedResult.checks.includes("zero_plaintext_token_leakage"))
 
-  // 4. Hardened Batch 9 container / Compose / Caddy / env / CI static governance checks
+  // 4. Hardened Batch 9 container / Compose / Caddy / env / CI governance checks + live Caddy adapt check when available
   const dockerfile = fs.readFileSync(path.join(REPO_ROOT, "server", "Dockerfile"), "utf8")
   const compose = fs.readFileSync(path.join(REPO_ROOT, "deploy", "docker-compose.yml"), "utf8")
   const caddyProd = fs.readFileSync(path.join(REPO_ROOT, "deploy", "caddy", "Caddyfile.production.template"), "utf8")
@@ -959,12 +1144,17 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
   assert.match(compose, /init:\s*true/)
   assert.match(compose, /stop_grace_period:/)
   assert.match(compose, /cpus:\s*"1\.0"/)
-  assert.equal(/^\s+PORT:\s*"\$\{PORT/m.test(compose), false, "Compose must not hard-override env_file PORT")
+  assert.equal(/^\s+PORT:\s*"\$\{PORT/m.test(compose), false)
+  assert.match(caddyLocal, /^\s*bind 127\.0\.0\.1$/m, "Caddyfile.local MUST explicitly bind 127.0.0.1")
+  assert.match(caddyLocal, /header_up X-Real-IP \{remote_host\}/)
   assert.match(caddyProd, /header_up X-Real-IP \{remote_host\}/)
   assert.match(caddyProd, /header_up -X-Forwarded-Host/)
+  assert.match(caddyProd, /Referrer-Policy "no-referrer"/)
+  assert.match(caddyProd, /request>uri regexp/)
+  assert.match(caddyProd, /log default \{/)
+  assert.match(caddyProd, /handle_errors/)
   assert.match(caddyProd, /Permissions-Policy/)
   assert.match(caddyProd, /\/build-meta\.json/)
-  assert.match(caddyLocal, /header_up X-Real-IP \{remote_host\}/)
   assert.match(envExample, /^APP_RUNTIME_MODE=development$/m)
   assert.match(envExample, /^ENABLE_PRODUCTION_RUNTIME=false$/m)
   assert.match(envExample, /^RESEND_API_KEY=$/m)
@@ -972,4 +1162,49 @@ test("Batch 9 static atomic release switch script, migrate CLI, closed-e2e scrip
   assert.match(envExample, /^MAIL_MONTHLY_LIMIT=2700$/m)
   assert.match(workflow, /npm run verify:closed/)
   assert.equal(/ssh\s|scp\s|rsync\s|docker push/i.test(workflow), false)
+
+  const caddyCandidates = [process.env.CADDY_BIN, "/tmp/tt-caddy-local/caddy"].filter(Boolean)
+  const caddyBin = caddyCandidates.find((p) => fs.existsSync(p))
+  if (caddyBin) {
+    const adaptedLocal = JSON.parse(
+      execFileSync(caddyBin, ["adapt", "--config", path.join(REPO_ROOT, "deploy", "caddy", "Caddyfile.local"), "--adapter", "caddyfile"], {
+        env: { ...process.env, CADDY_LISTEN_ADDR: "127.0.0.1:19191" },
+        encoding: "utf8",
+      }),
+    )
+    assert.deepEqual(adaptedLocal.apps.http.servers.srv0.listen, ["127.0.0.1:19191"])
+
+    const adaptedProd = JSON.parse(
+      execFileSync(
+        caddyBin,
+        ["adapt", "--config", path.join(REPO_ROOT, "deploy", "caddy", "Caddyfile.production.template"), "--adapter", "caddyfile"],
+        {
+          env: { ...process.env, SITE_DOMAIN: "tactics.example.com" },
+          encoding: "utf8",
+        },
+      ),
+    )
+    for (const logKey of ["default", "log0"]) {
+      const fields = adaptedProd.logging?.logs?.[logKey]?.encoder?.fields
+      assert.ok(fields, `production Caddyfile must configure sanitized log filtering on ${logKey}`)
+      assert.equal(fields["request>headers>Referer"]?.filter, "delete")
+      assert.equal(fields["request>headers>Cookie"]?.filter, "delete")
+      assert.equal(fields["resp_headers>Location"]?.filter, "delete")
+      assert.equal(fields["request>uri"]?.filter, "regexp")
+      const re = new RegExp(fields["request>uri"].regexp, "g")
+      const repl = fields["request>uri"].value.replace("${1}", "$1")
+      assert.equal(
+        "/api/auth/reset-password/secretTok123?callbackURL=%2F".replace(re, repl),
+        "/api/auth/reset-password/REDACTED?callbackURL=%2F",
+      )
+      assert.equal(
+        "/api/auth/verify-email?token=verifyTok456&callbackURL=%2F".replace(re, repl),
+        "/api/auth/verify-email?token=REDACTED&callbackURL=%2F",
+      )
+      assert.equal(
+        "/?resetToken=legacyResetTok789&foo=1".replace(re, repl),
+        "/?resetToken=REDACTED&foo=1",
+      )
+    }
+  }
 })

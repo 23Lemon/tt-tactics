@@ -102,7 +102,7 @@ test("web/build.mjs emits non-sensitive versioned build-meta.json and preview se
   assert.equal(landingPage.status, 200)
   assert.match(landingPage.headers.get("content-type") ?? "", /text\/html/)
 
-  // 5. Request password reset -> generated URL points directly to `/?resetToken=...` and serves HTML shell
+  // 5. Request password reset -> generated URL points directly to `/#resetToken=...` (fragment never hits server logs/Referer)
   const reqReset = await fetch(`${preview.origin}/api/auth/request-password-reset`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: preview.origin },
@@ -110,7 +110,7 @@ test("web/build.mjs emits non-sensitive versioned build-meta.json and preview se
   })
   assert.equal(reqReset.status, 200)
   const resetMail = mailer.latestFor("link-user@local.test", "reset-password")
-  assert.ok(resetMail?.url?.startsWith(`${preview.origin}/?resetToken=`))
+  assert.ok(resetMail?.url?.startsWith(`${preview.origin}/#resetToken=`))
   const resetLanding = await fetch(resetMail.url)
   assert.equal(resetLanding.status, 200)
   assert.match(resetLanding.headers.get("content-type") ?? "", /text\/html/)

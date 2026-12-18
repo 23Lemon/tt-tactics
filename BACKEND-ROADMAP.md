@@ -192,4 +192,4 @@
 - [x] 文档同步第 8 批已合并（#47），明确第 10 批运行路径、权限、依赖与备份/告警扩展接口，提供实机 Docker 复现指南。
 
 **第 9 批边界与未验证项**：
-- 本机未安装 Docker Engine 与 Caddy，因此实机容器构建/运行、实机 Caddy 自动 HTTPS、真实 Resend API 发信与公网生产切换均未在本机执行，留待维护者在目标机器按 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 独立验证并授权推进第 10 批。
+- 本机未安装 Docker Engine，因此实机容器构建/运行、公网自动 HTTPS、真实 Resend API 发信与生产环境切换均未在本机执行，留待维护者在目标机器按 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 独立验证并授权推进第 10 批（本地回环 Caddy `bind 127.0.0.1` 适配与同源浏览器回归已使用本机临时工具核验）。

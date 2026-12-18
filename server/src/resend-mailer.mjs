@@ -78,6 +78,7 @@ export function createResendMailer({
   sleep = defaultSleep,
   onEvent = null,
   minRequestIntervalMs = DEFAULT_MIN_REQUEST_INTERVAL_MS,
+  maxInlineRetryAfterMs = MAX_INLINE_RETRY_AFTER_MS,
   baseRetryBackoffMs = 300,
   alertDedupWindowMs = DEFAULT_ALERT_DEDUP_WINDOW_MS,
 } = {}) {
@@ -101,7 +102,8 @@ export function createResendMailer({
   const brandName = mailConfig.brandName || DEFAULT_MAIL_BRAND_NAME
   const siteUrl = mailConfig.siteUrl || expectedOrigin || ""
 
-  let lastRequestAt = 0
+  let pacingChain = Promise.resolve()
+  let nextAllowedAt = 0
 
   function emitSafeEvent(details) {
     if (typeof onEvent !== "function") return
@@ -301,14 +303,19 @@ export function createResendMailer({
     )
   }
 
-  async function paceRequest() {
-    if (minRequestIntervalMs <= 0) return
-    const currentTime = now()
-    const elapsed = currentTime - lastRequestAt
-    if (lastRequestAt > 0 && elapsed >= 0 && elapsed < minRequestIntervalMs) {
-      await sleep(minRequestIntervalMs - elapsed)
-    }
-    lastRequestAt = now()
+  function paceRequest() {
+    if (minRequestIntervalMs <= 0) return Promise.resolve()
+    const slot = pacingChain.then(async () => {
+      const currentTime = now()
+      const waitMs = Math.max(0, nextAllowedAt - currentTime)
+      if (waitMs > 0) {
+        await sleep(waitMs)
+      }
+      const afterWait = now()
+      nextAllowedAt = Math.max(afterWait, nextAllowedAt) + minRequestIntervalMs
+    })
+    pacingChain = slot.catch(() => {})
+    return slot
   }
 
   async function sendOnce({ payload, idempotencyKey }) {
@@ -320,6 +327,7 @@ export function createResendMailer({
     try {
       const response = await fetchImpl(apiEndpoint, {
         method: "POST",
+        redirect: "manual",
         headers: {
           Authorization: `Bearer ${mailConfig.apiKey}`,
           "Content-Type": "application/json",
@@ -328,6 +336,17 @@ export function createResendMailer({
         body: JSON.stringify(payload),
         signal: controller.signal,
       })
+
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+        return {
+          ok: false,
+          status: response.status || 302,
+          redirected: true,
+          retryAfterSeconds: null,
+          timedOut: false,
+          uncertainNetwork: false,
+        }
+      }
 
       let responseJson = null
       try {
@@ -346,16 +365,20 @@ export function createResendMailer({
       return {
         ok: false,
         status: response.status,
+        redirected: false,
         retryAfterSeconds,
         timedOut: false,
+        uncertainNetwork: false,
       }
     } catch (error) {
       const timedOut = error?.name === "AbortError" || controller.signal.aborted
       return {
         ok: false,
         status: null,
+        redirected: false,
         retryAfterSeconds: null,
         timedOut,
+        uncertainNetwork: true,
       }
     } finally {
       clearTimeout(timer)
@@ -479,6 +502,7 @@ export function createResendMailer({
 
       let lastResult = null
       let attempts = 0
+      let hadUncertainNetworkOutcome = false
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         attempts += 1
@@ -507,6 +531,15 @@ export function createResendMailer({
           return { ok: true, deduplicated: false, id: result.providerMessageId || null }
         }
 
+        if (result.uncertainNetwork || result.status === null) {
+          hadUncertainNetworkOutcome = true
+        }
+
+        // Never follow redirects or retry 3xx responses.
+        if (result.redirected) {
+          break
+        }
+
         const isRateLimit = result.status === 429
         const isTransientHttp = result.status !== null && result.status >= 500
         const isNetworkOrTimeout = result.status === null
@@ -514,16 +547,24 @@ export function createResendMailer({
 
         if (!canRetry) break
 
-        const backoffMs = isRateLimit && result.retryAfterSeconds
-          ? Math.min(result.retryAfterSeconds * 1000, MAX_INLINE_RETRY_AFTER_MS)
-          : Math.min(baseRetryBackoffMs * 2 ** attempt, MAX_INLINE_RETRY_AFTER_MS)
+        // Never truncate a long Retry-After to retry early! If Retry-After exceeds inline wait budget,
+        // stop retrying immediately and surface the full Retry-After to the caller.
+        if (isRateLimit && result.retryAfterSeconds !== null) {
+          const requestedWaitMs = result.retryAfterSeconds * 1000
+          if (requestedWaitMs > maxInlineRetryAfterMs) {
+            break
+          }
+          await sleep(requestedWaitMs)
+          continue
+        }
+
+        const backoffMs = Math.min(baseRetryBackoffMs * 2 ** attempt, maxInlineRetryAfterMs)
         await sleep(backoffMs)
       }
 
-      // Conservative accounting: if the final attempt timed out (ambiguous whether Resend accepted it),
-      // count it against quota to stay safely under Resend free-tier cap; on definitive HTTP 4xx/429/5xx
-      // rejection where Resend did not accept the message, release the reservation cleanly.
-      const ambiguousTimeout = Boolean(lastResult?.timedOut && lastResult?.status === null)
+      // Conservative accounting: if ANY attempt had an uncertain network outcome (timeout / AbortError /
+      // transport reset after sending), Resend may have already accepted the request, so we MUST count
+      // it against daily/monthly quota even if a subsequent retry got 429 or 5xx.
       const status = lastResult?.status ?? null
 
       let errorCode = "MAIL_PROVIDER_UNAVAILABLE"
@@ -532,7 +573,12 @@ export function createResendMailer({
       let retryAfterSeconds = lastResult?.retryAfterSeconds ?? null
       let retryable = true
 
-      if (status === 429) {
+      if (lastResult?.redirected) {
+        errorCode = "MAIL_REDIRECT_BLOCKED"
+        httpStatus = 503
+        retryable = false
+        publicMessage = "邮件发送通道响应异常，已拒绝重定向以防内容泄露。"
+      } else if (status === 429) {
         errorCode = "MAIL_RATE_LIMITED"
         httpStatus = 429
         retryAfterSeconds = retryAfterSeconds ?? 10
@@ -547,7 +593,7 @@ export function createResendMailer({
         httpStatus = 503
         retryable = false
         publicMessage = "邮件投递请求被拒绝，请稍后重试或联系管理员。"
-      } else if (ambiguousTimeout) {
+      } else if (lastResult?.timedOut) {
         errorCode = "MAIL_TIMEOUT"
         httpStatus = 503
         publicMessage = "邮件发送超时，请稍后检查收件箱或重试。"
@@ -558,7 +604,7 @@ export function createResendMailer({
         dayKey: reservation.dayKey,
         monthKey: reservation.monthKey,
         status: "failed",
-        consumeQuota: ambiguousTimeout,
+        consumeQuota: hadUncertainNetworkOutcome,
         attemptCount: attempts,
         httpStatus: status,
         errorCode,

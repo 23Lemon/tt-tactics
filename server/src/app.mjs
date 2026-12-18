@@ -1472,7 +1472,7 @@ export function createApp({
       const rawResetToken = decodeURIComponent(pathname.slice("/api/auth/reset-password/".length)).trim()
       if (!rawCallback && expectedOrigin && rawResetToken) {
         const redirectTarget = new URL("/", expectedOrigin)
-        redirectTarget.searchParams.set("resetToken", rawResetToken)
+        redirectTarget.hash = `resetToken=${encodeURIComponent(rawResetToken)}`
         applyPrivateHeaders(c)
         return c.redirect(redirectTarget.toString(), 302)
       }

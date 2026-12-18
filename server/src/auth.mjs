@@ -30,6 +30,7 @@ import {
   REVOCATION_KIND,
   RevocationLedgerError,
   deriveSiblingLedgerPath,
+  mustRequireExistingRevocationLedger,
   openRevocationLedger,
   syncMainDbLedgerStateTx,
   verifyAndReplayRevocationLedger,
@@ -260,20 +261,16 @@ export function createAuthService({
       throw new RevocationLedgerError("INVALID_LEDGER_PATH", "无法确定独立持久撤销记录文件路径。")
     }
 
-    // Fail closed if main DB already recorded a ledger sync binding but the ledger file is missing!
-    const existingSync = db
-      .select({ ledgerId: ledgerSyncState.ledgerId })
-      .from(ledgerSyncState)
-      .where(eq(ledgerSyncState.singleton, 1))
-      .get()
-    const mustExist =
-      Boolean(requireExistingRevocationLedger || authConfig.requireExistingRevocationLedger) ||
-      Boolean(existingSync)
+    // Fail closed if production steady-state requires existing ledger, OR if main DB already has
+    // a ledger sync binding or any existing user/session/business data while the ledger file is missing!
+    const mustExist = mustRequireExistingRevocationLedger(db, authConfig, {
+      forceRequireExisting: Boolean(requireExistingRevocationLedger),
+    })
 
     if (mustExist && !fs.existsSync(resolvedLedgerPath)) {
       throw new RevocationLedgerError(
         "LEDGER_MISSING",
-        "未找到独立持久撤销记录文件（主库已绑定历史撤销记录或已启用恢复强制校验），拒绝开放访问。",
+        "未找到独立持久撤销记录文件（生产强制校验或主库已存在数据，禁止静默重建），拒绝开放访问。",
       )
     }
 
@@ -345,8 +342,10 @@ export function createAuthService({
   }
 
   function buildResetPasswordActionUrl(token) {
+    // Use URL fragment (#resetToken=...) so the browser NEVER transmits the reset token
+    // in HTTP request URIs, reverse-proxy access/error logs, or Referer headers.
     const target = new URL("/", authConfig.appOrigin)
-    target.searchParams.set("resetToken", String(token ?? ""))
+    target.hash = `resetToken=${encodeURIComponent(String(token ?? ""))}`
     return target.toString()
   }
 

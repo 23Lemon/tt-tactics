@@ -12,7 +12,7 @@
 - [ ] 已购置并完成正式域名 DNS 解析，指向目标轻量云服务器。
 - [ ] 已基于 [deploy/caddy/Caddyfile.production.template](caddy/Caddyfile.production.template) 在宿主机 `/srv/tt-tactics/caddy/` 生成正式配置并同步至 `/etc/caddy/Caddyfile`。
 - [ ] 已以 `caddy` 服务用户（而非 `root`）通过 `caddy validate`，并平滑 `reload` 完成自动 HTTPS 证书签发。
-- [ ] 已确认 HTTPS 生效、HTTP 自动跳转 HTTPS、HSTS、`X-Frame-Options: DENY`、`Permissions-Policy` 与 `/admin*` 防缓存/防索引响应头生效，且 `/api/*` 反代传递 `X-Real-IP {remote_host}` 并剥离客户端伪造的 `X-Forwarded-Host`。
+- [ ] 已确认 HTTPS 生效、HTTP 自动跳转 HTTPS、HSTS、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy`、Caddy 日志脱敏过滤器（屏蔽 `token`/`resetToken`/`Cookie`/`Authorization`/`Referer`/`Location`）与 `/admin*` 防缓存/防索引响应头生效，且 `/api/*` 反代传递 `X-Real-IP {remote_host}` 并剥离客户端伪造的 `X-Forwarded-Host`。
 - [ ] 已确认未启用 HTTPS 前不放开 `/api/*` 与用户登录。
 
 ### 2. 生产环境变量、运行模式与密钥安全
@@ -22,15 +22,15 @@
 - [ ] `HOST=127.0.0.1`（严禁 `0.0.0.0`），`TRUST_PROXY=loopback`，确认宿主机公网监听检查中无 `0.0.0.0:3001`。
 - [ ] `APP_ORIGIN` 已设为正式精确 `https://<正式域名>`（无路径、无尾斜杠、非 IP、非回环、非占位域名），与浏览器访问源严格同源。
 - [ ] `ADMIN_USER_IDS` 仅包含已核对的服务端稳定管理员用户 ID，并已完成 TOTP 双因素绑定与恢复码离线保管。
-- [ ] `DB_PATH` 与 `REVOCATION_LEDGER_PATH` 显式指向宿主机 `/srv/tt-tactics/data/` 下**不同文件**，宿主机目录权限 `0750` 且属主与容器非 root `APP_UID:APP_GID` 对齐，禁止全局可写。
+- [ ] `DB_PATH` 与 `REVOCATION_LEDGER_PATH` 显式指向宿主机 `/srv/tt-tactics/data/` 下**不同文件**，宿主机目录权限 `0750` 且属主与容器非 root `APP_UID:APP_GID` 对齐，禁止全局可写；全新空库首次启动可临时使用 `REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true` 创建并绑定账本，初始化完成后立即移除该变量（生产常态默认强制要求账本已存在，且已有数据的主库绝不允许静默重建账本）。
 - [ ] `BACKUP_DIR=/srv/tt-tactics/backups` 与独立于备份卷的状态目录 `/srv/tt-tactics/logs/backup-status`（容器内单独只读挂载为 `/srv/tt-tactics/backup-status:ro`，`BACKUP_STATUS_PATH=/srv/tt-tactics/backup-status/backup-status.json`）已分别挂载，确保备份卷只读/满盘时热备脚本仍可写入 `status: "failed"` 并供 `/admin` 立即读取。
 - [ ] 已明确并接受**双卷同时故障限制**：若备份卷（`/srv/tt-tactics/backups`）与独立状态目录（`/srv/tt-tactics/logs/backup-status`）同时不可写或损坏，`/admin` 无法从磁盘读取到更新后的失败状态（将暂留旧状态直至状态卷恢复）；此时须依赖热备脚本非零退出（`exit 1`）与 `sqlite-hot-backup` / `sqlite-backup-status-write` 双告警及时介入。
 
 ### 3. 外部服务与第 10 批运行接口核对
-- [ ] **Resend 真实发信（生产必需）**：已在 Resend 完成正式发信域名 SPF/DKIM 验证，`MAIL_PROVIDER=resend`、`RESEND_API_KEY` 为真实非占位密钥、`MAIL_FROM` 为已验证正式域名地址（禁止 `resend.dev`）、`MAIL_BRAND_NAME` 与 `MAIL_SITE_URL`（等于 `APP_ORIGIN`）已核对、`MAIL_DAILY_LIMIT=90` / `MAIL_MONTHLY_LIMIT=2700` 保守限额保护已启用。
+- [ ] **Resend 真实发信（生产必需）**：已在 Resend 完成正式发信域名 SPF/DKIM 验证，已显式配置 `MAIL_PROVIDER=resend`、`RESEND_API_KEY` 为真实高熵非占位密钥、`MAIL_FROM` 为已验证正式域名地址（禁止 `resend.dev`）、`MAIL_BRAND_NAME` 与 `MAIL_SITE_URL`（等于 `APP_ORIGIN`）已核对、`MAIL_DAILY_LIMIT=90`（硬上限 `100`）/ `MAIL_MONTHLY_LIMIT=2700`（硬上限 `3000`）保守限额保护已启用。
 - [ ] **加密异地 30 天备份接口（可选另行授权）**：如需启用，须按 `server/src/backup-offsite.mjs` 契约接入目标存储适配器并独立离线保管 ≥ 32 字节加密密钥。
 - [ ] **六类去重告警接口（可选另行授权）**：如需启用，须按 `server/src/alerts.mjs` 契约（`downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`）接入通知通道（默认支持本地 `ALERT_LOG_PATH` JSONL 与 `ALERT_STATE_PATH` 冷却去重状态）。
-- [ ] **宿主机依赖与权限已就绪**：已安装 Docker Engine + Compose v2、Caddy v2、Node.js ≥ 22.13（宿主机定时热备脚本使用）与 `flock`；`/srv/tt-tactics/releases/web` 与 `/srv/tt-tactics/web` 软链接对 `caddy` 用户可读（目录 `0755`、文件 `0644`）。
+- [ ] **宿主机依赖与权限已就绪**：已安装 Docker Engine + Compose v2、Caddy v2、Node.js ≥ 22.13（宿主机定时热备脚本使用）与 `flock`；`/srv/tt-tactics`（建议 `0751`/`0755` 或同组 `0750`）、`/srv/tt-tactics/releases/web` 与 `/srv/tt-tactics/web` 软链接对 `caddy` 服务用户具备遍历与只读权限（目录 `0755`、文件 `0644`，无全局写）。
 
 ### 4. 发布前自动化检查与实机封闭演练核对
 - [ ] 目标合并提交的 GitHub Actions 构建工作流（`.github/workflows/independent-site-build.yml`）全绿。
@@ -102,4 +102,5 @@
 6. **回滚后必检项**：
    - 核对容器健康检查通过，启动重放无报错。
    - 核验恢复后：旧已注销账号不可登录/会话失效、旧已停用账号仍保持停用、普通撤销会话不可复活、存活账号数据完整。
+   - **邮件额度对账（必做）**：由于 `mail_quota_counters` 位于主业务库，主库回退会同步回退本地当日/当月已发计数；重新放开流量前须核对 Resend 控制台当日/当月实际发送量，必要时临时调低 `MAIL_DAILY_LIMIT` / `MAIL_MONTHLY_LIMIT` 以防超出免费套餐 `100/日`、`3000/月` 上限。
    - 立即补跑一次在线热备并确认 `/admin` 显示最新热备状态正常；若失败则立即排查并响应告警。

@@ -23,7 +23,9 @@ export const MAIL_PROVIDERS = Object.freeze(["mock", "resend"])
 export const DEFAULT_MAIL_BRAND_NAME = "乒乓球发接发技战术平台"
 export const DEFAULT_RESEND_API_BASE_URL = "https://api.resend.com"
 export const DEFAULT_RESEND_DAILY_LIMIT = 90
+export const MAX_RESEND_FREE_DAILY_LIMIT = 100
 export const DEFAULT_RESEND_MONTHLY_LIMIT = 2700
+export const MAX_RESEND_FREE_MONTHLY_LIMIT = 3000
 export const DEFAULT_MAIL_TIMEOUT_MS = 8000
 export const DEFAULT_MAIL_MAX_RETRIES = 2
 
@@ -52,8 +54,15 @@ const FORBIDDEN_RESEND_KEY_PATTERNS = [
   /changeme/i,
   /replace[-_ ]?with/i,
   /your[-_ ]?(?:api[-_ ]?)?key/i,
-  /^re_x+$/i,
-  /^re_0+$/i,
+  /mock/i,
+  /fake/i,
+  /dummy/i,
+  /sample/i,
+  /example/i,
+  /^re_test/i,
+  /^re_dev/i,
+  /^re_demo/i,
+  /^re_(.)\1+$/i,
 ]
 
 const FORBIDDEN_PROD_HOST_SUFFIXES = [
@@ -186,13 +195,26 @@ export function resolveRuntimeMode(env = process.env) {
 
 export function resolveMailConfig(env = process.env, { runtimeMode = DEFAULT_RUNTIME_MODE, appOrigin = null } = {}) {
   const rawProvider = String(env.MAIL_PROVIDER ?? "").trim().toLowerCase()
-  const provider = rawProvider || (runtimeMode === "production" ? "resend" : "mock")
-  if (!VALID_MAIL_PROVIDERS.has(provider)) {
-    throw new Error("MAIL_PROVIDER must be one of: mock, resend.")
+
+  if (runtimeMode === "production") {
+    if (!rawProvider) {
+      throw new Error("Production mode requires explicit MAIL_PROVIDER=resend (implicit default is disabled).")
+    }
+    if (rawProvider !== "resend") {
+      throw new Error("Production mode requires MAIL_PROVIDER=resend and forbids mock email delivery.")
+    }
+  } else {
+    if (rawProvider && !VALID_MAIL_PROVIDERS.has(rawProvider)) {
+      throw new Error("MAIL_PROVIDER must be one of: mock, resend.")
+    }
+    if (rawProvider === "resend") {
+      throw new Error(
+        "Non-production modes (development/closed-test) only allow MAIL_PROVIDER=mock to prevent accidental external Resend delivery.",
+      )
+    }
   }
-  if (runtimeMode === "production" && provider !== "resend") {
-    throw new Error("Production mode requires MAIL_PROVIDER=resend and forbids mock email delivery.")
-  }
+
+  const provider = runtimeMode === "production" ? "resend" : "mock"
 
   const rawBrand = String(env.MAIL_BRAND_NAME ?? DEFAULT_MAIL_BRAND_NAME).trim()
   if (!rawBrand || rawBrand.length > 64 || /[\r\n\0]/.test(rawBrand)) {
@@ -225,12 +247,12 @@ export function resolveMailConfig(env = process.env, { runtimeMode = DEFAULT_RUN
 
   const dailyLimit = parseBoundedInt(env.MAIL_DAILY_LIMIT, DEFAULT_RESEND_DAILY_LIMIT, {
     min: 1,
-    max: 100_000,
+    max: MAX_RESEND_FREE_DAILY_LIMIT,
     label: "MAIL_DAILY_LIMIT",
   })
   const monthlyLimit = parseBoundedInt(env.MAIL_MONTHLY_LIMIT, DEFAULT_RESEND_MONTHLY_LIMIT, {
     min: 1,
-    max: 1_000_000,
+    max: MAX_RESEND_FREE_MONTHLY_LIMIT,
     label: "MAIL_MONTHLY_LIMIT",
   })
   if (dailyLimit > monthlyLimit) {
@@ -264,39 +286,27 @@ export function resolveMailConfig(env = process.env, { runtimeMode = DEFAULT_RUN
   }
 
   const apiKey = String(env.RESEND_API_KEY ?? "").trim()
+  const keyBody = apiKey.startsWith("re_") ? apiKey.slice(3) : ""
   if (
     !apiKey ||
-    !apiKey.startsWith("re_") ||
-    apiKey.length < 16 ||
-    /\s/.test(apiKey) ||
+    !/^re_[A-Za-z0-9_-]{16,128}$/.test(apiKey) ||
+    new Set(keyBody).size < 8 ||
     FORBIDDEN_RESEND_KEY_PATTERNS.some((pattern) => pattern.test(apiKey))
   ) {
-    throw new Error("RESEND_API_KEY must be a valid non-placeholder Resend API key starting with re_.")
+    throw new Error("RESEND_API_KEY must be a valid high-entropy non-placeholder Resend API key starting with re_.")
   }
 
   const parsedFrom = extractEmailAddress(String(env.MAIL_FROM ?? ""))
   if (!parsedFrom) {
     throw new Error("MAIL_FROM must be a valid sender email address when MAIL_PROVIDER=resend.")
   }
-  if (runtimeMode === "production" && !isProductionMailDomainAllowed(parsedFrom.domain)) {
+  if (!isProductionMailDomainAllowed(parsedFrom.domain)) {
     throw new Error("MAIL_FROM must use a verified non-sandbox official domain in production (resend.dev and local/placeholder domains are forbidden).")
   }
 
   const rawApiBase = String(env.RESEND_API_BASE_URL ?? DEFAULT_RESEND_API_BASE_URL).trim().replace(/\/+$/, "")
-  if (runtimeMode === "production") {
-    if (rawApiBase !== DEFAULT_RESEND_API_BASE_URL) {
-      throw new Error("RESEND_API_BASE_URL must remain https://api.resend.com in production.")
-    }
-  } else {
-    let parsedBase
-    try {
-      parsedBase = new URL(rawApiBase)
-    } catch {
-      throw new Error("RESEND_API_BASE_URL must be a valid http(s) URL.")
-    }
-    if (parsedBase.protocol !== "https:" && parsedBase.protocol !== "http:") {
-      throw new Error("RESEND_API_BASE_URL must use http or https.")
-    }
+  if (rawApiBase !== DEFAULT_RESEND_API_BASE_URL) {
+    throw new Error("RESEND_API_BASE_URL must remain https://api.resend.com in production.")
   }
 
   return {
@@ -348,6 +358,7 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
       cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
       revocationLedgerPath: null,
       requireExistingRevocationLedger: false,
+      allowRevocationLedgerBootstrap: false,
       mail: resolveMailConfig(env, { runtimeMode, appOrigin: null }),
     }
   }
@@ -452,7 +463,26 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     throw new Error("REVOCATION_LEDGER_PATH must be independent from DB_PATH.")
   }
 
-  const requireExistingRevocationLedger = isTruthyFlag(env.REVOCATION_LEDGER_REQUIRE_EXISTING)
+  const rawRequireExisting = String(env.REVOCATION_LEDGER_REQUIRE_EXISTING ?? "").trim().toLowerCase()
+  const allowRevocationLedgerBootstrap = isTruthyFlag(env.REVOCATION_LEDGER_ALLOW_BOOTSTRAP)
+  if (rawRequireExisting === "true" && allowRevocationLedgerBootstrap) {
+    throw new Error(
+      "REVOCATION_LEDGER_REQUIRE_EXISTING=true cannot be combined with REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true.",
+    )
+  }
+
+  let requireExistingRevocationLedger
+  if (runtimeMode === "production") {
+    if (rawRequireExisting === "false" && !allowRevocationLedgerBootstrap) {
+      throw new Error(
+        "Production mode requires an existing revocation ledger by default; initial creation on a brand-new empty DB must explicitly set REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true.",
+      )
+    }
+    requireExistingRevocationLedger = !allowRevocationLedgerBootstrap
+  } else {
+    requireExistingRevocationLedger = rawRequireExisting === "true"
+  }
+
   const mail = resolveMailConfig(env, { runtimeMode, appOrigin })
 
   return {
@@ -474,6 +504,7 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     cleanupIntervalMs,
     revocationLedgerPath,
     requireExistingRevocationLedger,
+    allowRevocationLedgerBootstrap,
     mail,
   }
 }

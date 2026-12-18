@@ -10,6 +10,7 @@ import { ledgerSyncState } from "./db/schema.mjs"
 import {
   RevocationLedgerError,
   deriveSiblingLedgerPath,
+  mustRequireExistingRevocationLedger,
   openRevocationLedger,
   verifyAndReplayRevocationLedger,
 } from "./revocation-ledger.mjs"
@@ -35,6 +36,10 @@ export function startServer(options = {}) {
       options.requireExistingRevocationLedger !== undefined
         ? String(Boolean(options.requireExistingRevocationLedger))
         : process.env.REVOCATION_LEDGER_REQUIRE_EXISTING,
+    REVOCATION_LEDGER_ALLOW_BOOTSTRAP:
+      options.allowRevocationLedgerBootstrap !== undefined
+        ? String(Boolean(options.allowRevocationLedgerBootstrap))
+        : process.env.REVOCATION_LEDGER_ALLOW_BOOTSTRAP,
     TRASH_RETENTION_SECONDS:
       options.trashRetentionSeconds !== undefined
         ? String(options.trashRetentionSeconds)
@@ -135,17 +140,11 @@ export function startServer(options = {}) {
           (options.db && !options.dbPath && !process.env.DB_PATH && !process.env.REVOCATION_LEDGER_PATH
             ? deriveSiblingLedgerPath(effectiveDbPath)
             : revocationLedgerPath)
-        const existingSync = db
-          .select({ ledgerId: ledgerSyncState.ledgerId })
-          .from(ledgerSyncState)
-          .where(eq(ledgerSyncState.singleton, 1))
-          .get()
-        const mustExist =
-          Boolean(initialAuthConfig.requireExistingRevocationLedger) || Boolean(existingSync)
+        const mustExist = mustRequireExistingRevocationLedger(db, initialAuthConfig)
         if (mustExist && !fs.existsSync(ledgerTarget)) {
           throw new RevocationLedgerError(
             "LEDGER_MISSING",
-            "未找到独立持久撤销记录文件，恢复后校验阻断启动，拒绝开放访问。",
+            "未找到独立持久撤销记录文件（生产强制校验或主库已存在数据，禁止静默重建），拒绝开放访问。",
           )
         }
         ownedLedger = openRevocationLedger({

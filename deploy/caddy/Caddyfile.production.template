@@ -4,17 +4,59 @@
 # 2. 修改 /etc/caddy/Caddyfile 后须以 caddy 服务用户执行 `caddy validate` 再 `reload`，避免日志属主异常。
 # 3. /srv/tt-tactics/web 建议通过 deploy/scripts/switch-web-release.sh 维护为指向 /srv/tt-tactics/releases/web/<release> 的原子软链接。
 # 4. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
+{
+	# 全局错误/运行日志同样脱敏，防止上游异常或代理失败时把重置/验证令牌写入默认错误日志
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "((?:[?&](?:token|resetToken)=)|(?:/api/auth/reset-password/))[^&#/?]+" "${1}REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+				resp_headers>Set-Cookie delete
+				resp_headers>Location delete
+			}
+		}
+	}
+}
 
 {$SITE_DOMAIN} {
 	encode zstd gzip
+
+	# 访问日志脱敏：单条正则同时覆盖路径型 /api/auth/reset-password/<token> 与查询串 token/resetToken，并删除敏感头
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "((?:[?&](?:token|resetToken)=)|(?:/api/auth/reset-password/))[^&#/?]+" "${1}REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+				resp_headers>Set-Cookie delete
+				resp_headers>Location delete
+			}
+		}
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
-		Referrer-Policy "strict-origin-when-cross-origin"
+		# 全站 no-referrer：杜绝任何重置/验证链接明文经 Referer 传播至同源日志或外部第三方（如 3D 实验室）
+		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
+	}
+
+	# 上游异常统一返回脱敏响应，不回显请求 URI、查询串或敏感头
+	handle_errors {
+		header {
+			Cache-Control "no-store"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+		}
+		respond "{err.status_code}" {err.status_code}
 	}
 
 	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器（传递真实 TCP 对端 IP 并剔除客户端伪造的 X-Forwarded-Host）
@@ -67,6 +109,12 @@
 		@static_bad_method not method GET HEAD
 		respond @static_bad_method 405 {
 			close
+		}
+
+		@has_reset_token query resetToken=*
+		header @has_reset_token {
+			Cache-Control "private, no-store"
+			Referrer-Policy "no-referrer"
 		}
 
 		@no_cache path / /index.html /sw.js /build-meta.json
