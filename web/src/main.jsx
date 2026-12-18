@@ -1,8 +1,8 @@
 import { Suspense, lazy } from "react"
 import { createRoot } from "react-dom/client"
 import "../../app/globals.css"
-import "./web-app.css"
 import WebApp from "./web-app.jsx"
+import "./web-app.css"
 import { registerWebServiceWorker } from "./pwa.mjs"
 
 const AdminPage = lazy(() => import("./admin-page.jsx"))

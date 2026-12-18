@@ -7,12 +7,21 @@
  *   - Warm Beige (#f7efdd / #6e4e1c): conditional options
  *   - Red (#a83b32 / #fdf1ef): errors & delete confirmation only
  */
+:root {
+  --rally-amber: #85500d;
+  --rally-amber-soft: #fdf5e6;
+  --rally-warm-bg: #f7efdd;
+  --rally-warm-ink: #6e4e1c;
+  --rally-danger: #a83b32;
+  --rally-danger-bg: #fdf1ef;
+  --rally-danger-line: #d98e86;
+}
 .rally-app {
   min-height: 100dvh;
   max-width: 100%;
   overflow-x: clip;
-  background: var(--rally-soft);
-  color: var(--rally-ink);
+  background: var(--rally-soft, #f6f8f6);
+  color: var(--rally-ink, #20352d);
   font-size: 14px;
   font-weight: 400;
   line-height: 1.5;
@@ -23,7 +32,7 @@
   --rally-warm-ink: #6e4e1c;
   --rally-danger: #a83b32;
   --rally-danger-bg: #fdf1ef;
-  --rally-danger-line: #e4b6b0;
+  --rally-danger-line: #d98e86;
 }
 .rally-app strong,
 .rally-app b,
@@ -1046,43 +1055,71 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   gap: 6px;
   min-height: 44px;
   padding: 8px 14px;
-  border: 1px solid var(--rally-line);
-  background: var(--rally-paper);
-  color: var(--rally-ink);
+  border: 1.5px solid var(--rally-control-border, #788f83);
+  background: var(--rally-paper, #ffffff);
+  color: var(--rally-ink, #20352d);
   border-radius: 8px;
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 .rally-button:hover:not(:disabled) {
-  background: var(--rally-soft);
+  background: var(--rally-selected, #e7efe9);
+  border-color: var(--rally-accent, #2c5b49);
+}
+.rally-button:active:not(:disabled) {
+  background: var(--rally-selected, #e7efe9);
+  transform: scale(0.99);
+}
+.rally-button:disabled {
+  opacity: 1;
+  background: var(--rally-disabled-bg, #e2eae5);
+  border-color: var(--rally-disabled-border, #a8bbb0);
+  color: var(--rally-disabled-ink, #465850);
+  cursor: not-allowed;
 }
 .rally-button.primary {
-  background: var(--rally-accent);
-  border-color: var(--rally-accent);
-  color: #fff;
+  background: var(--rally-accent, #2c5b49);
+  border-color: var(--rally-accent, #2c5b49);
+  color: #ffffff;
 }
 .rally-button.primary:hover:not(:disabled) {
-  background: #23493a;
+  background: var(--rally-accent-hover, #214839);
+  border-color: var(--rally-accent-hover, #214839);
+}
+.rally-button.primary:active:not(:disabled) {
+  background: var(--rally-accent-active, #19382c);
+  border-color: var(--rally-accent-active, #19382c);
 }
 .rally-button.primary:disabled {
-  opacity: 0.48;
+  opacity: 1;
+  background: var(--rally-primary-disabled-bg, #dce6e0);
+  border-color: var(--rally-primary-disabled-border, #96ada0);
+  color: var(--rally-primary-disabled-ink, #354e43);
+  cursor: not-allowed;
+}
+.rally-button:focus-visible,
+.rally-link-button:focus-visible {
+  outline: 3px solid var(--rally-focus-ring, #0f766e);
+  outline-offset: 2px;
 }
 .rally-link-button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-height: 36px;
-  padding: 4px 0;
+  padding: 4px 2px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--rally-accent);
+  color: var(--rally-accent, #2c5b49);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
 .rally-link-button.is-muted {
-  color: var(--rally-muted);
+  color: var(--rally-muted, #506259);
   font-weight: 400;
 }
 .rally-segments {
