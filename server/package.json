@@ -9,9 +9,11 @@
   "scripts": {
     "start": "node src/index.mjs",
     "test": "node --test test/*.test.mjs",
+    "migrate": "node scripts/migrate.mjs",
     "sim:auth": "node scripts/local-auth-sim.mjs",
     "backup:run": "node scripts/run-backup.mjs",
-    "verify:restore": "node scripts/verify-restore.mjs"
+    "verify:restore": "node scripts/verify-restore.mjs",
+    "verify:closed": "node scripts/closed-e2e-verify.mjs"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.30",

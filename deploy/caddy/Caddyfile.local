@@ -13,10 +13,13 @@
 http://{$CADDY_LISTEN_ADDR:127.0.0.1:18799} {
 	encode zstd gzip
 
-	# 同源反代全部 /api 与 /api/* 请求至本机回环后端（保留 Origin / Cookie / Set-Cookie）
+	# 同源反代全部 /api 与 /api/* 请求至本机回环后端（保留 Origin / Cookie / Set-Cookie，并消除伪造代理头）
 	@api path /api /api/*
 	handle @api {
-		reverse_proxy {$API_UPSTREAM:127.0.0.1:3001}
+		reverse_proxy {$API_UPSTREAM:127.0.0.1:3001} {
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-Host
+		}
 	}
 
 	# /admin/* 子路径规范重定向至 /admin，并强制禁缓存与禁索引头
@@ -60,9 +63,13 @@ http://{$CADDY_LISTEN_ADDR:127.0.0.1:18799} {
 		respond @static_bad_method 405 {
 			close
 		}
-		header X-Content-Type-Options "nosniff"
+		header {
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "strict-origin-when-cross-origin"
+		}
 
-		@no_cache path / /index.html /sw.js
+		@no_cache path / /index.html /sw.js /build-meta.json
 		header @no_cache Cache-Control "no-cache"
 
 		@assets path /web-assets/*

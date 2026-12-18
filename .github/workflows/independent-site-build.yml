@@ -1,6 +1,6 @@
 name: Independent Site Build and Verification
 
-# 治理约束：本工作流仅执行自动化构建、测试、恢复演练与配置审计；
+# 治理约束：本工作流仅执行自动化构建、测试、封闭联测、恢复演练与镜像构建校验；
 # 严禁在此工作流中执行生产部署、镜像推送到生产或自动回滚（须由维护者人工批准）。
 
 on:
@@ -39,15 +39,22 @@ jobs:
         run: npm test
 
       - name: Build independent site static frontend (web/dist)
+        env:
+          APP_VERSION: ci-${{ github.sha }}
+          GIT_SHA: ${{ github.sha }}
         run: npm run build:web
 
-      - name: Run server test suite (Batches 1-8)
+      - name: Run server test suite (Batches 1-9)
         working-directory: server
         run: npm test
 
       - name: Run local auth simulation
         working-directory: server
         run: npm run sim:auth
+
+      - name: Run closed-test real HTTP E2E verification
+        working-directory: server
+        run: npm run verify:closed
 
       - name: Run SQLite hot-backup restore & anti-resurrection drill
         working-directory: server
@@ -56,5 +63,17 @@ jobs:
       - name: Run web full-stack & E2E tests
         run: npm run test:web
 
-      - name: Validate Docker image build (build-only, never push or deploy)
-        run: docker build -f server/Dockerfile -t tt-tactics-server:ci-verify .
+      - name: Validate Docker image build and closed-container E2E (build-only, never push or deploy)
+        run: |
+          docker build -f server/Dockerfile \
+            --build-arg APP_VERSION="ci-${GITHUB_SHA::12}" \
+            --build-arg GIT_SHA="${GITHUB_SHA::12}" \
+            -t tt-tactics-server:ci-verify .
+          docker run --rm \
+            --read-only \
+            --user 1000:1000 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            tt-tactics-server:ci-verify \
+            node scripts/closed-e2e-verify.mjs

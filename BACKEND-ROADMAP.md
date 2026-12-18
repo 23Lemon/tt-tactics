@@ -1,6 +1,6 @@
-# 独立自托管后端八批串行路线图与验收标准
+# 独立自托管后端串行路线图与验收标准
 
-本路线图定义独立自托管站从骨架搭建到上线前联测的 **8 个串行批次**。每批须独立完成开发、交叉复核、测试验证并通过 PR 合入 `main` 后，再开启下一批；研发阶段仅做本地模拟验证，真实线上发布须另行核验与授权。
+本路线图定义独立自托管站从骨架搭建、生产适配到上线前联测的 **串行批次**（原第 1–8 批已全部合入 `main`，第 9 批完成独立站生产适配，第 10 批为实机部署与人工批准上线）。每批须独立完成开发、交叉复核、测试验证并通过 PR 合入 `main` 后，再开启下一批；研发阶段仅做本地模拟验证，真实线上发布须另行核验与授权。
 
 整体技术方案见 [BACKEND-PLAN.md](BACKEND-PLAN.md)，部署与运维规范见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -17,7 +17,9 @@
 | 第 5 批 | 离线缓存、实战持久排队补传、退出/过期保护与源删恢复 | 已合并（#44） | 无新增外部服务 |
 | 第 6 批 | 30 天回收站、7 天冷静期注销与防备份复活机制 | 已合并（#45） | 无新增外部服务 |
 | 第 7 批 | 私有管理页、汇总指标与隐私红线审计 | 已合并（#46） | 无新增外部服务 |
-| 第 8 批 | Docker 回环编排、热备/异地与告警接口、恢复演练与上线前联测 | 已实现待合并 | Dockerfile / Docker Compose / Caddy 同源配置 |
+| 第 8 批 | Docker 回环编排、热备/异地与告警接口、恢复演练与上线前联测 | 已合并（#47） | Dockerfile / Docker Compose / Caddy 同源配置 |
+| 第 9 批 | 生产运行模式与安全硬化、Resend 免费套餐适配、静态原子切换与封闭容器联测工具 | 本批实现待合并 | 零新增运行时 npm 依赖（原生 `fetch` 对接 Resend） |
+| 第 10 批 | 实机 Docker 封闭复测、正式域名 HTTPS、真实 Resend 与人工批准上线 | 待人工授权 | 真实域名 / Resend 免费套餐 / 可选异地与告警通道 |
 
 ---
 
@@ -164,7 +166,7 @@
 - 编写并执行本地恢复演练流程（覆盖热备还原、完整性核验与第 6 批注销防复活重放）。
 - 建立「构建自动化、生产发布与回退人工批准」流程与精简有效的上线前联测集。
 
-**验收标准（已实现待合并）**：
+**验收标准（已合并，#47）**：
 - [x] 本地模拟联测覆盖：Caddy 同源路由形态（`deploy/caddy/Caddyfile.local` 静态 `web/dist/` + `/api/*` 反代、`/admin*` 防缓存/防索引与 308 规范跳转）、真实浏览器经本地 Caddy 模拟登录（核验 `Origin` 与 `HttpOnly` `Cookie` 往返及云端套路刷新持久）、仅回环监听核验，以及完整注册/验证/同步/离线/回收站/注销/管理关键链路。
 - [x] SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs`）、7 天本地轮转清理、默认部署状态目录（`/srv/tt-tactics/logs/backup-status/`）独立于备份卷并单独只读挂载、备份卷真实 `chmod 0500/0000` 与 `mkdir`/清理异常下仍写入 `status: "failed"` 并触发告警（旧成功文件仍在时后台明确显示最近一次失败；状态文件写失败亦不丢告警）、以及全链路恢复防复活演练（`cd server && npm run verify:restore`，验证注销账号、停用账号与普通撤销/登出会话均不复活、存活未撤销会话与数据保留、缺失/篡改账本阻断启动）均本地验证通过；加密异地 30 天备份适配器（`server/src/backup-offsite.mjs`，AES-256-GCM）与六类告警去重抑制接口（`server/src/alerts.mjs`）具备清晰契约与本地模拟单测。
 - [x] 明确产出生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`（`network_mode: host` + `HOST=127.0.0.1`、非 root、只读根文件系统）、`deploy/caddy/Caddyfile.production.template`、仅构建不发布的 CI 工作流（`.github/workflows/independent-site-build.yml`）与上线前人工核验/发布/回滚清单（`deploy/RELEASE-CHECKLIST.md`），未获授权不执行线上发布。
@@ -173,3 +175,21 @@
 - 本机研发环境未安装 Docker Engine，因此 `docker build` 与 `docker compose up` 容器运行时尚未在本机实跑（已通过静态配置安全审计并在 CI 工作流中配置仅构建校验，待具备 Docker 环境或 CI 运行时核验）。
 - **双卷同时故障限制**：若备份卷与独立状态目录同时不可写或损坏，`/admin` 无法看到更新后的磁盘状态文件（将暂留旧状态直至状态卷恢复），此时依赖热备脚本非零退出及 `sqlite-hot-backup` + `sqlite-backup-status-write` 双告警触发运维介入。
 - 仅在本地回环（本地 Caddy + Vite 静态产物 + SQLite WAL 主库与独立持久撤销账本 + 内存模拟邮件 + 本地加密异地目录/内存告警模拟 + 本机无头 Chrome）下完成验证；正式域名、自动 HTTPS、真实发信服务、真实异地存储、真实告警通道与生产上线均须另行人工核验与授权。
+
+---
+
+### 第 9 批：独立站生产适配、Resend 免费套餐适配与封闭容器联测工具
+
+**范围**：
+- 明确区分 `development` / `closed-test` / `production` 三种运行模式，默认安全关闭、保留仅回环监听；生产必须显式三元启用（`NODE_ENV=production` + `APP_RUNTIME_MODE=production` + `ENABLE_PRODUCTION_RUNTIME=true`）、高熵强密钥、正式公网精确 `https://` `APP_ORIGIN`、真实 Resend 发信配置与显式独立撤销账本，拒绝模拟邮件与不可信来源。
+- 全面审查并硬化 Host/Origin 校验、可信回环代理（`TRUST_PROXY=loopback` + 右侧/真实 IP 提取）与限流防伪（含按账号邮箱二次限流）、HTTPS `Secure` / `__Secure-tt_admin_session` 管理员 Cookie 防降级、同源跳转防开放重定向、统一安全响应头与异常脱敏，同时兼容回环健康检查、浏览器同源 `GET`、外部邮件链接点击与现有认证流程。
+- 服务端零新增依赖适配 Resend 免费套餐（`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs` + 增量迁移 `0004_mail_delivery_and_quotas.sql`），覆盖注册验证、重发验证、密码重置、两步换绑邮箱与全部安全提醒；提供中文手机端响应式 HTML + 纯文本模板（可配品牌名与站点地址、严格 HTML 转义、校验动作链接来源）、超时有限重试、`Idempotency-Key` 幂等去重、SQLite 持久日/月保守限额保护（默认 `90/2700`）、限频/故障可恢复且零密钥/令牌泄露，并确保全部邮件链接在独立站前端（`web/`）点击可用。
+- 审核修正 `server/Dockerfile`（拒绝 `APP_UID/GID=0`、OCI 版本标签、`STOPSIGNAL SIGTERM`、带超时健康检查）、`deploy/docker-compose.yml`（`init: true`、`cpus`、`stop_grace_period`、消除 `PORT` 硬覆盖）、`deploy/caddy/*`（`X-Real-IP` 与剥离伪造 `X-Forwarded-Host`、`Permissions-Policy`、`/build-meta.json` 禁缓存）、版本化静态构建（`web/build.mjs` 输出 `build-meta.json`）、静态原子切换/回滚脚本（`deploy/scripts/switch-web-release.sh`）、受控迁移预检脚本（`server/scripts/migrate.mjs`）与可复用封闭容器真实 HTTP 联测脚本/指南（`server/scripts/closed-e2e-verify.mjs`、`deploy/CLOSED-VERIFICATION.md`）。
+
+**验收标准（本批待合并）**：
+- [x] `server/test/batch9.test.mjs` 与既有第 1–8 批全量测试覆盖三模式门禁、Host/Origin/代理防伪、`__Secure-tt_admin_session` 防降级、增量迁移 `0004`、中文模板转义、模拟 `fetch` 下 Resend 重试/幂等/持久日月限额/429 恢复/零泄露、独立站邮件链接可用性、静态原子切换/回滚与 `migrate.mjs` 预检。
+- [x] `cd server && npm run verify:closed`（进程内注入模拟邮箱、零公开测试端点、零明文令牌落盘/日志）跑通注册/验证/登录/退出、同步增改/409 冲突、离线补传去重与源删恢复、回收站/注销冷静期、管理员 TOTP 隔离与隐私红线。
+- [x] 文档同步第 8 批已合并（#47），明确第 10 批运行路径、权限、依赖与备份/告警扩展接口，提供实机 Docker 复现指南。
+
+**第 9 批边界与未验证项**：
+- 本机未安装 Docker Engine 与 Caddy，因此实机容器构建/运行、实机 Caddy 自动 HTTPS、真实 Resend API 发信与公网生产切换均未在本机执行，留待维护者在目标机器按 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 独立验证并授权推进第 10 批。

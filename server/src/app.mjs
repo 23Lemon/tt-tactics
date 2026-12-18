@@ -1,8 +1,10 @@
 import { Hono } from "hono"
+import { isIP } from "node:net"
 import { performance } from "node:perf_hooks"
 import { ADMIN_SESSION_COOKIE_NAME } from "./admin-auth.mjs"
 import { createAdminService } from "./admin-service.mjs"
 import { AuthStorageError, createAuthService } from "./auth.mjs"
+import { sha256Hex } from "./crypto-utils.mjs"
 import {
   hasClientOwnerField,
   isValidUuid,
@@ -19,7 +21,8 @@ import {
   validateRoundSummaryUpdatePayload,
   validateRoutinePayload,
 } from "./contracts.mjs"
-import { createMetricsCollector } from "./metrics.mjs"
+import { MailDeliveryError } from "./mailer.mjs"
+import { createMetricsCollector, sanitizeBackupMessage } from "./metrics.mjs"
 import { RevocationLedgerError } from "./revocation-ledger.mjs"
 import { createSyncStore } from "./sync-store.mjs"
 
@@ -46,11 +49,17 @@ const FORBIDDEN_AUTH_INPUT_FIELDS = new Set([
 function applyPublicHeaders(c) {
   c.header("Cache-Control", "no-store")
   c.header("X-Content-Type-Options", "nosniff")
+  c.header("X-Frame-Options", "DENY")
+  c.header("Referrer-Policy", "no-referrer")
 }
 
 function applyPrivateHeaders(c) {
   c.header("Cache-Control", "private, no-store")
   c.header("X-Content-Type-Options", "nosniff")
+  c.header("X-Frame-Options", "DENY")
+  c.header("Referrer-Policy", "no-referrer")
+  c.header("Cross-Origin-Resource-Policy", "same-origin")
+  c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 }
 
 function applyAdminHeaders(c) {
@@ -61,6 +70,27 @@ function applyAdminHeaders(c) {
   c.header("X-Frame-Options", "DENY")
   c.header("Referrer-Policy", "no-referrer")
   c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+  c.header("Cross-Origin-Resource-Policy", "same-origin")
+  c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+}
+
+const SECURE_ADMIN_SESSION_COOKIE_NAME = `__Secure-${ADMIN_SESSION_COOKIE_NAME}`
+const LOOPBACK_SOCKET_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"])
+const STRIPPED_PROXY_HEADERS = [
+  "x-forwarded-host",
+  "x-forwarded-for",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "forwarded",
+  "cf-connecting-ip",
+  "true-client-ip",
+  "x-original-url",
+  "x-rewrite-url",
+]
+
+function getAdminCookieName(secure) {
+  return secure ? SECURE_ADMIN_SESSION_COOKIE_NAME : ADMIN_SESSION_COOKIE_NAME
 }
 
 function parseCookieValue(cookieHeader, targetName) {
@@ -81,9 +111,13 @@ function parseCookieValue(cookieHeader, targetName) {
   return ""
 }
 
+function readAdminCookieValue(cookieHeader, { secure }) {
+  return parseCookieValue(cookieHeader, getAdminCookieName(secure))
+}
+
 function buildAdminCookie(token, { maxAgeSeconds, secure }) {
   const parts = [
-    `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${getAdminCookieName(secure)}=${encodeURIComponent(token)}`,
     "Path=/api/admin",
     "HttpOnly",
     "SameSite=Strict",
@@ -93,16 +127,31 @@ function buildAdminCookie(token, { maxAgeSeconds, secure }) {
   return parts.join("; ")
 }
 
-function buildClearAdminCookie({ secure }) {
-  const parts = [
-    `${ADMIN_SESSION_COOKIE_NAME}=`,
-    "Path=/api/admin",
-    "HttpOnly",
-    "SameSite=Strict",
-    "Max-Age=0",
-  ]
-  if (secure) parts.push("Secure")
-  return parts.join("; ")
+function buildClearAdminCookies({ secure }) {
+  const makeClear = (cookieName, withSecure) => {
+    const parts = [
+      `${cookieName}=`,
+      "Path=/api/admin",
+      "HttpOnly",
+      "SameSite=Strict",
+      "Max-Age=0",
+    ]
+    if (withSecure) parts.push("Secure")
+    return parts.join("; ")
+  }
+  if (secure) {
+    return [
+      makeClear(SECURE_ADMIN_SESSION_COOKIE_NAME, true),
+      makeClear(ADMIN_SESSION_COOKIE_NAME, true),
+    ]
+  }
+  return [makeClear(ADMIN_SESSION_COOKIE_NAME, false)]
+}
+
+function appendClearAdminCookies(c, { secure }) {
+  for (const cookie of buildClearAdminCookies({ secure })) {
+    c.header("Set-Cookie", cookie, { append: true })
+  }
 }
 
 function getSetCookieHeaders(headers) {
@@ -120,14 +169,112 @@ function appendResponseCookies(c, sourceHeaders) {
   }
 }
 
-function getRateLimitKey(c, suffix = "") {
-  const remoteAddress = c.env?.incoming?.socket?.remoteAddress || "local"
-  return suffix ? `${remoteAddress}:${suffix}` : remoteAddress
+function isLoopbackSocketAddress(addr) {
+  if (typeof addr !== "string" || !addr.trim()) return false
+  return LOOPBACK_SOCKET_ADDRS.has(addr.trim().toLowerCase())
 }
 
-function checkSameOrigin(c, expectedOrigin, { requireOnCookie = false } = {}) {
+function normalizeValidIp(raw) {
+  if (typeof raw !== "string") return null
+  let candidate = raw.trim()
+  if (!candidate || candidate.length > 64 || /[\s\r\n\0]/.test(candidate)) return null
+  if (candidate.startsWith("[") && candidate.endsWith("]")) {
+    candidate = candidate.slice(1, -1)
+  }
+  if (candidate.toLowerCase().startsWith("::ffff:")) {
+    const v4 = candidate.slice(7)
+    if (isIP(v4) === 4) return v4
+  }
+  return isIP(candidate) !== 0 ? candidate : null
+}
+
+function resolveClientIp(c, { trustProxy = "none" } = {}) {
+  const rawSocketRemote = c.env?.incoming?.socket?.remoteAddress
+  const socketIp = normalizeValidIp(rawSocketRemote) ?? (typeof rawSocketRemote === "string" && rawSocketRemote.trim() ? rawSocketRemote.trim() : "")
+
+  if (trustProxy === "loopback" && isLoopbackSocketAddress(rawSocketRemote)) {
+    const realIp = normalizeValidIp(c.req.header("X-Real-IP") ?? "")
+    if (realIp) return realIp
+
+    const xff = c.req.header("X-Forwarded-For")
+    if (typeof xff === "string" && xff.trim()) {
+      const parts = xff.split(",").map((part) => normalizeValidIp(part)).filter(Boolean)
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (!isLoopbackSocketAddress(parts[i])) return parts[i]
+      }
+      if (parts.length > 0) return parts[parts.length - 1]
+    }
+  }
+
+  return socketIp || "local"
+}
+
+function normalizeHostValue(rawHost, expectedProtocol = "http:") {
+  if (typeof rawHost !== "string") return null
+  const trimmed = rawHost.trim().toLowerCase()
+  if (!trimmed || trimmed.length > 255 || /[\s,@/\\?#\r\n\0]/.test(trimmed)) {
+    return null
+  }
+  try {
+    const parsed = new URL(`${expectedProtocol}//${trimmed}`)
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      return null
+    }
+    return parsed.host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+function isLoopbackHostHeader(rawHost) {
+  const normalized = normalizeHostValue(rawHost, "http:")
+  if (!normalized) return false
+  try {
+    const parsed = new URL(`http://${normalized}`)
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+function validateSameOriginRedirect(rawTarget, expectedOrigin) {
+  if (rawTarget === undefined || rawTarget === null || rawTarget === "") {
+    return { ok: true, value: undefined }
+  }
+  if (typeof rawTarget !== "string") {
+    return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "回调地址格式无效。" }
+  }
+  const trimmed = rawTarget.trim()
+  if (!trimmed || trimmed.length > 512 || /[\r\n\0\\]/.test(trimmed)) {
+    return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "回调地址格式无效。" }
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) {
+      return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "拒绝不安全的外部跳转地址。" }
+    }
+    return { ok: true, value: trimmed }
+  }
+  if (!expectedOrigin) {
+    return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "拒绝外部跳转地址。" }
+  }
+  try {
+    const parsed = new URL(trimmed)
+    const expected = new URL(expectedOrigin)
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+      return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "拒绝不安全的跳转地址。" }
+    }
+    if (parsed.origin !== expected.origin) {
+      return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "仅允许同源回调地址。" }
+    }
+    return { ok: true, value: parsed.toString() }
+  } catch {
+    return { ok: false, status: 400, code: "INVALID_REDIRECT_URL", error: "回调地址格式无效。" }
+  }
+}
+
+function checkSameOrigin(c, expectedOrigin, { requireOnCookie = false, allowSameSite = false } = {}) {
   const secFetchSite = c.req.header("Sec-Fetch-Site")
-  if (secFetchSite === "cross-site") {
+  if (secFetchSite === "cross-site" || (!allowSameSite && secFetchSite === "same-site")) {
     return { ok: false, status: 403, error: "拒绝跨站请求。" }
   }
 
@@ -257,30 +404,66 @@ async function readJsonObject(
   return { ok: true, data: parsed }
 }
 
-function buildForwardedJsonRequest(originalRequest, payload, { expectedOrigin } = {}) {
-  const headers = new Headers(originalRequest.headers)
-  headers.set("content-type", "application/json")
-  headers.delete("content-length")
-  if (!headers.has("origin") && !headers.has("referer") && expectedOrigin) {
+function sanitizeForwardedHeaders(originalHeaders, { expectedOrigin, clientIp = null, ensureOrigin = false } = {}) {
+  const headers = new Headers(originalHeaders)
+  for (const headerName of STRIPPED_PROXY_HEADERS) {
+    headers.delete(headerName)
+  }
+  if (clientIp && clientIp !== "local" && isIP(clientIp) !== 0) {
+    headers.set("x-forwarded-for", clientIp)
+  }
+  if (expectedOrigin) {
+    const expectedParsed = new URL(expectedOrigin)
+    headers.set("x-forwarded-proto", expectedParsed.protocol.replace(":", ""))
+    headers.set("host", expectedParsed.host)
+  }
+  if (ensureOrigin && !headers.has("origin") && !headers.has("referer") && expectedOrigin) {
     headers.set("origin", expectedOrigin)
   }
-  return new Request(originalRequest.url, {
+  return headers
+}
+
+function buildCanonicalForwardedUrl(rawUrl, expectedOrigin) {
+  if (!expectedOrigin) return rawUrl
+  try {
+    const parsed = new URL(rawUrl)
+    const target = new URL(`${parsed.pathname}${parsed.search}`, expectedOrigin)
+    return target.toString()
+  } catch {
+    return rawUrl
+  }
+}
+
+function buildForwardedJsonRequest(originalRequest, payload, { expectedOrigin, clientIp = null } = {}) {
+  const headers = sanitizeForwardedHeaders(originalRequest.headers, {
+    expectedOrigin,
+    clientIp,
+    ensureOrigin: true,
+  })
+  headers.set("content-type", "application/json")
+  headers.delete("content-length")
+  return new Request(buildCanonicalForwardedUrl(originalRequest.url, expectedOrigin), {
     method: originalRequest.method,
     headers,
     body: JSON.stringify(payload),
   })
 }
 
-function buildForwardedRequest(originalRequest, { expectedOrigin } = {}) {
-  const headers = new Headers(originalRequest.headers)
-  if (
-    originalRequest.method !== "GET" &&
-    originalRequest.method !== "HEAD" &&
-    !headers.has("origin") &&
-    !headers.has("referer") &&
-    expectedOrigin
-  ) {
-    headers.set("origin", expectedOrigin)
+function buildForwardedRequest(originalRequest, { expectedOrigin, clientIp = null } = {}) {
+  const headers = sanitizeForwardedHeaders(originalRequest.headers, {
+    expectedOrigin,
+    clientIp,
+    ensureOrigin: originalRequest.method !== "GET" && originalRequest.method !== "HEAD",
+  })
+  const canonicalUrl = buildCanonicalForwardedUrl(originalRequest.url, expectedOrigin)
+  if (canonicalUrl !== originalRequest.url) {
+    return new Request(canonicalUrl, {
+      method: originalRequest.method,
+      headers,
+      ...(originalRequest.method !== "GET" && originalRequest.method !== "HEAD"
+        ? { body: originalRequest.body, duplex: "half" }
+        : {}),
+    })
   }
   return new Request(originalRequest, { headers })
 }
@@ -289,6 +472,10 @@ function wrapBetterAuthResponse(response, extraCookies = []) {
   const headers = new Headers(response.headers)
   headers.set("Cache-Control", "private, no-store")
   headers.set("X-Content-Type-Options", "nosniff")
+  headers.set("X-Frame-Options", "DENY")
+  headers.set("Referrer-Policy", "no-referrer")
+  headers.set("Cross-Origin-Resource-Policy", "same-origin")
+  headers.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
   for (const cookie of extraCookies) {
     headers.append("Set-Cookie", cookie)
   }
@@ -386,7 +573,70 @@ export function createApp({
       : null
 
   const expectedOrigin = authService?.config?.appOrigin ?? null
+  const expectedOriginUrl = expectedOrigin ? new URL(expectedOrigin) : null
+  const expectedHost = expectedOriginUrl ? expectedOriginUrl.host.toLowerCase() : null
+  const expectedProtocol = expectedOriginUrl ? expectedOriginUrl.protocol : "http:"
   const secureCookies = Boolean(expectedOrigin && expectedOrigin.startsWith("https://"))
+  const trustProxy = authService?.config?.trustProxy ?? authConfig?.trustProxy ?? "none"
+  const strictHostCheck = Boolean(authService?.config?.strictHostCheck ?? authConfig?.strictHostCheck ?? false)
+
+  function getClientIp(c) {
+    return resolveClientIp(c, { trustProxy })
+  }
+
+  function getRateLimitKey(c, suffix = "") {
+    const clientIp = getClientIp(c)
+    return suffix ? `${clientIp}:${suffix}` : clientIp
+  }
+
+  function buildMailErrorResponse(c, error) {
+    applyPrivateHeaders(c)
+    if (Number.isInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+      c.header("Retry-After", String(error.retryAfterSeconds))
+    }
+    return c.json(
+      {
+        error: error.publicMessage || "邮件服务暂时不可用，请稍后重试。",
+        code: error.code || "MAIL_DELIVERY_FAILED",
+      },
+      error.httpStatus || 503,
+    )
+  }
+
+  async function runAuthHandlerWithMailGuard(c, handlerFn) {
+    const mailCtx = { error: null }
+    try {
+      const response = await authService.mailErrorStorage.run(mailCtx, handlerFn)
+      if (mailCtx.error instanceof MailDeliveryError) {
+        return { mailError: mailCtx.error, response: null }
+      }
+      return { mailError: null, response }
+    } catch (error) {
+      if (error instanceof MailDeliveryError) {
+        return { mailError: error, response: null }
+      }
+      if (mailCtx.error instanceof MailDeliveryError) {
+        return { mailError: mailCtx.error, response: null }
+      }
+      throw error
+    }
+  }
+
+  function emitSafeServerErrorLog(pathname, error) {
+    if (typeof onAuthLog !== "function") return
+    try {
+      onAuthLog({
+        level: "error",
+        event: "unhandled_api_error",
+        pathname: String(pathname || "").slice(0, 120),
+        errorName: String(error?.name || "Error").slice(0, 64),
+        summary: sanitizeBackupMessage(error?.message) || "internal_error",
+        timestamp: now(),
+      })
+    } catch {
+      // Never allow logging hook to throw.
+    }
+  }
 
   function safeRecordActiveUser(userId) {
     if (!adminService || !userId) return
@@ -402,13 +652,67 @@ export function createApp({
     } catch { /* Non-fatal analytics hook. */ }
   }
 
-  // Record truthful in-process HTTP performance metrics for non-admin API traffic.
+  // Host header hygiene, cross-site probe protection & in-process HTTP performance metrics.
   app.use("/api/*", async (c, next) => {
     const pathname = new URL(c.req.url).pathname
+    const isHealthRoute = pathname === "/api/health"
+    const isAdminRoute = pathname === "/api/admin" || pathname.startsWith("/api/admin/")
+    const rawHost = c.req.header("Host")
+
+    if (rawHost !== undefined) {
+      const normalizedHost = normalizeHostValue(rawHost, isHealthRoute ? "http:" : expectedProtocol)
+      if (!normalizedHost) {
+        if (isAdminRoute) applyAdminHeaders(c)
+        else applyPublicHeaders(c)
+        return c.json({ error: "无效的 Host 请求头。", code: "INVALID_HOST" }, 400)
+      }
+      if (!isHealthRoute && strictHostCheck && expectedHost && normalizedHost !== expectedHost) {
+        if (isAdminRoute) applyAdminHeaders(c)
+        else applyPrivateHeaders(c)
+        return c.json({ error: "拒绝不可信的 Host 请求头。", code: "INVALID_HOST" }, 400)
+      }
+      if (isHealthRoute && strictHostCheck && expectedHost) {
+        const normalizedHealthHost = normalizeHostValue(rawHost, expectedProtocol)
+        if (!isLoopbackHostHeader(rawHost) && normalizedHealthHost !== expectedHost) {
+          applyPublicHeaders(c)
+          return c.json({ error: "拒绝不可信的 Host 请求头。", code: "INVALID_HOST" }, 400)
+        }
+      }
+    } else if (!isHealthRoute && strictHostCheck && expectedHost) {
+      if (isAdminRoute) applyAdminHeaders(c)
+      else applyPrivateHeaders(c)
+      return c.json({ error: "缺少 Host 请求头。", code: "INVALID_HOST" }, 400)
+    }
+
+    if (!isHealthRoute && strictHostCheck && expectedHost) {
+      const rawFwdHost = c.req.header("X-Forwarded-Host")
+      if (rawFwdHost !== undefined) {
+        const normalizedFwdHost = normalizeHostValue(rawFwdHost, expectedProtocol)
+        if (!normalizedFwdHost || normalizedFwdHost !== expectedHost) {
+          if (isAdminRoute) applyAdminHeaders(c)
+          else applyPrivateHeaders(c)
+          return c.json({ error: "拒绝不可信的代理 Host 请求头。", code: "INVALID_HOST" }, 400)
+        }
+      }
+    }
+
+    // Reject cross-site fetches against private API endpoints while staying compatible with
+    // browser same-origin GETs, health checks, and external email verification/reset link clicks.
+    const isExternalEmailLinkRoute =
+      c.req.method === "GET" &&
+      (pathname === "/api/auth/verify-email" || pathname.startsWith("/api/auth/reset-password/"))
+    if (!isHealthRoute && !isExternalEmailLinkRoute && expectedOrigin) {
+      const secFetchSite = c.req.header("Sec-Fetch-Site")
+      if (secFetchSite === "cross-site") {
+        if (isAdminRoute) applyAdminHeaders(c)
+        else applyPrivateHeaders(c)
+        return c.json({ error: "拒绝跨站请求。" }, 403)
+      }
+    }
+
     const shouldTrack =
-      pathname !== "/api/health" &&
-      pathname !== "/api/admin" &&
-      !pathname.startsWith("/api/admin/")
+      !isHealthRoute &&
+      !isAdminRoute
     const started = shouldTrack ? performance.now() : 0
     await next()
     if (shouldTrack) {
@@ -445,7 +749,7 @@ export function createApp({
       }
     }
     if (resolved.accountDisabled) {
-      c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+      appendClearAdminCookies(c, { secure: secureCookies })
       return {
         ok: false,
         status: 401,
@@ -470,6 +774,20 @@ export function createApp({
   function applyRateLimit(c, ruleName, subjectSuffix = "") {
     if (!authService || !ruleName) return null
     const result = authService.rateLimiter.consume(ruleName, getRateLimitKey(c, subjectSuffix))
+    if (!result.allowed) {
+      applyPrivateHeaders(c)
+      c.header("Retry-After", String(result.retryAfterSeconds))
+      return c.json({ error: "请求过于频繁，请稍后再试。", code: "RATE_LIMITED" }, 429)
+    }
+    return null
+  }
+
+  function applyEmailRateLimit(c, ruleName, rawEmail) {
+    if (!authService || !ruleName || typeof rawEmail !== "string") return null
+    const normalized = rawEmail.trim().toLowerCase()
+    if (!normalized) return null
+    const emailHash = sha256Hex(normalized).slice(0, 16)
+    const result = authService.rateLimiter.consume(ruleName, `acct:${emailHash}`)
     if (!result.allowed) {
       applyPrivateHeaders(c)
       c.header("Retry-After", String(result.retryAfterSeconds))
@@ -517,6 +835,13 @@ export function createApp({
       }
 
       const { inviteCode, ...forwardPayload } = body.data
+      if (forwardPayload.callbackURL !== undefined) {
+        const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+        forwardPayload.callbackURL = cbCheck.value
+      }
       if (registrationMode === "invite-only") {
         const preCheck = authService.invites.canUseInvite(inviteCode)
         if (!preCheck.ok) {
@@ -539,9 +864,14 @@ export function createApp({
       }
 
       try {
-        const response = await authService.signupContextStorage.run(signupCtx, () =>
-          authService.auth.handler(
-            buildForwardedJsonRequest(c.req.raw, forwardPayload, { expectedOrigin }),
+        const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
+          authService.signupContextStorage.run(signupCtx, () =>
+            authService.auth.handler(
+              buildForwardedJsonRequest(c.req.raw, forwardPayload, {
+                expectedOrigin,
+                clientIp: getClientIp(c),
+              }),
+            ),
           ),
         )
         if (signupCtx.storageError) {
@@ -562,6 +892,9 @@ export function createApp({
             403,
           )
         }
+        if (mailError) {
+          return buildMailErrorResponse(c, mailError)
+        }
         return wrapBetterAuthResponse(response)
       } finally {
         if (signupCtx.claimedInviteId && !signupCtx.committed) {
@@ -578,7 +911,7 @@ export function createApp({
         appendResponseCookies(c, resolved.headers)
       }
       if (resolved.accountDeleted) {
-        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        appendClearAdminCookies(c, { secure: secureCookies })
         return c.json(
           {
             session: null,
@@ -591,7 +924,7 @@ export function createApp({
         )
       }
       if (resolved.accountDisabled) {
-        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        appendClearAdminCookies(c, { secure: secureCookies })
         return c.json({ session: null, user: null, accountDisabled: true }, 200)
       }
       if (!resolved.session || !resolved.user) {
@@ -600,7 +933,7 @@ export function createApp({
       const deletionStatus = await authService.accountDeletion.getDeletionStatus(resolved.user.id)
       if (deletionStatus.status === "purged") {
         const matched = Boolean(expectedAccountId && expectedAccountId === resolved.user.id)
-        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        appendClearAdminCookies(c, { secure: secureCookies })
         return c.json(
           {
             session: null,
@@ -631,13 +964,19 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
+      const emailLimited = applyEmailRateLimit(c, "signIn", body.data.email)
+      if (emailLimited) return emailLimited
+
       const allowed = await authService.checkAccountAllowedByEmail(body.data.email)
       if (!allowed.ok) {
         return c.json({ error: allowed.error, code: allowed.code }, allowed.status)
       }
 
       const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
+        buildForwardedJsonRequest(c.req.raw, body.data, {
+          expectedOrigin,
+          clientIp: getClientIp(c),
+        }),
       )
       if (response.status === 401) {
         await authService.recordFailedLoginAttempt(body.data.email)
@@ -663,14 +1002,34 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
+      const redirectField =
+        pathname === "/api/auth/request-password-reset" ? body.data.redirectTo : body.data.callbackURL
+      const redirectCheck = validateSameOriginRedirect(redirectField, expectedOrigin)
+      if (!redirectCheck.ok) {
+        return c.json({ error: redirectCheck.error, code: redirectCheck.code }, redirectCheck.status)
+      }
+
+      const emailLimited = applyEmailRateLimit(
+        c,
+        pathname === "/api/auth/request-password-reset" ? "passwordResetRequest" : "emailVerification",
+        body.data.email,
+      )
+      if (emailLimited) return emailLimited
+
       const check = await authService.checkUserAllowedByEmailForReset(body.data.email)
       if (check.blocked) {
         return c.json({ status: true }, 200)
       }
 
-      const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
+      const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
+        authService.auth.handler(
+          buildForwardedJsonRequest(c.req.raw, body.data, {
+            expectedOrigin,
+            clientIp: getClientIp(c),
+          }),
+        ),
       )
+      if (mailError) return buildMailErrorResponse(c, mailError)
       return wrapBetterAuthResponse(response)
     }
 
@@ -704,29 +1063,57 @@ export function createApp({
       }
 
       const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, { ...body.data, token: rawToken, newPassword }, { expectedOrigin }),
+        buildForwardedJsonRequest(
+          c.req.raw,
+          { ...body.data, token: rawToken, newPassword },
+          { expectedOrigin, clientIp: getClientIp(c) },
+        ),
       )
-      return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
+      return wrapBetterAuthResponse(response, buildClearAdminCookies({ secure: secureCookies }))
     }
 
     // Email verification & two-step change-email completion (single-use + ledger + alerts)
     if (pathname === "/api/auth/verify-email" && method === "GET") {
+      const rawCallbackUrl = c.req.query("callbackURL")
+      if (rawCallbackUrl !== undefined) {
+        const cbCheck = validateSameOriginRedirect(rawCallbackUrl, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+      }
+      const isBrowserNav = Boolean(
+        rawCallbackUrl &&
+          expectedOrigin &&
+          (c.req.header("Accept") ?? "").toLowerCase().includes("text/html"),
+      )
+      const respondVerifyError = (status, code, errorMessage) => {
+        if (isBrowserNav) {
+          const redirectTarget = new URL("/", expectedOrigin)
+          redirectTarget.searchParams.set("authAction", "verify-email")
+          redirectTarget.searchParams.set("status", "error")
+          redirectTarget.searchParams.set("code", code)
+          applyPrivateHeaders(c)
+          return c.redirect(redirectTarget.toString(), 302)
+        }
+        return c.json({ error: errorMessage, code }, status)
+      }
+
       const token = c.req.query("token") ?? ""
       if (!token) {
-        return c.json({ error: "缺少验证令牌。", code: "INVALID_TOKEN" }, 400)
+        return respondVerifyError(400, "INVALID_TOKEN", "缺少验证令牌。")
       }
       if (authService.isTokenConsumed(token)) {
-        return c.json({ error: "验证链接已使用或无效。", code: "TOKEN_ALREADY_USED" }, 400)
+        return respondVerifyError(400, "TOKEN_ALREADY_USED", "验证链接已使用或无效。")
       }
 
       const jwtPayload = await authService.inspectVerificationJwt(token)
       if (jwtPayload?.userId) {
         const expired = await authService.accountDeletion.enforceIfExpired(jwtPayload.userId)
         if (expired.expired || authService.ledger.isAccountDeleted(jwtPayload.userId)) {
-          return c.json({ error: "该账号已注销，验证链接已失效。", code: "ACCOUNT_DELETED" }, 400)
+          return respondVerifyError(400, "ACCOUNT_DELETED", "该账号已注销，验证链接已失效。")
         }
         if (authService.isAccountDisabled(jwtPayload.userId)) {
-          return c.json({ error: "该账号已被管理员停用，验证链接不可用。", code: "ACCOUNT_DISABLED" }, 403)
+          return respondVerifyError(403, "ACCOUNT_DISABLED", "该账号已被管理员停用，验证链接不可用。")
         }
       }
       // Fail closed before mutating Main DB if independent revocation ledger is closed/corrupted.
@@ -742,7 +1129,17 @@ export function createApp({
         ? await authService.resolveSession(c.req.raw.headers)
         : null
 
-      const response = await authService.auth.handler(c.req.raw)
+      const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
+        authService.auth.handler(
+          buildForwardedRequest(c.req.raw, { expectedOrigin, clientIp: getClientIp(c) }),
+        ),
+      )
+      if (mailError) {
+        if (isBrowserNav) {
+          return respondVerifyError(mailError.httpStatus, mailError.code, mailError.publicMessage)
+        }
+        return buildMailErrorResponse(c, mailError)
+      }
       const location = response.headers.get("location") ?? ""
       const hasRedirectError = location.includes("error=")
 
@@ -761,7 +1158,7 @@ export function createApp({
           throw error
         }
         if (!consumed) {
-          return c.json({ error: "验证链接已使用或无效。", code: "TOKEN_ALREADY_USED" }, 400)
+          return respondVerifyError(400, "TOKEN_ALREADY_USED", "验证链接已使用或无效。")
         }
 
         if (isChangeComplete && jwtPayload?.userId && jwtPayload?.email && jwtPayload?.updateTo) {
@@ -781,14 +1178,14 @@ export function createApp({
           }
           authService.recordSecurityEvent(jwtPayload.userId, "email_changed")
 
-          await authService.mailer.send({
+          await authService.sendSecurityAlertSafe({
             type: "security-alert",
             to: jwtPayload.email,
             subject: "安全提醒：账号绑定邮箱已变更",
             text: "您的账号已完成换绑邮箱，其他设备会话已自动下线。如非本人操作请立即联系管理员处理。",
             meta: { event: "email_changed_old_address" },
           })
-          await authService.mailer.send({
+          await authService.sendSecurityAlertSafe({
             type: "security-alert",
             to: jwtPayload.updateTo,
             subject: "安全提醒：新邮箱绑定成功",
@@ -796,11 +1193,13 @@ export function createApp({
             meta: { event: "email_changed_new_address" },
           })
         }
+      } else if (isBrowserNav && (hasRedirectError || response.status >= 400)) {
+        return respondVerifyError(400, "INVALID_TOKEN", "验证链接无效或已过期。")
       }
 
       return wrapBetterAuthResponse(
         response,
-        isChangeComplete ? [buildClearAdminCookie({ secure: secureCookies })] : [],
+        isChangeComplete ? buildClearAdminCookies({ secure: secureCookies }) : [],
       )
     }
 
@@ -822,6 +1221,12 @@ export function createApp({
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
       const { currentPassword, newEmail, callbackURL } = body.data
+      if (callbackURL !== undefined) {
+        const cbCheck = validateSameOriginRedirect(callbackURL, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+      }
       if (typeof currentPassword !== "string" || !currentPassword) {
         return c.json({ error: "换绑邮箱前须验证当前密码。", code: "CURRENT_PASSWORD_REQUIRED" }, 400)
       }
@@ -837,9 +1242,15 @@ export function createApp({
         newEmail,
         ...(callbackURL !== undefined ? { callbackURL } : {}),
       }
-      const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, forwardPayload, { expectedOrigin }),
+      const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
+        authService.auth.handler(
+          buildForwardedJsonRequest(c.req.raw, forwardPayload, {
+            expectedOrigin,
+            clientIp: getClientIp(c),
+          }),
+        ),
       )
+      if (mailError) return buildMailErrorResponse(c, mailError)
       return wrapBetterAuthResponse(response)
     }
 
@@ -885,12 +1296,15 @@ export function createApp({
       }
 
       const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
+        buildForwardedJsonRequest(c.req.raw, body.data, {
+          expectedOrigin,
+          clientIp: getClientIp(c),
+        }),
       )
       if (response.ok) {
         authService.adminAuth.revokeAdminSessionsForUser(authState.user.id, { recordInLedger: false })
         authService.recordSecurityEvent(authState.user.id, "password_changed")
-        await authService.mailer.send({
+        await authService.sendSecurityAlertSafe({
           type: "security-alert",
           to: authState.user.email,
           subject: "安全提醒：登录密码已修改",
@@ -900,7 +1314,7 @@ export function createApp({
       }
       return wrapBetterAuthResponse(
         response,
-        response.ok ? [buildClearAdminCookie({ secure: secureCookies })] : [],
+        response.ok ? buildClearAdminCookies({ secure: secureCookies }) : [],
       )
     }
 
@@ -925,7 +1339,10 @@ export function createApp({
       }
 
       const response = await authService.auth.handler(
-        buildForwardedJsonRequest(c.req.raw, body.data, { expectedOrigin }),
+        buildForwardedJsonRequest(c.req.raw, body.data, {
+          expectedOrigin,
+          clientIp: getClientIp(c),
+        }),
       )
       return wrapBetterAuthResponse(response)
     }
@@ -970,7 +1387,7 @@ export function createApp({
         throw error
       }
       if (result.revoked && result.revokedSessionId === authState.session.id) {
-        c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+        appendClearAdminCookies(c, { secure: secureCookies })
       }
       return c.json({ status: result.revoked }, 200)
     }
@@ -1010,7 +1427,7 @@ export function createApp({
         if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
         throw error
       }
-      c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+      appendClearAdminCookies(c, { secure: secureCookies })
       return c.json({ status: true, revokedCount }, 200)
     }
 
@@ -1038,14 +1455,36 @@ export function createApp({
         }
       }
       const response = await authService.auth.handler(
-        buildForwardedRequest(c.req.raw, { expectedOrigin }),
+        buildForwardedRequest(c.req.raw, { expectedOrigin, clientIp: getClientIp(c) }),
       )
-      return wrapBetterAuthResponse(response, [buildClearAdminCookie({ secure: secureCookies })])
+      return wrapBetterAuthResponse(response, buildClearAdminCookies({ secure: secureCookies }))
+    }
+
+    // Legacy Better Auth reset-password GET link compatibility -> redirect cleanly to standalone web reset modal.
+    if (pathname.startsWith("/api/auth/reset-password/") && method === "GET") {
+      const rawCallback = c.req.query("callbackURL")
+      if (rawCallback !== undefined) {
+        const cbCheck = validateSameOriginRedirect(rawCallback, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+      }
+      const rawResetToken = decodeURIComponent(pathname.slice("/api/auth/reset-password/".length)).trim()
+      if (!rawCallback && expectedOrigin && rawResetToken) {
+        const redirectTarget = new URL("/", expectedOrigin)
+        redirectTarget.searchParams.set("resetToken", rawResetToken)
+        applyPrivateHeaders(c)
+        return c.redirect(redirectTarget.toString(), 302)
+      }
+      const response = await authService.auth.handler(
+        buildForwardedRequest(c.req.raw, { expectedOrigin, clientIp: getClientIp(c) }),
+      )
+      return wrapBetterAuthResponse(response)
     }
 
     if (isAllowedBetterAuthPassthrough(pathname, method)) {
       const response = await authService.auth.handler(
-        buildForwardedRequest(c.req.raw, { expectedOrigin }),
+        buildForwardedRequest(c.req.raw, { expectedOrigin, clientIp: getClientIp(c) }),
       )
       return wrapBetterAuthResponse(response)
     }
@@ -1101,7 +1540,7 @@ export function createApp({
     const adminUser = await requireConfiguredAdminUser(c)
     if (!adminUser.ok) return adminUser
 
-    const adminToken = parseCookieValue(c.req.header("Cookie") ?? "", ADMIN_SESSION_COOKIE_NAME)
+    const adminToken = readAdminCookieValue(c.req.header("Cookie") ?? "", { secure: secureCookies })
     const verified = authService.adminAuth.verifyAdminSession({
       userId: adminUser.user.id,
       authSessionId: adminUser.session.id,
@@ -1279,7 +1718,7 @@ export function createApp({
     const adminUser = await requireConfiguredAdminUser(c)
     if (!adminUser.ok) return adminUser.response
 
-    const adminToken = parseCookieValue(c.req.header("Cookie") ?? "", ADMIN_SESSION_COOKIE_NAME)
+    const adminToken = readAdminCookieValue(c.req.header("Cookie") ?? "", { secure: secureCookies })
     const verified = authService.adminAuth.verifyAdminSession({
       userId: adminUser.user.id,
       authSessionId: adminUser.session.id,
@@ -1317,14 +1756,14 @@ export function createApp({
     const adminUser = await requireConfiguredAdminUser(c)
     if (!adminUser.ok) return adminUser.response
 
-    const adminToken = parseCookieValue(c.req.header("Cookie") ?? "", ADMIN_SESSION_COOKIE_NAME)
+    const adminToken = readAdminCookieValue(c.req.header("Cookie") ?? "", { secure: secureCookies })
     try {
       authService.adminAuth.revokeAdminSessionByToken(adminToken, { userId: adminUser.user.id })
     } catch (error) {
       if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
       throw error
     }
-    c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+    appendClearAdminCookies(c, { secure: secureCookies })
     return c.json({ status: true }, 200)
   })
 
@@ -1906,7 +2345,7 @@ export function createApp({
       return c.json({ error: result.error, code: result.code }, result.status)
     }
 
-    c.header("Set-Cookie", buildClearAdminCookie({ secure: secureCookies }), { append: true })
+    appendClearAdminCookies(c, { secure: secureCookies })
     return c.json(
       {
         deletion: result.deletion,
@@ -1995,6 +2434,10 @@ export function createApp({
         503,
       )
     }
+    if (error instanceof MailDeliveryError) {
+      return buildMailErrorResponse(c, error)
+    }
+    emitSafeServerErrorLog(pathname, error)
     if (isAdminRoute) applyAdminHeaders(c)
     else applyPublicHeaders(c)
     return c.json({ error: "Internal Server Error" }, 500)

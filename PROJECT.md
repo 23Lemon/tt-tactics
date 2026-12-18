@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
 | ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路和对手偏好按账号进 D1。匿名偏好可暂存在本机。访客从保存窗口登录，返回同一标签页后可继续保存。同模式已有账号草稿时，由用户选择保留账号草稿或采用访客线路。 | [app/page.tsx](app/page.tsx) → [app/site-workbench.jsx](app/site-workbench.jsx) → 同一工作台，通过 [Site 存储适配](app/site-routine-storage.mjs) 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
-| 独立自托管站（第 1–7 批已合并；第 8 批容器编排、热备告警与上线演练待合并） | 定位为未来主站（球友邀请内测后面向公众，核心永久免费），采用同源静态 Vite + `/api` 架构、浏览器计算与服务端校验。第 1–7 批后端骨架、SQLite WAL + Drizzle 云端同步、Better Auth 认证/邀请/管理员 TOTP、独立站 `web/` 游客工作流/迁入/离线缓存/实战补传/退出三选一、30 天回收站、7 天冷静期注销与独立持久撤销账本、私有管理页与隐私红线审计均已合并；第 8 批已实现生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`、Caddy 本地/生产同源配置模板、SQLite 在线热备与 7 天留存（失败状态不被旧成功文件掩盖）、30 天加密异地与六类告警去重接口、注销/停用/普通撤销会话全防复活恢复演练、仅构建 CI 与人工发布/回滚清单（[deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)）；未获正式上线授权及配置正式域名与 HTTPS 前不对外提供真实线上服务。 | [web/README.md](web/README.md)、[server/README.md](server/README.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)（共享 `app/rally/` 工作台与 `lib/table-tennis/*.mjs` 校验引擎），方案、路线图与运维规范见 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)。 |
+| 独立自托管站（第 1–8 批已合并；第 9 批生产适配待合并） | 定位为未来主站（球友邀请内测后面向公众，核心永久免费），采用同源静态 Vite + `/api` 架构、浏览器计算与服务端校验。第 1–8 批（含第 8 批 #47 容器回环编排、Caddy 同源模板、在线热备与 7 天留存、30 天加密异地/去重告警接口、防复活恢复演练与人工发布/回滚清单）均已合并；第 9 批新增开发/封闭测试/生产三模式门禁与安全硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重与独立站邮件链接可用性）、版本化静态构建与原子切换脚本、受控迁移脚本及封闭容器联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)）；真实实机验证、正式域名、自动 HTTPS、真实 Resend 发信与生产上线归属第 10 批并须另行人工授权。 | [web/README.md](web/README.md)、[server/README.md](server/README.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)（共享 `app/rally/` 工作台与 `lib/table-tennis/*.mjs` 校验引擎），方案、路线图与运维规范见 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)。 |
 
 [23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是两站的业务源码。Sites 托管仓库接收从已审查提交生成的源码，并保留现有项目的 `.openai/hosting.json`。两站使用各自的存储，跨站搬迁用 JSON。独立自托管后端上线后与现有两站保持隔离，不破坏既有入口。
 
@@ -61,9 +61,9 @@
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |
 | [pages/build.mjs](pages/build.mjs) · [docs/](docs/) | Pages 构建入口、生成后的静态页面和资源，以及手写的模型说明。 |
 | [.githooks/](.githooks/) | 仓库共享的 Git 提交/推送前身份与隐私校验钩子（`pre-commit`、`commit-msg`、`pre-push`）。 |
-| [web/](web/) | 独立自托管站前端 Vite 入口（第 4–7 批已合并，第 8 批补强 `/admin` 备份失败状态区分展示与本地 Caddy + Chrome 同源联测；共享 `app/rally/` 工作台与 `lib/table-tennis/` 引擎，详见 [web/README.md](web/README.md)）。 |
-| [server/](server/) | 独立自托管后端服务（独立 `package.json` 与锁文件；第 1–7 批已合并，第 8 批新增生产级 `Dockerfile`、SQLite 在线热备与 7 天清理、30 天加密异地与六类告警去重接口、失败状态覆盖旧成功文件读取与增强防复活恢复演练，未配置密钥默认拒绝且仅限本地回环模拟，详见 [server/README.md](server/README.md)）。 |
-| [deploy/](deploy/) · [.github/workflows/independent-site-build.yml](.github/workflows/independent-site-build.yml) | 第 8 批仅回环 `docker-compose.yml`、Caddy 本地与生产同源反代模板、无密钥 `.env` 示例、定时热备脚本、[RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 人工上线/回滚清单及仅构建校验 CI 工作流。 |
+| [web/](web/) | 独立自托管站前端 Vite 入口（第 4–8 批已合并；第 9 批补齐邮件验证/重置/换绑落地链接处理与版本化 `build-meta.json` 构建；共享 `app/rally/` 工作台与 `lib/table-tennis/` 引擎，详见 [web/README.md](web/README.md)）。 |
+| [server/](server/) | 独立自托管后端服务（独立 `package.json` 与锁文件；第 1–8 批已合并；第 9 批新增开发/封闭测试/生产三模式门禁与安全硬化、Resend 免费套餐适配与持久日月保守配额、中文手机模板、受控迁移脚本与封闭容器真实 HTTP 联测工具，详见 [server/README.md](server/README.md)）。 |
+| [deploy/](deploy/) · [.github/workflows/independent-site-build.yml](.github/workflows/independent-site-build.yml) | 第 8 批已合并（#47）并经第 9 批加固的仅回环 `docker-compose.yml`、Caddy 本地与生产同源反代模板、无密钥 `.env` 示例、定时热备与静态原子切换脚本（`switch-web-release.sh`）、[RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)、[CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 及仅构建校验 CI 工作流。 |
 | [BACKEND-PLAN.md](BACKEND-PLAN.md) · [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) · [DEPLOYMENT.md](DEPLOYMENT.md) | 独立自托管后端长期技术方案、八批串行实施路线图与验收标准，以及服务器部署与运维规范。 |
 
 ## 数据与模型约定
@@ -139,7 +139,7 @@ node scripts/prepare-site-release.mjs <完整-GitHub-SHA> <现有-Sites-checkout
 
 以下方向已确定为后续改造目标，**尚未在当前代码中实现**：
 
-- **独立自托管主站与八批串行后端演进**：定位为未来主站（球友邀请内测后面向公众，核心永久免费），保留现有品牌 UI、GitHub Pages 与 ChatGPT Site。当前已完成服务器第一阶段基础环境初始化，以及第 1–7 批后端骨架、SQLite WAL + Drizzle 云端同步、Better Auth 认证/邀请/管理员 TOTP、独立站前端游客工作流/安全迁入/离线缓存/实战持久补传/退出三选一、30 天回收站、7 天冷静期注销与独立持久撤销账本、私有管理页与隐私红线审计（均已合并）；第 8 批容器编排、Caddy 同源模板、在线热备与 7 天留存、30 天加密异地与去重告警接口、防复活恢复演练与人工发布/回滚清单已实现待合并（仅本机回环模拟；本机无 Docker 未实跑镜像构建）；正式域名、自动 HTTPS、真实发信/异地/告警与生产上线均须另行授权。
+- **独立自托管主站与串行后端演进**：定位为未来主站（球友邀请内测后面向公众，核心永久免费），保留现有品牌 UI、GitHub Pages 与 ChatGPT Site。当前已完成服务器第一阶段基础环境初始化，且第 1–8 批（含第 8 批 #47 容器回环编排、Caddy 同源模板、在线热备与 7 天留存、30 天加密异地/去重告警接口与防复活恢复演练）均已合并；第 9 批生产运行模式门禁与安全硬化、Resend 免费套餐服务端适配（含持久日月保守限额与中文手机模板）、版本化静态构建与原子切换、受控迁移与封闭容器联测工具已实现待合并（仅本机与模拟 `fetch` 验证；本机无 Docker/Caddy 未实跑容器）；第 10 批实机复测、正式域名、自动 HTTPS、真实 Resend 发信/异地/告警与生产上线均须另行人工核验与授权。
 - **界面信息透出与独立对手档案**：按需在工作台界面透出可选到位/站位追问、临场时间线、多线路质量对比、漏防代价排行与 `2×2` 备战分支；在数据模型层评估新增独立对手 ID 字段以替代仅按 `category` 分类区分。
 - **未标定技术与真实世界实验标定**：持续评估 `UNVERIFIED_TECHNIQUES`（挑拉、紧凑起板、扣杀、放高球、中远台救球）与防弧细化的标定需求；基于球馆实测与教练盲评校准碰撞/摩擦系数、挥拍净空包络、业余选手到位速度分布及临界球/高吊前冲的比赛选择边界。
 - **发球触球高度与三维扩展（待讨论）**：后续可考虑在「发球设置」开放球心距台面高度，以及三维球台呈现；现有二维落点、二跳出边和连续轨迹仍是当前工作流。

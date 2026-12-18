@@ -24,7 +24,7 @@ import {
   verification as verificationTable,
 } from "./db/schema.mjs"
 import { createInviteStore } from "./invites.mjs"
-import { createLocalMockMailer } from "./mailer.mjs"
+import { createConfiguredMailer, MailDeliveryError } from "./mailer.mjs"
 import { createRateLimiter } from "./rate-limit.mjs"
 import {
   REVOCATION_KIND,
@@ -229,6 +229,8 @@ export function createAuthService({
   db,
   authConfig,
   mailer = null,
+  mailFetch = undefined,
+  mailSleep = undefined,
   rateLimits = {},
   now = () => Date.now(),
   onLog = null,
@@ -295,7 +297,84 @@ export function createAuthService({
     throw error
   }
 
-  const effectiveMailer = mailer ?? createLocalMockMailer({ now })
+  if (mailer && authConfig.runtimeMode === "production" && mailer.provider === "mock") {
+    ownedLedger?.close()
+    throw new Error("Mock mailer cannot be used in production runtime mode.")
+  }
+
+  const mailErrorStorage = new AsyncLocalStorage()
+  const effectiveMailer =
+    mailer ??
+    createConfiguredMailer({
+      db,
+      authConfig,
+      fetchImpl: mailFetch,
+      now,
+      sleep: mailSleep,
+      onEvent: (event) => emitSafeLog("info", "mail_delivery", event),
+    })
+
+  function buildAuthCallbackUrl(rawUrl, defaultCallbackPath, fallbackPathname, token) {
+    const origin = authConfig.appOrigin
+    let callbackURL = `${origin}${defaultCallbackPath}`
+    if (typeof rawUrl === "string" && rawUrl.trim()) {
+      try {
+        const parsed = new URL(rawUrl, origin)
+        const existingCb = parsed.searchParams.get("callbackURL")
+        if (existingCb) {
+          const parsedCb = new URL(existingCb, origin)
+          const isBareRoot = parsedCb.pathname === "/" && !parsedCb.search && !parsedCb.hash
+          const isInternalAuthAction = parsedCb.pathname === "/" && parsedCb.searchParams.has("authAction")
+          if (
+            !isBareRoot &&
+            !isInternalAuthAction &&
+            parsedCb.origin === origin &&
+            (parsedCb.protocol === "https:" || parsedCb.protocol === "http:")
+          ) {
+            callbackURL = parsedCb.toString()
+          }
+        }
+      } catch {
+        // Keep safe default same-origin callbackURL.
+      }
+    }
+    const target = new URL(fallbackPathname, origin)
+    if (token) target.searchParams.set("token", token)
+    target.searchParams.set("callbackURL", callbackURL)
+    return target.toString()
+  }
+
+  function buildResetPasswordActionUrl(token) {
+    const target = new URL("/", authConfig.appOrigin)
+    target.searchParams.set("resetToken", String(token ?? ""))
+    return target.toString()
+  }
+
+  async function sendTransactionalMail(message) {
+    try {
+      return await effectiveMailer.send(message)
+    } catch (error) {
+      if (error instanceof MailDeliveryError) {
+        const mailCtx = mailErrorStorage.getStore()
+        if (mailCtx) mailCtx.error = error
+      }
+      throw error
+    }
+  }
+
+  async function sendSecurityAlertSafe(message) {
+    try {
+      await effectiveMailer.send(message)
+      return { ok: true }
+    } catch (error) {
+      emitSafeLog("warn", "security_alert_mail_failed", {
+        event: String(message?.meta?.event ?? "unknown").slice(0, 64),
+        code: error instanceof MailDeliveryError ? error.code : "MAIL_ALERT_FAILED",
+      })
+      return { ok: false, code: error instanceof MailDeliveryError ? error.code : "MAIL_ALERT_FAILED" }
+    }
+  }
+
   const invites = createInviteStore(db, { secret: authConfig.secret, now })
   const rateLimiter = createRateLimiter({ now, rules: rateLimits })
   const toStoredSessionToken = createSessionTokenHasher(authConfig.secret)
@@ -339,7 +418,7 @@ export function createAuthService({
     adminUserIds: authConfig.adminUserIds,
     adminSessionTtlSeconds: authConfig.adminSessionTtlSeconds,
     now,
-    mailer: effectiveMailer,
+    mailer: { send: sendSecurityAlertSafe },
     recordSecurityEvent,
     ledger,
   })
@@ -347,7 +426,7 @@ export function createAuthService({
   const accountDeletion = createAccountDeletionService({
     db,
     ledger,
-    mailer: effectiveMailer,
+    mailer: { send: sendSecurityAlertSafe },
     recordSecurityEvent,
     gracePeriodMs: (authConfig.accountDeletionGraceSeconds ?? DEFAULT_DELETION_GRACE_SECONDS) * 1000,
     now,
@@ -426,13 +505,18 @@ export function createAuthService({
       resetPasswordTokenExpiresIn: authConfig.passwordResetTtlSeconds,
       revokeSessionsOnPasswordReset: true,
       async sendResetPassword({ user, url, token }) {
-        await effectiveMailer.send({
+        const actionUrl = buildResetPasswordActionUrl(token)
+        await sendTransactionalMail({
           type: "reset-password",
           to: user.email,
           subject: "重置密码链接（短时单次有效）",
           text: "请点击重置链接设置新密码，成功后将自动下线所有已登录设备。",
-          url,
+          url: actionUrl,
           token,
+          meta: {
+            ttlSeconds: authConfig.passwordResetTtlSeconds,
+            rawAuthUrlPresent: Boolean(url),
+          },
         })
       },
       async onPasswordReset({ user }) {
@@ -440,7 +524,7 @@ export function createAuthService({
         // ensure any residual admin_sessions rows in main DB are cleared cleanly.
         adminAuth.revokeAdminSessionsForUser(user.id, { recordInLedger: false })
         recordSecurityEvent(user.id, "password_reset")
-        await effectiveMailer.send({
+        await sendSecurityAlertSafe({
           type: "security-alert",
           to: user.email,
           subject: "安全提醒：密码已重置",
@@ -457,15 +541,24 @@ export function createAuthService({
       async sendVerificationEmail({ user, url, token }) {
         const payload = await verifyJWT(token, authConfig.secret)
         const isChangeEmail = payload?.requestType === "change-email-verification"
-        await effectiveMailer.send({
+        const actionUrl = buildAuthCallbackUrl(
+          url,
+          isChangeEmail
+            ? "/?authAction=change-email&status=success"
+            : "/?authAction=verify-email&status=success",
+          "/api/auth/verify-email",
+          token,
+        )
+        await sendTransactionalMail({
           type: isChangeEmail ? "change-email-verify" : "verify-email",
           to: user.email,
           subject: isChangeEmail ? "确认绑定新邮箱" : "验证您的邮箱以启用云端同步",
           text: isChangeEmail
             ? "请通过验证链接确认将新邮箱绑定至您的账号。"
             : "请完成邮箱验证以解锁云端套路与复盘同步功能。",
-          url,
+          url: actionUrl,
           token,
+          meta: { ttlSeconds: authConfig.emailVerificationTtlSeconds },
         })
       },
     },
@@ -474,14 +567,20 @@ export function createAuthService({
         enabled: true,
         updateEmailWithoutVerification: false,
         async sendChangeEmailConfirmation({ user, newEmail, url, token }) {
-          await effectiveMailer.send({
+          const actionUrl = buildAuthCallbackUrl(
+            url,
+            "/?authAction=change-email-confirmed&status=pending-new-email",
+            "/api/auth/verify-email",
+            token,
+          )
+          await sendTransactionalMail({
             type: "change-email-confirm",
             to: user.email,
             subject: "安全确认：正在申请换绑邮箱",
             text: "您的账号正在申请更换绑定邮箱，如确认是本人操作请继续确认；如非本人操作请立即修改密码。",
-            url,
+            url: actionUrl,
             token,
-            meta: { newEmail },
+            meta: { newEmail, ttlSeconds: authConfig.emailVerificationTtlSeconds },
           })
         },
       },
@@ -588,7 +687,7 @@ export function createAuthService({
                   .where(eq(userTable.id, createdSession.userId))
                   .get()
                 if (accountOwner?.email) {
-                  await effectiveMailer.send({
+                  await sendSecurityAlertSafe({
                     type: "security-alert",
                     to: accountOwner.email,
                     subject: "安全提醒：检测到新设备登录",
@@ -1019,7 +1118,7 @@ export function createAuthService({
         .get()
       if (existing && existing.emailVerified && !ledger.isAccountDeleted(existing.id)) {
         recordSecurityEvent(existing.id, "failed_login_burst")
-        await effectiveMailer.send({
+        await sendSecurityAlertSafe({
           type: "security-alert",
           to: existing.email,
           subject: "安全提醒：检测到多次登录失败尝试",
@@ -1323,6 +1422,8 @@ export function createAuthService({
     accountDeletion,
     replayState,
     signupContextStorage,
+    mailErrorStorage,
+    sendSecurityAlertSafe,
     toStoredSessionToken,
     getRegistrationMode,
     isAccountDisabled,

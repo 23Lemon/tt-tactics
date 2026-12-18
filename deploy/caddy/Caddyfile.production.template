@@ -2,7 +2,8 @@
 # 注意：
 # 1. 在正式域名完成 DNS 解析并由 Caddy 自动签发 HTTPS 证书前，不得对外放开 /api/* 与用户登录。
 # 2. 修改 /etc/caddy/Caddyfile 后须以 caddy 服务用户执行 `caddy validate` 再 `reload`，避免日志属主异常。
-# 3. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
+# 3. /srv/tt-tactics/web 建议通过 deploy/scripts/switch-web-release.sh 维护为指向 /srv/tt-tactics/releases/web/<release> 的原子软链接。
+# 4. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
 
 {$SITE_DOMAIN} {
 	encode zstd gzip
@@ -10,14 +11,20 @@
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
 
-	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器
+	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器（传递真实 TCP 对端 IP 并剔除客户端伪造的 X-Forwarded-Host）
 	@api path /api /api/*
 	handle @api {
-		reverse_proxy 127.0.0.1:3001
+		reverse_proxy 127.0.0.1:3001 {
+			header_up Host {http.request.host}
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-Host
+		}
 	}
 
 	# /admin/* 子路径规范重定向至 /admin，强制防缓存与防搜索引擎索引
@@ -54,7 +61,7 @@
 		file_server
 	}
 
-	# 同源静态 Vite 产物（/srv/tt-tactics/web）
+	# 同源静态 Vite 产物（/srv/tt-tactics/web，支持原子切换软链接）
 	handle {
 		root * /srv/tt-tactics/web
 		@static_bad_method not method GET HEAD
@@ -62,7 +69,7 @@
 			close
 		}
 
-		@no_cache path / /index.html /sw.js
+		@no_cache path / /index.html /sw.js /build-meta.json
 		header @no_cache Cache-Control "no-cache"
 
 		@assets path /web-assets/*

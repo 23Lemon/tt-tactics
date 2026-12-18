@@ -1,8 +1,8 @@
 # 独立后端部署架构与运维规范
 
-本文档定义乒乓球发接发技战术分析平台独立后端的部署架构、目录规范、安全要求与维护流程，供后续开发与 AI 工具协作遵循。长期产品与技术方案见 [BACKEND-PLAN.md](BACKEND-PLAN.md)，八批串行开发与验收标准见 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md)。
+本文档定义乒乓球发接发技战术分析平台独立后端的部署架构、目录规范、安全要求、第 10 批运行契约与维护流程，供后续开发与 AI 工具协作遵循。长期产品与技术方案见 [BACKEND-PLAN.md](BACKEND-PLAN.md)，分批串行开发与验收标准见 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md)，人工上线/回滚清单见 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)，封闭容器实机复现指南见 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)。
 
-> **文档分层与安全红线**：本公开文档仅记录架构约定与操作规范，**严禁**写入服务器 IP、实例 ID、实际 SSH 用户名、私钥路径、密码、Token、运行时 `.env` 密钥或具体安全阈值等生产环境细节。实际连接信息由维护者通过本机 `~/.ssh/config` 与本机私有交接文档独立管理；生产环境变量仅存放于服务器本地受限目录，不进入 Git 仓库或容器镜像。
+> **文档分层与安全红线**：本公开文档仅记录架构约定与操作规范，**严禁**写入服务器 IP、实例 ID、实际 SSH 用户名、私钥路径、密码、Token、运行时 `.env` 密钥或具体生产安全阈值等生产环境细节。实际连接信息由维护者通过本机 `~/.ssh/config` 与本机私有交接文档独立管理；生产环境变量仅存放于服务器本地受限目录，不进入 Git 仓库或容器镜像。
 
 ---
 
@@ -10,31 +10,42 @@
 
 - **独立定位与隔离**：独立自托管后端用于提供账号体系、云端存储与跨设备同步，与现有 **GitHub Pages** 和 **ChatGPT Site** 保持完全隔离，不破坏既有入口。
 - **单机轻量架构**：采用单台轻量云服务器，保持环境精简，不安装无关管理面板或冗余后台服务。
-- **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，规划为同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机后端容器，减少不必要的跨域（CORS）配置。
-- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth**，以 **Docker / Docker Compose** 仅回环容器化运行（按 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 分批引入：第 1–7 批后端骨架、SQLite WAL + Drizzle 同步迁移、Better Auth 认证/邀请/管理员 TOTP、独立站 `web/` 游客本地库/PWA/安全迁入/离线缓存/持久补传队列/退出三选一、30 天回收站、7 天冷静期注销与独立持久撤销账本热备防复活、私有管理页与隐私红线审计均已合并；第 8 批容器编排、Caddy 同源模板、在线热备与 7 天清理、30 天加密异地/去重告警接口、恢复演练与人工发布/回滚清单已实现待合并且仅限本机回环模拟）。
+- **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，规划为同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机回环后端容器（传递 `X-Real-IP {remote_host}` 并剥离客户端伪造的 `X-Forwarded-Host`），减少不必要的跨域（CORS）配置。
+- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth + Resend 免费套餐适配**，以 **Docker / Docker Compose** 仅回环容器化运行（第 1–8 批已全部合并，其中第 8 批 #47；第 9 批完成运行模式门禁、安全硬化、Resend 免费套餐适配、版本化构建、静态原子切换与封闭容器联测工具，待评审合并）。
 
 ---
 
-## 2. 目录与持久化规范
+## 2. 目录、权限与第 10 批运行契约
 
-服务器上的项目部署、运行配置与持久化数据统一集中在 `/srv/tt-tactics/` 下，按职责分层：
+服务器上的项目部署、运行配置与持久化数据统一集中在 `/srv/tt-tactics/` 下，按职责分层并限定最小权限：
 
-| 目录 | 职责 |
-| --- | --- |
-| `/srv/tt-tactics/app/` | Docker Compose 编排文件、发布配置与运维脚本 |
-| `/srv/tt-tactics/web/` | 同域名前端静态构建产物（供 Caddy 静态托管） |
-| `/srv/tt-tactics/data/` | SQLite 持久化数据目录（数据库及 WAL 相关文件，独立于容器生命周期） |
-| `/srv/tt-tactics/backups/` | SQLite 在线一致性热备输出目录 |
-| `/srv/tt-tactics/env/` | 生产环境变量与密钥目录（仅宿主机本地维护，严禁入库或打入镜像） |
-| `/srv/tt-tactics/logs/` | 应用与运维备份脚本日志目录（含独立于备份卷的 `/srv/tt-tactics/logs/backup-status/` 状态目录，单独只读挂载供容器读取） |
-| `/srv/tt-tactics/caddy/` | 正式域名反向代理配置模板 |
+| 路径 | 职责 | 建议权限与属主 | 第 10 批运行依赖/挂载说明 |
+| --- | --- | --- | --- |
+| `/srv/tt-tactics/app/` | 仓库检出或发布目录（Compose 编排、`deploy/scripts/`、宿主机热备脚本） | 目录 `0750`，部署用户 | 宿主机 cron/systemd 调用 `backup-cron.sh` 与 `switch-web-release.sh` |
+| `/srv/tt-tactics/releases/web/` | 静态前端版本化产物目录（每次发布独立子目录，默认保留最近 5 版） | 目录 `0755`，文件 `0644`（`caddy` 可读） | 由 `deploy/scripts/switch-web-release.sh` 原子管理 |
+| `/srv/tt-tactics/web` | 指向当前生效静态版本的原子软链接（Caddy `root * /srv/tt-tactics/web`） | 软链接，目标对 `caddy` 可读 | `deploy` 与 `rollback` 原子切换，零半更新态 |
+| `/srv/tt-tactics/data/` | SQLite 主库（`tt-tactics.sqlite` + WAL/SHM）与独立持久撤销账本（`revocation-ledger.sqlite`） | 目录 `0750`，文件 `0640`，属主与容器 `APP_UID:APP_GID` 对齐 | 读写挂载至容器 `/srv/tt-tactics/data`；严禁将撤销账本打包进主库热备或随主库回滚覆盖 |
+| `/srv/tt-tactics/backups/` | SQLite 在线一致性热备（`.sqlite` + `.manifest.json`，本机保留 7 天） | 目录 `0750`，宿主机备份用户可写，容器只读 | 只读挂载至容器 `/srv/tt-tactics/backups:ro` |
+| `/srv/tt-tactics/env/` | 宿主机受限环境变量文件（`server.env`） | 目录 `0700`，文件 `0600` | 由 Compose `env_file` 注入，严禁入库或打入镜像 |
+| `/srv/tt-tactics/logs/` | 运维日志与独立热备状态目录（`/srv/tt-tactics/logs/backup-status/backup-status.json`） | 目录 `0750`，状态文件 `0640` | 状态目录单独只读挂载至容器 `/srv/tt-tactics/backup-status:ro`，与备份卷物理隔离 |
+| `/srv/tt-tactics/caddy/` | 正式域名反向代理配置模板 | 目录 `0750` | 校验后同步 `/etc/caddy/Caddyfile` |
+
+### 宿主机与容器运行依赖（第 10 批）
+
+- **宿主机软件**：Docker Engine + Compose v2、Caddy v2、Node.js `>= 22.13.0`（供宿主机 `backup-cron.sh` 调用 `server/scripts/run-backup.mjs`）、`flock`（防并发热备重叠）；无需在生产机安装前端构建工具链（推荐在 CI 或本地构建静态包与版本化镜像）。
+- **容器安全约束**：非 root `node`（`APP_UID`/`APP_GID` 严禁为 `0`）、`init: true`、`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`、`tmpfs /tmp`（`noexec,nosuid,size=64m`）、`cpus: "1.0"`、`mem_limit: 512m`、`pids_limit: 128`、`stop_grace_period: 15s`、`network_mode: host` + `HOST=127.0.0.1`。
+- **备份与告警扩展接口**：
+  - **本机在线热备**：`deploy/scripts/backup-cron.sh` → `server/scripts/run-backup.mjs` → `server/src/backup-runner.mjs`（SQLite 在线 `.backup()` + `integrity_check` + `foreign_key_check` + 7 天留存 + 独立状态文件更新）。
+  - **30 天加密异地备份接口**：`server/src/backup-offsite.mjs`（AES-256-GCM 认证加密、防篡改与 30 天到期淘汰，默认禁用，第 10 批按需接入真实对象存储适配器并离线保管加密密钥）。
+  - **六类去重告警接口**：`server/src/alerts.mjs`（覆盖 `downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`，支持冷却去重、严重度升级穿透、恢复通知与敏感路径/密钥清洗；可通过 `ALERT_LOG_PATH` / `ALERT_STATE_PATH` 落盘 JSONL 或在第 10 批注入真实通知适配器）。
+  - **Resend 免费套餐发信接口**：`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs`（生产强制 `MAIL_PROVIDER=resend`、持久 SQLite 日/月保守配额默认 `90/2700`、超时有限重试、`Idempotency-Key` 去重与限频可恢复）。
 
 ### SQLite 与 Drizzle 持久化约束
 
-1. **宿主机持久化卷**：数据库文件必须挂载在宿主机 `/srv/tt-tactics/data/`，严禁写入容器临时层。
-2. **非 root 权限对齐**：后端容器应以非 root 用户运行，并与宿主机数据目录属主权限对齐，禁止放宽为全局可写权限。
-3. **单写实例与 WAL 模式**：SQLite 生产库应启用 WAL 模式并设置合理的锁等待超时，避免多容器并发挂载写入同一数据库文件。
-4. **先备份再迁移**：严禁直接复制正在写入的 SQLite WAL 数据库文件；执行 Drizzle 线上表结构迁移前，必须先通过 `sqlite3` 的 `.backup` 命令在 `/srv/tt-tactics/backups/` 生成一致性热备。
+1. **宿主机持久化卷**：数据库文件与独立撤销账本必须挂载在宿主机 `/srv/tt-tactics/data/`，严禁写入容器临时层。
+2. **非 root 权限对齐**：后端容器以非 root 用户运行，并与宿主机数据目录属主权限对齐，禁止放宽为全局可写权限。
+3. **单写实例与 WAL 模式**：SQLite 生产库启用 WAL 模式与 `busy_timeout`，避免多容器并发挂载写入同一数据库文件。
+4. **先备份再迁移**：严禁直接复制正在写入的 SQLite WAL 数据库文件；升级或执行 Drizzle 迁移（`node scripts/migrate.mjs`）前，必须先通过 `backup-cron.sh` 在 `/srv/tt-tactics/backups/` 生成一致性热备。
 
 ---
 
@@ -44,6 +55,12 @@
 - **网络与端口隔离**：
   - 云平台防火墙与宿主机防火墙双重收敛入站流量，仅开放必要的 SSH 与 Web 入口端口。
   - 所有容器服务**必须**仅绑定宿主机回环地址（`127.0.0.1`），严禁将内部或后端端口直接暴露到 `0.0.0.0`（避免 Docker 自动写入的防火墙规则绕过宿主机防火墙）。
+- **运行模式与默认安全关闭**：
+  - 明确区分 `development`（默认）、`closed-test`（封闭容器/回环测试）与 `production`（正式生产）三种模式。
+  - 生产模式默认关闭，必须同时显式配置 `NODE_ENV=production`、`APP_RUNTIME_MODE=production`、`ENABLE_PRODUCTION_RUNTIME=true`，且强制校验强随机 `AUTH_SECRET`、精确官方 `https://` `APP_ORIGIN`、独立 `REVOCATION_LEDGER_PATH`、真实 `MAIL_PROVIDER=resend`（拒绝 `mock`、拒绝 `resend.dev` 沙箱发件域与占位密钥）与合法 `TRUST_PROXY=loopback`；任一缺失即启动失败关闭。
+- **Host / Origin / 代理信任与 Cookie 防护**：
+  - 生产态非健康检查接口强制校验精确 `Host` 与代理头（兼容回环 `GET /api/health` 探针），剥离不可信代理头；仅当 `TRUST_PROXY=loopback` 且真实 TCP 对端为回环地址时才采用 Caddy 注入的 `X-Real-IP` 或右侧可信 `X-Forwarded-For` 做限流与审计，防止伪造头绕过限流。
+  - HTTPS 生产态普通会话使用 `__Secure-better-auth.session_token`（`HttpOnly; Secure; SameSite=Lax`），管理员 TOTP 短会话使用 `__Secure-tt_admin_session`（`HttpOnly; Secure; SameSite=Strict; Path=/api/admin`），并拒绝不安全同名降级 Cookie。
 - **防暴力破解与系统维护**：启用 SSH 防暴力破解防护与系统自动安全更新；配置 Swap、系统日志及容器日志轮转上限，避免低内存 OOM 或日志占满磁盘。
 - **HTTPS 上线门禁**：在正式域名完成解析并由 Caddy 启用自动 HTTPS 前，反向代理仅保留基础健康检查占位，拦截 `/api/*`，**不得**对外开放真实用户认证、会话 Cookie 或用户数据接口。
 
@@ -54,15 +71,15 @@
 ### 4.1 变更与发布前置规则
 
 - 所有涉及后端代码、容器编排、数据库迁移与部署文档的仓库变更，均遵循 [AGENTS.md](AGENTS.md) 的 PR 流程，从最新 `origin/main` 建立 `codex/` 分支，经审阅并合入 `main` 后再执行线上部署。
-- 低内存服务器应优先在本地或 CI 完成镜像构建与静态资源编译，避免在生产机上同时运行重型构建任务与线上服务。
+- 低内存服务器优先在本地或 CI 完成镜像构建与静态资源编译，避免在生产机上同时运行重型构建任务与线上服务。
 
-### 4.2 正式域名与业务上线流程
+### 4.2 正式域名与业务上线流程（第 10 批人工批准执行）
 
 1. **域名与 HTTPS 就绪**：完成正式域名 DNS 解析后，基于 `/srv/tt-tactics/caddy/` 中的模板更新 `/etc/caddy/Caddyfile`，以 `caddy` 服务用户校验配置并平滑重载，由 Caddy 自动申请并续期 TLS 证书。
-2. **准备运行环境**：在宿主机 `/srv/tt-tactics/env/` 中维护生产环境变量文件并设置最小可读权限。
-3. **备份与迁移**：升级数据库结构前先在宿主机执行 SQLite 在线热备，再受控执行 Drizzle 迁移。
-4. **启动与发布**：在 `/srv/tt-tactics/app/` 通过 `docker compose` 启动仅绑定 `127.0.0.1` 的后端服务，并同步前端静态产物至 `/srv/tt-tactics/web/`（或反代本机前端容器）。
-5. **上线验收**：核验 HTTPS 证书、健康检查、同源 `/api/*` 响应、Cookie 安全属性，以及容器重启后的 SQLite 数据持久化。
+2. **准备运行环境**：在宿主机 `/srv/tt-tactics/env/server.env` 中维护生产环境变量文件（权限 `0600`），完成 Resend 正式域名验证与管理员 ID 核对。
+3. **备份与迁移**：升级数据库结构前先在宿主机执行 `sh /srv/tt-tactics/app/deploy/scripts/backup-cron.sh` 生成 SQLite 在线热备，再受控执行迁移预检 `node scripts/migrate.mjs`。
+4. **原子切换与版本化启动**：通过 `deploy/scripts/switch-web-release.sh deploy` 原子切换 `/srv/tt-tactics/web` 静态产物，并使用明确版本标签（`TT_SERVER_IMAGE`）启动仅绑定 `127.0.0.1` 的后端容器。
+5. **上线验收**：按 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 核验 HTTPS 证书、健康检查、`/build-meta.json`、同源 `/api/*` 响应、Cookie 安全属性、真实邮件链接点击跳转、以及容器重启后的 SQLite 数据持久化。
 
 ### 4.3 日常运维操作原则
 
@@ -74,10 +91,10 @@
 
 ## 5. 当前状态与待办事项
 
-当前已完成第一阶段服务器基础环境初始化（系统安全加固、SSH 密钥登录、双层防火墙、Docker / Compose、Caddy 占位配置与 `/srv/tt-tactics/` 目录规划）；仓库内第 1–7 批后端骨架、核心云端同步、Better Auth 认证/邀请/管理员 TOTP、独立站前端游客工作流/安全迁入/离线缓存/持久补传队列、30 天回收站、7 天冷静期注销与独立持久撤销账本、私有管理页与隐私红线审计均已合并；第 8 批生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`、Caddy 本地/生产同源配置模板（`deploy/caddy/`）、SQLite 在线热备与 7 天清理（失败状态覆盖旧成功文件展示）、30 天加密异地与六类告警去重接口、增强防复活恢复演练、仅构建 CI 工作流与上线/回滚人工清单（[deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)）已实现待合并（仅限本机回环模拟，且本机未安装 Docker 未实跑容器构建/启动）；尚未接入真实外部发信、正式域名或生产部署。
+当前已完成第一阶段服务器基础环境初始化，且仓库内 **第 1–8 批已全部合并至 `main`**（第 8 批 #47 已合并）；**第 9 批**已完成生产运行模式门禁（开发/封闭测试/生产）、Host/Origin/代理信任/限流防伪/安全 Cookie/响应头/异常脱敏硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重、独立站邮件链接可用性验证）、Dockerfile/Compose/Caddy/版本化构建/静态原子切换脚本、受控迁移脚本与封闭容器真实 HTTP 联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)），待评审合并。本机无 Docker Engine 与 Caddy，且未接触生产服务器或真实 Resend 发信。
 
-后续待完成事项（按八批串行路线图推进，真实上线另行授权）：
+后续待完成事项（真实上线须维护者实机验证并另行授权）：
 
-- [x] 第 7 批：完成私有管理页与隐私红线审计（已合并，#46）
-- [x] 第 8 批：完成仅回环 Docker Compose 编排、Caddy 同源静态 Vite + `/api/*` 联调、SQLite 在线热备（本机 7 天、预留加密异地 30 天接口）、告警去重接口、恢复演练与上线/回滚清单（已实现待合并，仅本机模拟验证）
-- [ ] 上线前另行授权：按 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 完成正式域名解析、切换 Caddy 至同源自动 HTTPS 模式、接入真实发信与可选异地/告警适配器、核验生产环境变量并按「构建自动、发布与回退人工批准」上线
+- [x] 第 1–8 批：核心同步、Better Auth 认证、独立站前端与离线补传、回收站与注销防复活、私有管理页、Docker 回环编排、热备/异地/告警与恢复演练（均已合并，第 8 批 #47）
+- [x] 第 9 批：生产运行模式门禁与安全硬化、Resend 免费套餐适配与模板、版本化构建与静态原子切换、封闭容器联测工具与第 10 批运行契约文档（本批待合并，仅本地与模拟 fetch 核验）
+- [ ] 第 10 批（实机验证与正式上线，须人工批准）：按 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 在实机完成 Docker 封闭联测与恢复演练，并按 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 完成正式域名解析、Caddy 自动 HTTPS、真实 Resend 发信域名配置、可选异地备份/告警通道接入与生产上线

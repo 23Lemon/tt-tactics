@@ -303,6 +303,40 @@ export const adminAuditLogs = sqliteTable(
   (table) => [index("admin_audit_logs_created_idx").on(table.createdAt)],
 )
 
+export const mailQuotaCounters = sqliteTable(
+  "mail_quota_counters",
+  {
+    periodType: text("period_type").notNull(),
+    periodKey: text("period_key").notNull(),
+    sentCount: integer("sent_count").notNull().default(0),
+    reservedCount: integer("reserved_count").notNull().default(0),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.periodType, table.periodKey] })],
+)
+
+export const mailDeliveryLog = sqliteTable(
+  "mail_delivery_log",
+  {
+    idempotencyKey: text("idempotency_key").primaryKey(),
+    mailType: text("mail_type").notNull(),
+    recipientHash: text("recipient_hash").notNull(),
+    status: text("status").notNull(),
+    provider: text("provider").notNull(),
+    providerMessageId: text("provider_message_id").notNull().default(""),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    httpStatus: integer("http_status"),
+    errorCode: text("error_code").notNull().default(""),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (table) => [
+    index("mail_delivery_log_expires_idx").on(table.expiresAt),
+    index("mail_delivery_log_status_idx").on(table.status, table.updatedAt),
+  ],
+)
+
 export const schema = {
   routines,
   playerPreferences,
@@ -325,4 +359,6 @@ export const schema = {
   dailyActiveUsers,
   featureUsageDaily,
   adminAuditLogs,
+  mailQuotaCounters,
+  mailDeliveryLog,
 }

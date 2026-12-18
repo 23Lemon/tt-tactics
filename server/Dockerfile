@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # Build from repository root so server/src/contracts.mjs can import shared lib/table-tennis/*.mjs:
-#   docker build -f server/Dockerfile -t tt-tactics-server:local .
+#   docker build -f server/Dockerfile \
+#     --build-arg APP_VERSION=v0.9.0 \
+#     --build-arg GIT_SHA=$(git rev-parse --short=12 HEAD) \
+#     -t tt-tactics-server:v0.9.0 .
 
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app/server
@@ -17,13 +20,23 @@ WORKDIR /app/server
 
 ARG APP_UID=1000
 ARG APP_GID=1000
+ARG APP_VERSION=dev
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
 
-# Align non-root runtime user permissions with host /srv/tt-tactics/data ownership (never root).
-RUN if [ "$(id -u node)" != "${APP_UID}" ] || [ "$(id -g node)" != "${APP_GID}" ]; then \
-      groupmod -g "${APP_GID}" node && usermod -u "${APP_UID}" -g "${APP_GID}" node; \
-    fi \
+LABEL org.opencontainers.image.title="tt-tactics-server" \
+      org.opencontainers.image.description="Independent self-hosted backend for TT-Tactics (loopback-only, non-root)" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
+# Fail closed if root UID/GID is requested; align non-root runtime user permissions with host /srv/tt-tactics/data.
+RUN test "${APP_UID}" -ne 0 && test "${APP_GID}" -ne 0 \
+  && if [ "$(id -g node)" != "${APP_GID}" ]; then groupmod -g "${APP_GID}" node; fi \
+  && if [ "$(id -u node)" != "${APP_UID}" ]; then usermod -u "${APP_UID}" -g "${APP_GID}" node; fi \
   && mkdir -p /app/lib/table-tennis /app/server/data /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status \
-  && chown -R node:node /app /srv/tt-tactics
+  && chown -R node:node /app /srv/tt-tactics \
+  && chmod 0750 /srv/tt-tactics /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status
 
 # Copy production dependencies, shared pure-ESM table-tennis validation engine, and server code.
 COPY --from=deps --chown=node:node /app/server/node_modules ./node_modules
@@ -49,20 +62,24 @@ COPY --chown=node:node lib/table-tennis/sharing.mjs /app/lib/table-tennis/sharin
 COPY --chown=node:node lib/table-tennis/tactics.mjs /app/lib/table-tennis/tactics.mjs
 COPY --chown=node:node lib/table-tennis/trajectory.mjs /app/lib/table-tennis/trajectory.mjs
 
-# Loopback-only default; never bind 0.0.0.0.
+# Loopback-only, fail-closed default (never bind 0.0.0.0; production requires explicit opt-in via host env_file).
 # Status file lives in a separate read-only directory mount (/srv/tt-tactics/backup-status)
 # independent from the backup volume (/srv/tt-tactics/backups) so backup-volume EACCES/ENOSPC
 # cannot prevent writing status="failed".
 ENV HOST=127.0.0.1 \
     PORT=3001 \
+    APP_RUNTIME_MODE=development \
+    ENABLE_PRODUCTION_RUNTIME=false \
+    APP_VERSION="${APP_VERSION}" \
     DB_PATH=/srv/tt-tactics/data/tt-tactics.sqlite \
     REVOCATION_LEDGER_PATH=/srv/tt-tactics/data/revocation-ledger.sqlite \
     BACKUP_DIR=/srv/tt-tactics/backups \
     BACKUP_STATUS_PATH=/srv/tt-tactics/backup-status/backup-status.json
 
 USER node
+STOPSIGNAL SIGTERM
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health', { signal: AbortSignal.timeout(4000) }).then(async (r) => { if (!r.ok) process.exit(1); const j = await r.json().catch(() => null); process.exit(j && j.status === 'ok' ? 0 : 1); }).catch(() => process.exit(1))"
 
 CMD ["node", "src/index.mjs"]

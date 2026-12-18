@@ -114,7 +114,10 @@ export function startWebPreviewServer({
       : {
           "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
           "X-Content-Type-Options": "nosniff",
-          "Cache-Control": target.endsWith("sw.js") || target.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
+          "Cache-Control":
+            target.endsWith("sw.js") || target.endsWith("index.html") || target.endsWith("build-meta.json")
+              ? "no-cache"
+              : "public, max-age=3600",
         }
     res.writeHead(200, headers)
     if (req.method === "HEAD") {
