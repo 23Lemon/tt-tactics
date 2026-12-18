@@ -212,11 +212,33 @@ test("Batch 7 E2E: web admin client gate, TOTP setup/verify, user disable/enable
     expiresInHours: 12,
     expectedAccountId: adminUser.id,
   })
-  assert.ok(inv.invite.code)
+  assert.match(inv.invite.code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/)
+  assert.ok(/[A-Z]/.test(inv.invite.code) && /[0-9]/.test(inv.invite.code))
+
+  const customInv = await adminClient.createInvite({
+    label: "自定义邀请码",
+    code: "ping88",
+    maxUses: 2,
+    expiresInHours: 12,
+    expectedAccountId: adminUser.id,
+  })
+  assert.equal(customInv.invite.code, "PING88")
+  await assert.rejects(
+    () =>
+      adminClient.createInvite({
+        label: "重复自定义邀请码",
+        code: "PING88",
+        maxUses: 2,
+        expiresInHours: 12,
+        expectedAccountId: adminUser.id,
+      }),
+    (err) => err.status === 409 && err.code === "INVITE_CODE_EXISTS",
+  )
+
   const invList = await adminClient.listInvites({ status: "active", limit: 1, offset: 0, expectedAccountId: adminUser.id })
   assert.equal(invList.items.length, 1)
-  assert.equal(invList.totalMatched, 1)
-  assert.equal(invList.hasMore, false)
+  assert.equal(invList.totalMatched, 2)
+  assert.equal(invList.hasMore, true)
 
   // Verify user list row contains ZERO per-user routine/review counts (strictly account status metadata)
   const usersPage = await adminClient.listUsers({ limit: 1, offset: 0, expectedAccountId: adminUser.id })
