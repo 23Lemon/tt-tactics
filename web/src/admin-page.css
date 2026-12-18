@@ -15,13 +15,13 @@
   --rally-warm-ink: #6e4e1c;
   --rally-danger: #a83b32;
   --rally-danger-bg: #fdf1ef;
-  --rally-danger-line: #d98e86;
+  --rally-danger-line: #c26a62;
   --rally-disabled-bg: #e2eae5;
   --rally-disabled-ink: #465850;
-  --rally-disabled-border: #a8bbb0;
+  --rally-disabled-border: #7c9387;
   --rally-primary-disabled-bg: #dce6e0;
   --rally-primary-disabled-ink: #354e43;
-  --rally-primary-disabled-border: #96ada0;
+  --rally-primary-disabled-border: #7c9387;
   --rally-autofill-bg: #eef5f1;
   --rally-focus-ring: #0f766e;
   min-height: 100dvh;
@@ -284,7 +284,7 @@
 .admin-inline-form select:disabled {
   opacity: 1;
   background: var(--rally-disabled-bg, #e2eae5);
-  border-color: var(--rally-disabled-border, #a8bbb0);
+  border-color: var(--rally-disabled-border, #7c9387);
   color: var(--rally-disabled-ink, #465850);
 }
 
