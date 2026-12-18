@@ -628,23 +628,42 @@ export function createAdminService({
     }
 
     const normalizedLabel = typeof label === "string" ? label.trim().slice(0, 64) : ""
+    const hasCustomCode =
+      code !== undefined && code !== null && !(typeof code === "string" && code.trim() === "")
 
     let created
     try {
       created = authService.invites.createInvite({
-        ...(code !== undefined ? { code } : {}),
+        ...(hasCustomCode ? { code } : {}),
         label: normalizedLabel,
         maxUses: parsedMaxUses,
         expiresAt: resolvedExpiresAt,
       })
     } catch (error) {
+      const errorCode = typeof error?.code === "string" ? error.code : ""
       const message = error instanceof Error ? error.message : "创建邀请码失败。"
-      const isUnique = /UNIQUE constraint/i.test(message)
+      const isUnique = errorCode === "INVITE_CODE_EXISTS" || /UNIQUE constraint/i.test(message)
+      if (isUnique) {
+        return {
+          ok: false,
+          status: 409,
+          code: "INVITE_CODE_EXISTS",
+          error: "该邀请码已存在（含历史已停用或已过期记录），请更换自定义码或留空自动生成。",
+        }
+      }
+      if (errorCode === "INVITE_CODE_COLLISION") {
+        return {
+          ok: false,
+          status: 503,
+          code: "INVITE_CODE_COLLISION",
+          error: "自动生成邀请码发生碰撞，请稍后重试。",
+        }
+      }
       return {
         ok: false,
-        status: isUnique ? 409 : 400,
-        code: isUnique ? "INVITE_CODE_EXISTS" : "INVALID_INVITE_INPUT",
-        error: isUnique ? "该邀请码已存在，请换一个或自动生成。" : message,
+        status: 400,
+        code: errorCode === "INVALID_INVITE_CODE" ? "INVALID_INVITE_CODE" : "INVALID_INVITE_INPUT",
+        error: message,
       }
     }
 
@@ -657,7 +676,7 @@ export function createAdminService({
             action: "invite_created",
             targetType: "invite_code",
             targetId: created.id,
-            detail: { maxUses: created.maxUses, expiresAt: created.expiresAt },
+            detail: { maxUses: created.maxUses, expiresAt: created.expiresAt, custom: hasCustomCode },
           },
           currentTime,
         )

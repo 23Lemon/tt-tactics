@@ -796,6 +796,43 @@ export function createApp({
     return null
   }
 
+  function checkInviteGuessRateLimit(c) {
+    if (!authService) return null
+    const ipKey = getRateLimitKey(c)
+    const checks = [
+      authService.rateLimiter.check("inviteInvalidIp", ipKey),
+      authService.rateLimiter.check("inviteInvalidIpDaily", ipKey),
+      authService.rateLimiter.check("inviteInvalidGlobal", "global"),
+    ]
+    const blocked = checks.filter((entry) => !entry.allowed)
+    if (blocked.length === 0) return null
+    const retryAfterSeconds = Math.max(...blocked.map((entry) => entry.retryAfterSeconds))
+    applyPrivateHeaders(c)
+    c.header("Retry-After", String(retryAfterSeconds))
+    return c.json(
+      {
+        error: "邀请码校验失败次数过多，请稍后再试。",
+        code: "INVITE_RATE_LIMITED",
+      },
+      429,
+    )
+  }
+
+  function recordInviteGuessFailure(c, reason) {
+    if (!authService || !reason || reason === "MISSING_INVITE") return
+    const ipKey = getRateLimitKey(c)
+    if (reason === "INVALID_INVITE" || reason === "INVITE_DISABLED" || reason === "INVITE_EXPIRED") {
+      authService.rateLimiter.consume("inviteInvalidIp", ipKey)
+      authService.rateLimiter.consume("inviteInvalidIpDaily", ipKey)
+      authService.rateLimiter.consume("inviteInvalidGlobal", "global")
+      return
+    }
+    if (reason === "INVITE_EXHAUSTED") {
+      authService.rateLimiter.consume("inviteInvalidIpDaily", ipKey)
+      authService.rateLimiter.consume("inviteInvalidGlobal", "global")
+    }
+  }
+
   // Auth routes
   app.all("/api/auth/*", async (c) => {
     applyPrivateHeaders(c)
@@ -843,8 +880,12 @@ export function createApp({
         forwardPayload.callbackURL = cbCheck.value
       }
       if (registrationMode === "invite-only") {
+        const inviteLimited = checkInviteGuessRateLimit(c)
+        if (inviteLimited) return inviteLimited
+
         const preCheck = authService.invites.canUseInvite(inviteCode)
         if (!preCheck.ok) {
+          recordInviteGuessFailure(c, preCheck.reason)
           return c.json(
             {
               error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
@@ -884,6 +925,7 @@ export function createApp({
           )
         }
         if (signupCtx.inviteError) {
+          recordInviteGuessFailure(c, signupCtx.inviteError)
           return c.json(
             {
               error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
