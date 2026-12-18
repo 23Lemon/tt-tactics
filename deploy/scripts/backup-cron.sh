@@ -7,6 +7,17 @@
 
 set -eu
 
+# 仅收紧 umask 至至少 0027（新文件不宽于 0640、新目录不宽于 0750），绝不放宽已有更严格 umask（如 0077）。
+current_umask="$(umask)"
+case "${current_umask}" in
+  [0-7]|[0-7][0-7]|[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+    umask "$(printf '%04o' $(( 0${current_umask} | 0027 )))"
+    ;;
+  *)
+    umask 0027
+    ;;
+esac
+
 APP_DIR="${TT_APP_DIR:-/srv/tt-tactics/app}"
 DB_PATH="${DB_PATH:-/srv/tt-tactics/data/tt-tactics.sqlite}"
 BACKUP_DIR="${BACKUP_DIR:-/srv/tt-tactics/backups}"

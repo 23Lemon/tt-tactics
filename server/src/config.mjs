@@ -28,6 +28,24 @@ export const DEFAULT_RESEND_MONTHLY_LIMIT = 2700
 export const MAX_RESEND_FREE_MONTHLY_LIMIT = 3000
 export const DEFAULT_MAIL_TIMEOUT_MS = 8000
 export const DEFAULT_MAIL_MAX_RETRIES = 2
+export const MIN_RESTRICTED_UMASK = 0o027
+
+/**
+ * Tightens the current process umask to at least `minMask` (default `0o027`,
+ * capping newly created files at `0640` and directories at `0750`).
+ * Never loosens an already stricter umask (e.g. `0o077` remains `0o077`),
+ * and uses only the 1-argument `process.umask(mask)` form to avoid DEP0139.
+ */
+export function tightenProcessUmask(minMask = MIN_RESTRICTED_UMASK) {
+  if (typeof process.umask !== "function" || process.platform === "win32") {
+    return null
+  }
+  const normalizedMin = minMask & 0o777
+  const previous = process.umask(normalizedMin | 0o077)
+  const effective = (previous | normalizedMin) & 0o777
+  process.umask(effective)
+  return { previous, effective }
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"])
 const LOOPBACK_URL_HOSTNAMES = new Set(["127.0.0.1", "::1", "[::1]", "localhost"])

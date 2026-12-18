@@ -4,7 +4,7 @@ import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 import { createApp } from "./app.mjs"
 import { createAuthService } from "./auth.mjs"
-import { resolveAuthConfig, resolveServerConfig } from "./config.mjs"
+import { resolveAuthConfig, resolveServerConfig, tightenProcessUmask } from "./config.mjs"
 import { openDatabase } from "./db/client.mjs"
 import { ledgerSyncState } from "./db/schema.mjs"
 import {
@@ -16,6 +16,7 @@ import {
 } from "./revocation-ledger.mjs"
 
 export function startServer(options = {}) {
+  tightenProcessUmask()
   const env = {
     NODE_ENV: options.nodeEnv ?? process.env.NODE_ENV,
     APP_RUNTIME_MODE: options.runtimeMode ?? process.env.APP_RUNTIME_MODE,
@@ -304,6 +305,7 @@ const isDirectEntry =
   fileURLToPath(import.meta.url) === process.argv[1]
 
 if (isDirectEntry) {
+  tightenProcessUmask()
   const running = await startServer()
   console.log(`Listening on ${formatListenUrl(running.host, running.port)}`)
 

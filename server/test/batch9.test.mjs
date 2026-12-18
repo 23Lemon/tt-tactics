@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import Database from "better-sqlite3"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -1207,4 +1207,261 @@ test("Batch 9 static release switch safety (spaces, unrelated dirs, symlinks, in
       )
     }
   }
+})
+
+test("file permissions: server startup, standalone migrate, direct run-backup, and backup-cron tighten umask (<=0640) without loosening stricter masks or auto-chmodding legacy files", async (t) => {
+  if (process.platform === "win32") return
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-b9-perms-"))
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const modeOf = (targetPath) => fs.statSync(targetPath).mode & 0o777
+  const assertFileNoWiderThan = (targetPath, maxMode, label = targetPath) => {
+    const actual = modeOf(targetPath)
+    const forbiddenBits = ~maxMode & 0o777
+    assert.equal(
+      actual & forbiddenBits,
+      0,
+      `${label} expected mode <= 0${maxMode.toString(8)}, got 0${actual.toString(8)}`,
+    )
+  }
+
+  const runUnderUmask = (umaskStr, args, extraEnv = {}) =>
+    execFileSync("sh", ["-c", `umask ${umaskStr} && exec "$@"`, "--", ...args], {
+      cwd: path.join(REPO_ROOT, "server"),
+      env: { ...process.env, ...extraEnv },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+
+  // 1. Standalone migrate.mjs under Docker-like umask 0022 (and loose 0000) creates DB <= 0640 and new dir <= 0750
+  for (const [label, mask] of [
+    ["0022", "0022"],
+    ["0000", "0000"],
+  ]) {
+    const migDir = path.join(tempDir, `mig-${label}`, "nested-data")
+    const migDb = path.join(migDir, "tt-tactics.sqlite")
+    const out = JSON.parse(runUnderUmask(mask, [process.execPath, "scripts/migrate.mjs", "--db-path", migDb]))
+    assert.equal(out.ok, true)
+    assertFileNoWiderThan(migDir, 0o750, `migDir(${mask})`)
+    assertFileNoWiderThan(migDb, 0o640, `migDb(${mask})`)
+    assert.equal(modeOf(migDb), 0o640, `migDb under umask ${mask} should be 0640`)
+  }
+
+  // 2. Live server entrypoint (node src/index.mjs) under umask 0022 creates main DB, ledger, WAL & SHM all <= 0640
+  const srvDataDir = path.join(tempDir, "srv-0022", "data")
+  const srvDb = path.join(srvDataDir, "tt-tactics.sqlite")
+  const srvLedger = path.join(srvDataDir, "revocation-ledger.sqlite")
+  const srvChild = spawn(
+    "sh",
+    ["-c", 'umask 0022 && exec "$@"', "--", process.execPath, "src/index.mjs"],
+    {
+      cwd: path.join(REPO_ROOT, "server"),
+      env: {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RUNTIME_MODE: "closed-test",
+        HOST: "127.0.0.1",
+        PORT: "0",
+        DB_PATH: srvDb,
+        REVOCATION_LEDGER_PATH: srvLedger,
+        AUTH_SECRET: makeDynamicStrongSecret(),
+        MAIL_PROVIDER: "mock",
+        CLEANUP_INTERVAL_MS: "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  )
+
+  try {
+    const origin = await new Promise((resolve, reject) => {
+      let stdoutBuf = ""
+      let stderrBuf = ""
+      const timer = setTimeout(() => {
+        reject(new Error(`Server failed to start within timeout. stdout=${stdoutBuf} stderr=${stderrBuf}`))
+      }, 10_000)
+      srvChild.stdout.on("data", (chunk) => {
+        stdoutBuf += chunk.toString("utf8")
+        const m = stdoutBuf.match(/Listening on (http:\/\/127\.0\.0\.1:\d+)/)
+        if (m) {
+          clearTimeout(timer)
+          resolve(m[1])
+        }
+      })
+      srvChild.stderr.on("data", (chunk) => {
+        stderrBuf += chunk.toString("utf8")
+      })
+      srvChild.once("exit", (code) => {
+        clearTimeout(timer)
+        reject(new Error(`Server exited early with code ${code}. stderr=${stderrBuf}`))
+      })
+    })
+
+    const healthRes = await fetch(`${origin}/api/health`)
+    assert.equal(healthRes.status, 200)
+
+    // Verify DB, revocation ledger, and active WAL/SHM files BEFORE graceful shutdown cleans WAL/SHM
+    assertFileNoWiderThan(srvDataDir, 0o750, "srvDataDir")
+    for (const base of [srvDb, srvLedger]) {
+      assert.equal(fs.existsSync(base), true, `${base} must exist`)
+      assert.equal(modeOf(base), 0o640, `${path.basename(base)} must be 0640 under umask 0022`)
+      assert.equal(fs.existsSync(`${base}-wal`), true, `${path.basename(base)}-wal must exist while live`)
+      assert.equal(fs.existsSync(`${base}-shm`), true, `${path.basename(base)}-shm must exist while live`)
+      assertFileNoWiderThan(`${base}-wal`, 0o640, `${path.basename(base)}-wal`)
+      assertFileNoWiderThan(`${base}-shm`, 0o640, `${path.basename(base)}-shm`)
+    }
+  } finally {
+    if (srvChild.exitCode === null) {
+      await new Promise((resolve) => {
+        srvChild.once("exit", resolve)
+        srvChild.kill("SIGTERM")
+      })
+    }
+  }
+
+  // 3. Direct `node scripts/run-backup.mjs` under umask 0022 creates backup, manifest, status, and alert files <= 0640
+  const bakDir0022 = path.join(tempDir, "bak-0022", "backups")
+  const statusPath0022 = path.join(tempDir, "bak-0022", "status", "backup-status.json")
+  const alertLog0022 = path.join(tempDir, "bak-0022", "alerts", "alerts.jsonl")
+  const alertState0022 = path.join(tempDir, "bak-0022", "alerts", "alert-state.json")
+
+  const bakOk = JSON.parse(
+    runUnderUmask("0022", [
+      process.execPath,
+      "scripts/run-backup.mjs",
+      "--db-path",
+      srvDb,
+      "--backup-dir",
+      bakDir0022,
+      "--status-path",
+      statusPath0022,
+      "--alert-log",
+      alertLog0022,
+      "--alert-state",
+      alertState0022,
+    ]),
+  )
+  assert.equal(bakOk.ok, true)
+  const bakSqlite = path.join(bakDir0022, bakOk.fileName)
+  const bakManifest = `${bakSqlite}.manifest.json`
+  assertFileNoWiderThan(bakDir0022, 0o750, "bakDir0022")
+  assert.equal(modeOf(bakSqlite), 0o640)
+  assert.equal(modeOf(bakManifest), 0o640)
+  assert.equal(modeOf(statusPath0022), 0o640)
+
+  // Trigger simulated failure so alert log + alert state files are also created under umask 0022
+  assert.throws(() =>
+    runUnderUmask("0022", [
+      process.execPath,
+      "scripts/run-backup.mjs",
+      "--db-path",
+      srvDb,
+      "--backup-dir",
+      bakDir0022,
+      "--status-path",
+      statusPath0022,
+      "--alert-log",
+      alertLog0022,
+      "--alert-state",
+      alertState0022,
+      "--simulate-failure",
+      "perm-test-alert",
+    ]),
+  )
+  assert.equal(fs.existsSync(alertLog0022), true)
+  assert.equal(fs.existsSync(alertState0022), true)
+  assertFileNoWiderThan(alertLog0022, 0o640, "alertLog0022")
+  assertFileNoWiderThan(alertState0022, 0o640, "alertState0022")
+  assert.equal(modeOf(statusPath0022), 0o640)
+
+  // 4. deploy/scripts/backup-cron.sh under umask 0022 creates backup, manifest, status <= 0640
+  const cronDir0022 = path.join(tempDir, "cron-0022")
+  const cronBackups = path.join(cronDir0022, "backups")
+  const cronStatus = path.join(cronDir0022, "status", "backup-status.json")
+  const cronLock = path.join(cronDir0022, "backup.lock")
+  const cronOut = JSON.parse(
+    runUnderUmask(
+      "0022",
+      ["sh", path.join(REPO_ROOT, "deploy", "scripts", "backup-cron.sh")],
+      {
+        TT_APP_DIR: REPO_ROOT,
+        DB_PATH: srvDb,
+        BACKUP_DIR: cronBackups,
+        BACKUP_STATUS_PATH: cronStatus,
+        TT_BACKUP_LOCK: cronLock,
+      },
+    ),
+  )
+  assert.equal(cronOut.ok, true)
+  assertFileNoWiderThan(path.join(cronBackups, cronOut.fileName), 0o640, "cronBackupSqlite")
+  assertFileNoWiderThan(`${path.join(cronBackups, cronOut.fileName)}.manifest.json`, 0o640, "cronBackupManifest")
+  assertFileNoWiderThan(cronStatus, 0o640, "cronStatus")
+  if (fs.existsSync(cronLock)) {
+    assertFileNoWiderThan(cronLock, 0o640, "cronLock")
+  }
+
+  // 5. Stricter umask 0077 MUST NEVER be loosened to 0640 across migrate, direct run-backup, and backup-cron.sh
+  const strictDir = path.join(tempDir, "strict-0077")
+  const strictDb = path.join(strictDir, "data", "tt-tactics.sqlite")
+  const strictBackups = path.join(strictDir, "backups")
+  const strictStatus = path.join(strictDir, "status", "backup-status.json")
+  const strictAlertLog = path.join(strictDir, "alerts", "alerts.jsonl")
+  const strictAlertState = path.join(strictDir, "alerts", "alert-state.json")
+
+  runUnderUmask("0077", [process.execPath, "scripts/migrate.mjs", "--db-path", strictDb])
+  assert.equal(modeOf(strictDb), 0o600, "strict umask 0077 DB must stay 0600 (never loosened)")
+  assert.equal(modeOf(path.dirname(strictDb)), 0o700, "strict umask 0077 dir must stay 0700")
+
+  const strictBakOut = JSON.parse(
+    runUnderUmask("0077", [
+      process.execPath,
+      "scripts/run-backup.mjs",
+      "--db-path",
+      strictDb,
+      "--backup-dir",
+      strictBackups,
+      "--status-path",
+      strictStatus,
+      "--alert-log",
+      strictAlertLog,
+      "--alert-state",
+      strictAlertState,
+    ]),
+  )
+  assert.equal(strictBakOut.ok, true)
+  assert.equal(modeOf(path.join(strictBackups, strictBakOut.fileName)), 0o600)
+  assert.equal(modeOf(`${path.join(strictBackups, strictBakOut.fileName)}.manifest.json`), 0o600)
+  assert.equal(modeOf(strictStatus), 0o600)
+
+  const strictCronBackups = path.join(strictDir, "cron-backups")
+  const strictCronStatus = path.join(strictDir, "cron-status", "backup-status.json")
+  const strictCronOut = JSON.parse(
+    runUnderUmask(
+      "0077",
+      ["sh", path.join(REPO_ROOT, "deploy", "scripts", "backup-cron.sh")],
+      {
+        TT_APP_DIR: REPO_ROOT,
+        DB_PATH: strictDb,
+        BACKUP_DIR: strictCronBackups,
+        BACKUP_STATUS_PATH: strictCronStatus,
+        TT_BACKUP_LOCK: path.join(strictDir, "cron.lock"),
+      },
+    ),
+  )
+  assert.equal(strictCronOut.ok, true)
+  assert.equal(modeOf(path.join(strictCronBackups, strictCronOut.fileName)), 0o600)
+  assert.equal(modeOf(strictCronStatus), 0o600)
+
+  // 6. Pre-existing legacy/stricter files are NEVER auto-recursively chmodded
+  const existingStrictFile = path.join(path.dirname(strictDb), "keep-0600.note")
+  const existingLegacyFile = path.join(path.dirname(strictDb), "legacy-0644.note")
+  fs.writeFileSync(existingStrictFile, "strict\n")
+  fs.chmodSync(existingStrictFile, 0o600)
+  fs.writeFileSync(existingLegacyFile, "legacy\n")
+  fs.chmodSync(existingLegacyFile, 0o644)
+
+  runUnderUmask("0022", [process.execPath, "scripts/migrate.mjs", "--db-path", strictDb])
+  assert.equal(modeOf(strictDb), 0o600, "existing 0600 DB must stay 0600 when re-migrated under umask 0022")
+  assert.equal(modeOf(existingStrictFile), 0o600, "unrelated 0600 file must not be touched")
+  assert.equal(modeOf(existingLegacyFile), 0o644, "legacy file must not be auto-recursively chmodded")
 })

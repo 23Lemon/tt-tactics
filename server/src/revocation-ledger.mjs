@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { DEFAULT_BUSY_TIMEOUT_MS } from "./config.mjs"
+import { DEFAULT_BUSY_TIMEOUT_MS, tightenProcessUmask } from "./config.mjs"
 import { deriveSubkey, hmacSha256Hex, timingSafeStringEqual } from "./crypto-utils.mjs"
 import {
   account,
@@ -179,6 +179,7 @@ export function openRevocationLedger({
     )
   }
 
+  tightenProcessUmask()
   fs.mkdirSync(path.dirname(resolvedLedgerPath), { recursive: true })
 
   const macKey = deriveSubkey(secret, "revocation-ledger-mac-v1")

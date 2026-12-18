@@ -1,6 +1,6 @@
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { resolveServerConfig } from "../src/config.mjs"
+import { resolveServerConfig, tightenProcessUmask } from "../src/config.mjs"
 import { openDatabase } from "../src/db/client.mjs"
 
 function readArg(args, flag) {
@@ -9,6 +9,7 @@ function readArg(args, flag) {
 }
 
 async function main() {
+  tightenProcessUmask()
   const args = process.argv.slice(2)
   const overrideDbPath = readArg(args, "--db-path")
   const env = {
