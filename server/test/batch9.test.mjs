@@ -1379,6 +1379,8 @@ test("file permissions: server startup, standalone migrate, direct run-backup, a
   const cronBackups = path.join(cronDir0022, "backups")
   const cronStatus = path.join(cronDir0022, "status", "backup-status.json")
   const cronLock = path.join(cronDir0022, "backup.lock")
+  // flock opens its lock before the backup process creates its output directories.
+  fs.mkdirSync(cronDir0022, { mode: 0o700 })
   const cronOut = JSON.parse(
     runUnderUmask(
       "0022",
