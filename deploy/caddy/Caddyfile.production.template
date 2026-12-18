@@ -2,22 +2,71 @@
 # 注意：
 # 1. 在正式域名完成 DNS 解析并由 Caddy 自动签发 HTTPS 证书前，不得对外放开 /api/* 与用户登录。
 # 2. 修改 /etc/caddy/Caddyfile 后须以 caddy 服务用户执行 `caddy validate` 再 `reload`，避免日志属主异常。
-# 3. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
+# 3. /srv/tt-tactics/web 建议通过 deploy/scripts/switch-web-release.sh 维护为指向 /srv/tt-tactics/releases/web/<release> 的原子软链接。
+# 4. 严禁在本模板写入真实域名、服务器 IP、邮箱或任何凭据。
+{
+	# 全局错误/运行日志同样脱敏，防止上游异常或代理失败时把重置/验证令牌写入默认错误日志
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "((?:[?&](?:token|resetToken)=)|(?:/api/auth/reset-password/))[^&#/?]+" "${1}REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+				resp_headers>Set-Cookie delete
+				resp_headers>Location delete
+			}
+		}
+	}
+}
 
 {$SITE_DOMAIN} {
 	encode zstd gzip
 
+	# 访问日志脱敏：单条正则同时覆盖路径型 /api/auth/reset-password/<token> 与查询串 token/resetToken，并删除敏感头
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "((?:[?&](?:token|resetToken)=)|(?:/api/auth/reset-password/))[^&#/?]+" "${1}REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+				resp_headers>Set-Cookie delete
+				resp_headers>Location delete
+			}
+		}
+	}
+
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		# 全站 no-referrer：杜绝任何重置/验证链接明文经 Referer 传播至同源日志或外部第三方（如 3D 实验室）
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
 
-	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器
+	# 上游异常统一返回脱敏响应，不回显请求 URI、查询串或敏感头
+	handle_errors {
+		header {
+			Cache-Control "no-store"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+		}
+		respond "{err.status_code}" {err.status_code}
+	}
+
+	# 同源反代至仅绑定宿主机回环 127.0.0.1 的后端容器（传递真实 TCP 对端 IP 并剔除客户端伪造的 X-Forwarded-Host）
 	@api path /api /api/*
 	handle @api {
-		reverse_proxy 127.0.0.1:3001
+		reverse_proxy 127.0.0.1:3001 {
+			header_up Host {http.request.host}
+			header_up X-Real-IP {remote_host}
+			header_up -X-Forwarded-Host
+		}
 	}
 
 	# /admin/* 子路径规范重定向至 /admin，强制防缓存与防搜索引擎索引
@@ -54,7 +103,7 @@
 		file_server
 	}
 
-	# 同源静态 Vite 产物（/srv/tt-tactics/web）
+	# 同源静态 Vite 产物（/srv/tt-tactics/web，支持原子切换软链接）
 	handle {
 		root * /srv/tt-tactics/web
 		@static_bad_method not method GET HEAD
@@ -62,7 +111,13 @@
 			close
 		}
 
-		@no_cache path / /index.html /sw.js
+		@has_reset_token query resetToken=*
+		header @has_reset_token {
+			Cache-Control "private, no-store"
+			Referrer-Policy "no-referrer"
+		}
+
+		@no_cache path / /index.html /sw.js /build-meta.json
 		header @no_cache Cache-Control "no-cache"
 
 		@assets path /web-assets/*

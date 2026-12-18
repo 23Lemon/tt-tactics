@@ -11,6 +11,7 @@ dist
 .next
 .wrangler
 web
+web/dist
 app
 pages
 components
@@ -23,6 +24,7 @@ skills
 vendor
 worker
 deploy/env/*.env
+deploy/releases
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

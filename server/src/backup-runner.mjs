@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { createDisabledOffsiteAdapter, OFFSITE_RETENTION_DAYS_DEFAULT, sha256File } from "./backup-offsite.mjs"
+import { tightenProcessUmask } from "./config.mjs"
 import { DEFAULT_BACKUP_STATUS_FILENAME, sanitizeBackupMessage } from "./metrics.mjs"
 
 export const DEFAULT_LOCAL_RETENTION_DAYS = 7
@@ -275,6 +276,7 @@ export async function runSqliteHotBackup({
     throw new Error("backupDir is required.")
   }
 
+  tightenProcessUmask()
   const resolvedDbPath = path.resolve(dbPath.trim())
   const resolvedBackupDir = path.resolve(backupDir.trim())
   const resolvedStatusPath =

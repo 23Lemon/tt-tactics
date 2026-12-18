@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { DEFAULT_BUSY_TIMEOUT_MS } from "./config.mjs"
+import { DEFAULT_BUSY_TIMEOUT_MS, tightenProcessUmask } from "./config.mjs"
 import { deriveSubkey, hmacSha256Hex, timingSafeStringEqual } from "./crypto-utils.mjs"
 import {
   account,
@@ -179,6 +179,7 @@ export function openRevocationLedger({
     )
   }
 
+  tightenProcessUmask()
   fs.mkdirSync(path.dirname(resolvedLedgerPath), { recursive: true })
 
   const macKey = deriveSubkey(secret, "revocation-ledger-mac-v1")
@@ -1630,4 +1631,57 @@ export function verifyAndReplayRevocationLedger({
     replayedEntries: entries.length,
     actions,
   }
+}
+
+/**
+ * Checks whether the main SQLite database already contains any persisted sync binding or
+ * account/business data. Used to guarantee that a restored or previously initialized main DB
+ * can NEVER silently bootstrap a fresh blank revocation ledger when the ledger file is missing.
+ */
+export function hasExistingMainDbData(db) {
+  const existingSync = db
+    .select({ ledgerId: ledgerSyncState.ledgerId })
+    .from(ledgerSyncState)
+    .where(eq(ledgerSyncState.singleton, 1))
+    .get()
+  if (existingSync) return true
+
+  const existingUser = db.select({ id: userTable.id }).from(userTable).limit(1).get()
+  if (existingUser) return true
+
+  const existingSession = db.select({ id: sessionTable.id }).from(sessionTable).limit(1).get()
+  if (existingSession) return true
+
+  const existingAccount = db.select({ id: account.id }).from(account).limit(1).get()
+  if (existingAccount) return true
+
+  const existingRoutine = db.select({ id: routines.id }).from(routines).limit(1).get()
+  if (existingRoutine) return true
+
+  const existingPref = db.select({ owner: playerPreferences.owner }).from(playerPreferences).limit(1).get()
+  if (existingPref) return true
+
+  return false
+}
+
+/**
+ * Determines whether the independent revocation ledger MUST already exist before opening.
+ * - Always true when explicitly required (`requireExistingRevocationLedger` / `forceRequireExisting`).
+ * - Always true in production mode by default unless `REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true`
+ *   AND the main DB is genuinely empty (`hasExistingMainDbData(db) === false`).
+ * - Always true whenever the main DB already has `ledger_sync_state` OR any existing user/session/business data
+ *   (so restoring a backup with a missing ledger NEVER silently creates a fresh empty ledger).
+ */
+export function mustRequireExistingRevocationLedger(
+  db,
+  authConfig,
+  { forceRequireExisting = false } = {},
+) {
+  if (forceRequireExisting) return true
+  if (authConfig?.requireExistingRevocationLedger) return true
+  if (hasExistingMainDbData(db)) return true
+  if (authConfig?.runtimeMode === "production" && !authConfig?.allowRevocationLedgerBootstrap) {
+    return true
+  }
+  return false
 }

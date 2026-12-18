@@ -8,14 +8,18 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../DEPLOYMENT.md](../DEPLOYMENT.md)
 
-## 当前范围（第 1–7 批已合并 + 第 8 批：容器编排、在线热备/异地/告警与恢复演练，待合并）
+## 当前范围（第 1–8 批已合并 + 第 9 批：生产适配、Resend 免费套餐与封闭容器联测，待合并）
 
-在第 1 批回环骨架与第 2 批核心云端同步（均已合并）的基础上，本批接入真实 Better Auth 认证与安全门禁：
+在第 1–8 批（均已合并，第 8 批 #47）的基础上，本批完成独立站生产运行适配与安全硬化：
 
-- **运行与配置安全边界**：
-  - 仅允许绑定本机回环地址（默认 `127.0.0.1:3001`）。
-  - 认证密钥 `AUTH_SECRET`（或 `BETTER_AUTH_SECRET`）**无固定默认值**；未配置时默认拒绝访问（业务路由返回 `401`，`/api/auth/*` 与 `/api/admin/mfa/*`、`/api/admin/session*` 返回 `503`）。
-  - 本批仅支持本机回环 + 内存模拟邮件验证，**严禁在 `NODE_ENV=production` 或非回环 `APP_ORIGIN` 下启用**。
+- **运行模式与配置安全边界（第 9 批硬化）**：
+  - 仅允许绑定本机回环地址（默认 `127.0.0.1:3001`，生产模式同样强制回环）。
+  - 明确区分 `development`（默认）、`closed-test`（封闭容器/回环测试）与 `production`（正式生产）三模式；生产默认安全关闭，须同时显式设置 `NODE_ENV=production`、`APP_RUNTIME_MODE=production`、`ENABLE_PRODUCTION_RUNTIME=true`，并强制校验高熵 `AUTH_SECRET`、正式公网精确 `https://` `APP_ORIGIN`、独立 `REVOCATION_LEDGER_PATH` 与 `MAIL_PROVIDER=resend`（拒绝模拟发信、拒绝 `resend.dev` 沙箱域与占位密钥）。
+  - 认证密钥 `AUTH_SECRET`（或 `BETTER_AUTH_SECRET`）**无固定默认值**；非生产未配置时默认拒绝访问（业务路由返回 `401`，`/api/auth/*` 与 `/api/admin/*` 返回 `503`），生产未配置直接启动失败关闭。
+  - 硬化 Host/Origin 校验（兼容回环 `GET /api/health` 与浏览器同源 `GET`）、回环代理信任（`TRUST_PROXY=loopback` + 右侧/真实 IP 防伪限流 + 按邮箱二次限流）、HTTPS `__Secure-tt_admin_session` 管理员 Cookie 防降级、同源跳转防开放重定向、统一安全响应头与异常脱敏。
+- **Resend 免费套餐服务端适配与中文手机模板（第 9 批新增）**：
+  - 增量迁移 `drizzle/0004_mail_delivery_and_quotas.sql` 新增 `mail_quota_counters` 与 `mail_delivery_log`（仅存 HMAC 摘要与去重键，零明文邮箱/令牌/链接）。
+  - `src/resend-mailer.mjs` + `src/email-templates.mjs` 零新增 npm 依赖对接 Resend API，覆盖注册验证、重发验证、密码重置、两步换绑邮箱与全部安全提醒；中文手机响应式模板支持 `MAIL_BRAND_NAME` / `MAIL_SITE_URL` 配置与严格 HTML 转义；支持超时控制、有限重试、`Idempotency-Key` 幂等去重、SQLite 持久日/月保守限额保护（默认 `90/2700`）、限频与故障可恢复且零密钥/令牌泄露；并确保全部邮件链接点击后在独立站前端（`web/`）直接可用。
 - **增量持久化迁移（兼容第 2 批既有库）**：
   - 在不改写 `drizzle/0000_initial_sync.sql` 的前提下新增增量迁移 `drizzle/0001_auth_and_security.sql`，补充 Better Auth 核心表（`user`、`session`、`account`、`verification`）及安全表（`invite_codes`、`invite_redemptions`、`consumed_tokens`、`admin_mfa`、`admin_recovery_codes`、`admin_sessions`、`security_events`）。
   - `session.token`、`verification.identifier`、`invite_codes.code_hash`、`admin_recovery_codes.code_hash`、`admin_sessions.token_hash`、`consumed_tokens.token_hash` 均以单向摘要/HMAC 落库；管理员 TOTP 密钥以 AES-256-GCM 加密存储（`admin_mfa.secret_enc`），数据库与日志均不保存明文敏感链接、验证码或令牌。
@@ -46,7 +50,7 @@
   - `src/backup-offsite.mjs` 定义 30 天加密异地备份契约（AES-256-GCM 认证加密、防篡改/防错密钥失败关闭、30 天到期清理），内置禁用适配器与本地加密目录模拟适配器（零外部云请求）。
   - `src/alerts.mjs` 定义六类运维告警（`downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`）与冷却期去重抑制、严重度升级穿透、恢复通知及路径/密钥清洗契约。
   - `scripts/verify-restore.mjs`（`npm run verify:restore`）覆盖热备回滚后注销账号、停用账号（含重新启用后旧会话）、普通单设备撤销与普通登出会话、旧密码与一次性恢复码全部零复活，以及缺失/篡改账本阻断启动、重复重放 100% 幂等与失败热备覆盖旧成功文件展示。
-  - `Dockerfile` 与 `Dockerfile.dockerignore` 以非 root `node` 用户运行，默认仅监听 `127.0.0.1:3001`，配合 `deploy/docker-compose.yml` 与 `deploy/caddy/` 实现仅回环同源部署。
+  - `Dockerfile` 与 `Dockerfile.dockerignore` 以非 root `node` 用户运行，默认仅监听 `127.0.0.1:3001`，配合 `deploy/docker-compose.yml` 与 `deploy/caddy/` 实现仅回环同源部署；服务入口（`src/index.mjs`）、独立迁移（`scripts/migrate.mjs`）及热备入口（`scripts/run-backup.mjs` / `deploy/scripts/backup-cron.sh`）在启动早期仅收紧 `umask` 至至少 `0027`（不放宽已有更严格权限如 `0077`），确保新建主库/账本/WAL/SHM/备份/清单/状态/告警文件不宽于 `0640`（历史旧文件不自动递归改权，须人工核验后按需对具体文件 `chmod o-rwx` 收紧）。
 - **同源校验与敏感请求限流**：
   - 所有写请求强制同源（`Origin` / `Referer` / `Sec-Fetch-Site`）校验，敏感认证与管理员 MFA 接口均启用速率限制（超限返回 `429` 与 `Retry-After`）。
 
@@ -58,13 +62,17 @@
 cd server
 npm ci
 npm test
+npm run migrate -- --db-path /tmp/sample-mig.sqlite
 npm run sim:auth
+npm run verify:closed
 npm run backup:run -- --db-path /tmp/sample.sqlite --backup-dir /tmp/sample-backups
 npm run verify:restore
 ```
 
-- `npm test`：运行全量服务端测试（配置与安全门禁、共享契约、第 2 批同步、第 3 批认证安全、第 6 批回收站/注销/热备防复活、第 7 批私有管理门禁/隐私审计与第 8 批在线热备/7 天清理/失败状态覆盖/30 天加密异地/六类告警去重/恢复防复活与编排安全审计）。
+- `npm test`：运行全量服务端测试（第 1–9 批：配置与三模式门禁、共享契约、同步、认证安全、回收站/注销防复活、私有管理门禁/隐私审计、热备/异地/告警/恢复演练、Host/代理防伪/安全 Cookie、Resend 模拟 `fetch` 与持久配额/模板/链接及静态原子切换审计）。
+- `npm run migrate`：执行受控幂等 Drizzle 迁移与 WAL 完整性预检（零敏感路径输出）。
 - `npm run sim:auth`：启动本机临时回环封闭模拟流程（随机临时密钥 + 临时 SQLite WAL 库 + 内存模拟邮件），端到端验证邀请注册、邮箱验证、云端套路同步、多设备单撤销与管理员 TOTP 短会话，不输出任何令牌、链接或邮箱。
+- `npm run verify:closed`：启动 `APP_RUNTIME_MODE=closed-test` 回环服务与进程内注入模拟邮箱（严禁公开测试端点），执行真实 HTTP 注册/验证/登录/退出、同步增改/409 冲突、离线补传去重与源删恢复、回收站/注销冷静期、管理员 TOTP 隔离与零明文令牌落盘/日志审计（可在实机只读非 root 容器内直接运行，见 [../deploy/CLOSED-VERIFICATION.md](../deploy/CLOSED-VERIFICATION.md)）。
 - `npm run backup:run`：执行一次 SQLite 在线一致性热备、完整性校验、7 天轮转清理并更新状态 JSON（支持 `--simulate-failure` 模拟失败）。
 - `npm run verify:restore`：执行本地在线热备 → 注销账号、停用账号、普通撤销/登出会话、密码重置与恢复码消费 → 模拟备份失败覆盖旧成功文件 → 回滚旧热备 → 校验缺失/篡改账本失败关闭 → 多次幂等重放 → 零复活验证闭环演练。
 
@@ -74,10 +82,23 @@ npm run verify:restore
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 仅允许回环地址（`127.0.0.1`、`::1`、`localhost`） |
 | `PORT` | `3001` | 监听端口（`0`–`65535`） |
+| `APP_RUNTIME_MODE` | `development` | 运行模式：`development` / `closed-test` / `production` |
+| `ENABLE_PRODUCTION_RUNTIME` | `false` | 生产模式显式启用开关；须与 `NODE_ENV=production` + `APP_RUNTIME_MODE=production` 同时生效 |
+| `TRUST_PROXY` | 非生产 `none` / 生产 `loopback` | 代理信任策略：仅支持 `none` 或 `loopback`（防伪造 `X-Forwarded-For` 绕过限流） |
 | `DB_PATH` | `server/data/tt-tactics.sqlite` | SQLite 持久化文件路径（要求文件路径以支持 WAL） |
 | `DB_BUSY_TIMEOUT_MS` | `5000` | SQLite `busy_timeout` 锁等待毫秒数（`100`–`60000`） |
-| `AUTH_SECRET` | 无默认值 | 至少 32 位随机高熵密钥；未配置时认证与业务默认拒绝；禁止使用常见占位值 |
-| `APP_ORIGIN` | 由回环监听地址派生 | 第 3 批仅允许本机回环 `http://` 源，非回环或 `NODE_ENV=production` 将拒绝启动 |
+| `AUTH_SECRET` | 无默认值 | 至少 32 位高熵随机密钥；非生产未配置默认拒绝，生产未配置直接启动失败 |
+| `APP_ORIGIN` | 非生产由回环地址派生；生产必填 | 非生产仅允许回环 `http://`；生产必须为正式精确 `https://` 域名源 |
+| `MAIL_PROVIDER` | 非生产 `mock` / 生产必填 `resend` | 非生产仅允许 `mock`（禁外发）；生产必须显式设置 `resend` |
+| `RESEND_API_KEY` | 空 | `MAIL_PROVIDER=resend` 时必填，须为 `re_` 开头的高熵真实非占位密钥（拒绝 mock/fake/test/placeholder 等） |
+| `MAIL_FROM` | 空 | `MAIL_PROVIDER=resend` 时必填，生产须为已验证正式域名（禁止 `resend.dev`） |
+| `MAIL_BRAND_NAME` | `乒乓球发接发技战术平台` | 中文邮件模板品牌名（严格转义） |
+| `MAIL_SITE_URL` | 缺省等于 `APP_ORIGIN` | 邮件模板中展示的站点地址（生产须与 `APP_ORIGIN` 一致） |
+| `MAIL_REPLY_TO` | 空 | 可选回复邮箱地址 |
+| `MAIL_DAILY_LIMIT` | `90` | SQLite 持久每日发信保守上限（`1`–`100`，不可超免费套餐 `100/日`；主库回退后须与 Resend 控制台对账） |
+| `MAIL_MONTHLY_LIMIT` | `2700` | SQLite 持久每月发信保守上限（`1`–`3000`，不可超免费套餐 `3000/月`；主库回退后须与 Resend 控制台对账） |
+| `MAIL_TIMEOUT_MS` | `8000` | 单次 Resend 请求超时毫秒数（`1000`–`30000`） |
+| `MAIL_MAX_RETRIES` | `2` | 瞬态故障/429 有限重试次数（`0`–`3`，重试复用同一 `Idempotency-Key`） |
 | `AUTH_REGISTRATION_MODE` | `invite-only` | 注册策略：`invite-only`（默认）/ `closed` / `open` |
 | `ADMIN_USER_IDS` | 空 | 逗号分隔的服务端可信稳定管理员用户 ID 列表 |
 | `SESSION_EXPIRES_IN_SECONDS` | `2592000`（30 天） | 普通用户多设备会话有效期（秒） |
@@ -85,8 +106,9 @@ npm run verify:restore
 | `PASSWORD_RESET_TTL_SECONDS` | `900`（15 分钟） | 密码重置单次令牌有效期（`60`–`1800` 秒） |
 | `EMAIL_VERIFICATION_TTL_SECONDS` | `1800`（30 分钟） | 邮箱验证/换绑令牌有效期（`60`–`3600` 秒） |
 | `ADMIN_SESSION_TTL_SECONDS` | `900`（15 分钟） | 管理员 TOTP 短会话有效期（`60`–`1800` 秒） |
-| `REVOCATION_LEDGER_PATH` | 独立于 `DB_PATH` 的同级或 `server/data/revocation-ledger.sqlite` | 独立持久撤销账本文件路径（禁止与 `DB_PATH` 相同或使用 `:memory:`） |
-| `REVOCATION_LEDGER_REQUIRE_EXISTING` | `false` | 设为 `true` 时（如恢复演练/灾备启动）若撤销账本缺失则直接拒绝启动 |
+| `REVOCATION_LEDGER_PATH` | 非生产可派生；生产必填独立路径 | 独立持久撤销账本文件路径（禁止与 `DB_PATH` 相同或使用 `:memory:`） |
+| `REVOCATION_LEDGER_REQUIRE_EXISTING` | 非生产 `false` / 生产 `true` | 生产默认强制要求账本已存在；任何已有数据/已恢复主库缺失账本均阻断启动，禁止静默重建 |
+| `REVOCATION_LEDGER_ALLOW_BOOTSTRAP` | `false` | 仅生产全新空库首次初始化账本时临时设为 `true`，完成后须移除；主库已有任意数据时仍拒绝重建 |
 | `TRASH_RETENTION_SECONDS` | `2592000`（30 天） | 回收站保留期（秒，60 秒–365 天） |
 | `ACCOUNT_DELETION_GRACE_SECONDS` | `604800`（7 天） | 账号注销冷静期（秒，60 秒–90 天） |
 | `CLEANUP_INTERVAL_MS` | `900000`（15 分钟） | 过期回收站与到期注销自动清理间隔毫秒数（`0` 仅禁用定时，不禁用启动/实时校验） |
@@ -95,14 +117,15 @@ npm run verify:restore
 
 ## 本批未验证边界
 
-- 本机研发环境未安装 Docker Engine，尚未在本地实跑 `docker build` / `docker compose up`（已通过静态安全审计并在 CI 工作流中配置构建校验）。
-- 尚未接入真实外部发信服务（SMTP/邮件供应商）、正式域名、Caddy 自动 HTTPS、真实外部异地存储/告警服务以及真实线上生产环境（须按 [../deploy/RELEASE-CHECKLIST.md](../deploy/RELEASE-CHECKLIST.md) 另行核验并获人工批准）。
+- 本机研发环境未安装 Docker Engine，尚未在本机实跑 `docker build` / `docker run` / `docker compose up`（已在 CI 工作流中配置镜像构建与容器内 `closed-e2e-verify.mjs` 校验，实机操作见 [../deploy/CLOSED-VERIFICATION.md](../deploy/CLOSED-VERIFICATION.md)）。
+- 尚未向真实 Resend 服务发送真实外部邮件，也未接触生产服务器、正式域名、公网自动 HTTPS、真实异地存储或真实告警通道（均留待第 10 批人工实机核验并明确授权）。
 
 ## 目录结构
 
-- `Dockerfile` / `Dockerfile.dockerignore`：非 root、仅回环默认与内置健康检查的生产级容器构建定义。
-- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批增量迁移）与 `_journal.json`。
-- `src/config.mjs`：回环监听、数据库、回收站/注销周期、独立撤销账本、可选备份状态路径与认证安全配置校验（无默认密钥、禁生产启用）。
+- `Dockerfile` / `Dockerfile.dockerignore`：非 root（禁止 `APP_UID/GID=0`）、仅回环默认、OCI 版本标签、`STOPSIGNAL SIGTERM` 与带超时内置健康检查的生产级容器构建定义。
+- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批）、`0004_mail_delivery_and_quotas.sql`（第 9 批邮件配额与幂等日志增量迁移）与 `_journal.json`。
+- `src/config.mjs`：开发/封闭测试/生产三模式门禁、回环监听、代理信任、Resend 发信配置、数据库、回收站/注销周期、独立撤销账本与备份状态路径校验。
+- `src/email-templates.mjs` / `src/resend-mailer.mjs` / `src/mailer.mjs`：中文手机响应式转义模板、Resend 免费套餐适配（超时有限重试、`Idempotency-Key` 去重、SQLite 持久日月保守配额）与非生产内存模拟邮件通道。
 - `src/crypto-utils.mjs`：HKDF 子密钥派生、HMAC-SHA256 摘要与 AES-256-GCM 密钥加解密。
 - `src/revocation-ledger.mjs`：独立持久撤销账本（HMAC 哈希链、完整性封印、跨库失败关闭、账号启停防复活与热备恢复幂等重放）。
 - `src/account-deletion.mjs`：注销前完整 JSON 导出、7 天冷静期申请/撤销、到期实时阻断与彻底清理。
@@ -110,12 +133,11 @@ npm run verify:restore
 - `src/backup-runner.mjs` / `src/backup-offsite.mjs` / `src/alerts.mjs`：SQLite 在线一致热备与 7 天留存、30 天 AES-256-GCM 加密异地备份契约、六类运维告警去重抑制分发器。
 - `src/admin-service.mjs`：第 7 批私有管理聚合统计、脱敏账号启停、邀请码管理与注册三模式实时开关。
 - `src/db/schema.mjs` / `src/db/client.mjs`：Drizzle 表定义、SQLite WAL 打开与可重复增量迁移。
-- `src/mailer.mjs`：仅内存可读的本地模拟邮件通道（零明文日志、无公开取信端点）。
-- `src/rate-limit.mjs`：敏感认证、管理员 MFA 与管理操作速率限制器。
+- `src/rate-limit.mjs`：敏感认证（含 IP 与邮箱双维度）、管理员 MFA 与管理操作速率限制器。
 - `src/invites.mjs`：邀请码 HMAC 存储、`BEGIN IMMEDIATE` 原子并发扣减/回滚与状态查询。
 - `src/admin-auth.mjs`：服务端稳定 ID 管理员校验、`otpauth` TOTP、一次性恢复码与短管理会话。
-- `src/auth.mjs`：Better Auth + `@better-auth/drizzle-adapter`（会话令牌 HMAC 摘要包装、停用拦截、动态注册模式、独立账本联防与安全提醒）。
+- `src/auth.mjs`：Better Auth + `@better-auth/drizzle-adapter`（会话令牌 HMAC 摘要包装、停用拦截、动态注册模式、独立账本联防、Resend/模拟发信与可点击独立站链接构造）。
 - `src/contracts.mjs` / `src/sync-store.mjs`：共享校验契约、业务同步事务与 30 天回收站存储层。
-- `src/app.mjs` / `src/index.mjs`：Hono 路由、性能采集、启动前防复活重放门禁、自动清理定时调度与回环服务启动入口。
-- `scripts/local-auth-sim.mjs` / `scripts/run-backup.mjs` / `scripts/verify-restore.mjs`：本机封闭认证模拟（`npm run sim:auth`）、在线热备执行（`npm run backup:run`）与热备恢复防复活演练脚本（`npm run verify:restore`）。
-- `test/*.test.mjs`：配置/安全门禁、契约、同步、认证安全、第 6 批回收站/注销防复活、第 7 批私有管理与第 8 批热备/异地/告警/防复活及编排治理测试。
+- `src/app.mjs` / `src/index.mjs`：Hono 路由、Host/Origin/代理防伪与安全响应头、HTTPS `__Secure-tt_admin_session`、异常脱敏、性能采集、启动前防复活重放门禁、自动清理定时调度与回环服务启动入口。
+- `scripts/migrate.mjs` / `scripts/local-auth-sim.mjs` / `scripts/closed-e2e-verify.mjs` / `scripts/run-backup.mjs` / `scripts/verify-restore.mjs`：受控迁移预检、本机封闭认证模拟、封闭容器真实 HTTP 联测、在线热备与热备恢复防复活演练脚本。
+- `test/*.test.mjs`：第 1–9 批全量服务端测试。

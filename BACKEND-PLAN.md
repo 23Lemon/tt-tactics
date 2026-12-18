@@ -19,11 +19,11 @@
 
 | 层级 | 选型 | 引入阶段 | 说明 |
 | --- | --- | --- | --- |
-| 入口与静态托管 | Caddy 同源反代（Vite 静态产物 + `/api/*`） | 第 8 批（已实现待合并） | 同源减少跨域复杂度；正式域名与自动 HTTPS 须另行授权 |
-| 容器编排 | Docker + Docker Compose（仅绑定 `127.0.0.1`） | 第 8 批（已实现待合并） | 独立单机轻量部署，严禁容器端口暴露到 `0.0.0.0` |
+| 入口与静态托管 | Caddy 同源反代（Vite 静态产物 + `/api/*`） | 第 8 批（已合并，#47）；第 9 批加固代理头与原子切换 | 同源减少跨域复杂度；正式域名与自动 HTTPS 须另行授权 |
+| 容器编排 | Docker + Docker Compose（仅绑定 `127.0.0.1`） | 第 8 批（已合并，#47）；第 9 批补齐非 root 防护、版本化与封闭联测 | 独立单机轻量部署，严禁容器端口暴露到 `0.0.0.0` |
 | 服务端运行时与路由 | Node.js（ESM）+ Hono + `@hono/node-server` | 第 1 批（已合并） | 独立置于 `server/`，拥有独立 `package.json` 与锁文件，不污染根目录依赖 |
 | 数据存储与 ORM | `better-sqlite3`（WAL 模式）+ Drizzle ORM | 第 2 批（已合并） | 单写实例、宿主机数据卷持久化、运行时可重复迁移、迁移前先做在线热备 |
-| 认证与会话 | Better Auth + `@better-auth/drizzle-adapter` + `otpauth` | 第 3 批（已合并） | 邮箱密码、验证后启用云端、邀请码、多设备 30 天滑动会话、管理员 TOTP 短会话与本地模拟邮件 |
+| 认证、会话与发信 | Better Auth + `@better-auth/drizzle-adapter` + `otpauth` + Resend 免费套餐适配 | 第 3 批（已合并）；第 9 批接入 Resend 适配与生产门禁 | 邮箱密码、验证后启用云端、邀请码、多设备 30 天滑动会话、管理员 TOTP 短会话；开发/封闭测试用内存模拟邮件，生产强制真实 Resend 免费套餐与持久保守限额 |
 | 客户端离线能力 | IndexedDB + PWA | 第 4–5 批（已合并） | 第 4 批完成独立站 Vite 入口（`web/`）、游客本地库/PWA 基础壳、显式三选安全迁入与按账号隔离草稿；第 5 批完成账号离线缓存、持久实战补传队列、退出三选一清理、会话过期/跨标签在途响应隔离与源套路已删恢复 |
 
 **零新增支出与外部服务边界**：
@@ -99,20 +99,21 @@
   - 汇总统计、性能与备份状态：日/周/月活（HMAC 去重计数）、注册量、功能使用聚合次数、在用/回收站套路与复盘总量仅在 `/api/admin/overview` 全站汇总输出；性能指标（进程内实时滑动窗口请求错误率与平均/P50/P95/最大响应时间，无样本如实为 `null`）与最近备份状态（未配置或无记录时如实显示 `unknown`，绝不伪造且不暴露宿主机绝对路径）。
 - **隐私与权限红线**：管理员严禁查看也严禁修改任何用户的私人业务内容（套路标题/线路/分类/笔记、实战小结与明细等）；严禁提供「代登用户账号」功能；严禁接入第三方用户追踪脚本。
 
-### 4.5 备份、告警、演练与发布治理（第 8 批已实现待合并）
+### 4.5 备份、告警、演练与发布治理（第 8 批已合并，#47；第 9 批生产适配待合并）
 
 - **热备策略与失败显性状态**：每日执行 SQLite 在线一致性热备（`server/src/backup-runner.mjs` / `server/scripts/run-backup.mjs` + `deploy/scripts/backup-cron.sh`），热备后执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表校验并生成 SHA-256 清单，本机默认保留 7 天，严禁将独立持久撤销账本打包进主库热备；默认部署将状态文件置于独立于备份卷的 `/srv/tt-tactics/logs/backup-status/backup-status.json`（容器内单独只读挂载为 `/srv/tt-tactics/backup-status:ro`），备份卷发生真实 `EACCES`/`EROFS`/`ENOSPC` 或 `mkdir`/列目录/清理异常时仍可写入 `status: "failed"` 并发送告警，确保 `/admin` 绝不被旧成功文件掩盖；若备份卷与状态卷**双卷同时损坏/不可写**，`/admin` 无法看到更新后的磁盘状态文件，但热备脚本仍会非零退出并强制派发 `sqlite-hot-backup` 与 `sqlite-backup-status-write` 告警；预留加密异地保留 30 天标准适配接口（`server/src/backup-offsite.mjs`，AES-256-GCM 认证加密与到期淘汰）。
 - **告警去重**：预留告警分发与冷却期去重抑制接口（`server/src/alerts.mjs`），覆盖宕机（`downtime`）、TLS 证书异常（`tls_cert`）、资源与流量异常（`resource_traffic`）、服务异常（`service_error`）、部署失败（`deploy_failed`）及备份失败（`backup_failed`），支持冷却期抑制计数、严重度升级穿透、恢复通知与敏感字段/宿主机路径清洗；真实告警通道须另行授权接入。
+- **生产适配与 Resend 免费套餐（第 9 批）**：明确分离 `development` / `closed-test` / `production` 三模式（非生产仅允许 `mock` 禁外发；生产默认安全关闭，须显式三元开关 + 显式 `MAIL_PROVIDER=resend` + 高熵密钥 + 精确公网 `https://` 源 + 独立账本，常态强制账本已存在、仅全新空库可一次性 `REVOCATION_LEDGER_ALLOW_BOOTSTRAP=true`）；服务端原生 `fetch` 适配 Resend（`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs` + 增量迁移 `0004_mail_delivery_and_quotas.sql`），覆盖全部认证与安全提醒邮件、中文手机响应式转义模板、超时有限重试、任何不确定网络错误保守计额、不截短长 `Retry-After`、并发串行限频、禁止跟随重定向、`Idempotency-Key` 幂等去重、SQLite 持久日/月保守限额保护（默认 `90/2700`，硬上限锁定免费套餐 `100/3000`；主库热备回退后须与 Resend 控制台对账）与零密钥/令牌泄露，重置链接改用 `/#resetToken=...` 片段并配合生产 Caddy `Referrer-Policy: no-referrer` 与日志脱敏过滤器防止令牌传播；配套版本化构建（`web/dist/build-meta.json`）、安全标记式静态原子切换/回滚脚本（`deploy/scripts/switch-web-release.sh`）、受控迁移脚本（`server/scripts/migrate.mjs`）及封闭容器真实 HTTP 联测工具（`server/scripts/closed-e2e-verify.mjs`、`deploy/CLOSED-VERIFICATION.md`）。
 - **恢复演练**：`cd server && npm run verify:restore` 执行本地在线热备还原、完整性校验、缺失/篡改账本启动阻断与防复活重放（覆盖注销账号、停用账号、普通撤销/登出会话、旧密码与恢复码零复活及存活会话/数据保留）。
-- **发布门禁**：`.github/workflows/independent-site-build.yml` 仅执行自动化构建、单测与演练校验；生产发布与版本回退须对照 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 经人工明确批准；真实域名、HTTPS、发信、异地存储与告警服务均须另行授权。
+- **发布门禁**：`.github/workflows/independent-site-build.yml` 仅执行自动化构建、单测、封闭联测、恢复演练与镜像校验；生产发布与版本回退须对照 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 经人工明确批准；真实域名、HTTPS、真实 Resend 发信、异地存储与告警服务均须另行授权。
 
 ---
 
 ## 5. 安全门禁与研发验证边界
 
-- **未配置认证默认拒绝业务**：第 1 批不挂载业务路由（返回 `404`）；第 2 批（已合并）仅允许自动化测试通过构造参数注入可信身份（严禁 HTTP Header 或环境变量后门）；第 3 批（已合并）接入真实 Better Auth 鉴权后，未显式配置强密钥 `AUTH_SECRET` 时仍保持默认拒绝（业务路由 `401`、认证/管理门禁 `503`），且禁止在 `NODE_ENV=production` 或非回环源下启用本地模拟认证；第 4 批（已实现待合并）新增可选的 `X-TT-Expected-Account` 乐观账号断言头（仅在真实鉴权通过后校对，不匹配即以 `409 ACCOUNT_MISMATCH` 拒绝，绝不可用于提权或绕过鉴权）。
-- **最小暴露原则**：`GET /api/health` 仅返回最小健康状态（`{"status":"ok"}`），不暴露版本、主机、路径、数据库细节或异常堆栈；后端仅监听回环地址（`127.0.0.1`）。
-- **本地模拟 vs 真实上线**：第 1–8 批研发过程仅执行本地或模拟环境验证；真实生产域名、HTTPS、真实发信、真实备份存储与上线切换须另行核验并获得明确授权。
+- **未配置认证默认拒绝业务与生产显式启用**：未配置 `AUTH_SECRET` 时非生产模式默认拒绝所有认证/业务访问（业务路由 `401`、认证/管理门禁 `503`）；生产模式（`NODE_ENV=production` + `APP_RUNTIME_MODE=production` + `ENABLE_PRODUCTION_RUNTIME=true`）下缺失密钥、非正式 HTTPS 来源、模拟发信或未独立配置撤销账本均在启动前直接失败关闭；并叠加 Host/Origin 校验、可信回环代理（`TRUST_PROXY=loopback`）限流防伪、HTTPS `__Secure-tt_admin_session` 管理员 Cookie 防降级、同源跳转防开放重定向与异常脱敏。
+- **最小暴露原则**：`GET /api/health` 仅返回最小健康状态（`{"status":"ok"}`），不暴露版本、主机、路径、数据库细节或异常堆栈；后端在所有模式下仅监听回环地址（`127.0.0.1`）。
+- **本地模拟 vs 真实上线**：第 1–9 批研发过程仅执行本地、内存模拟邮箱与模拟 `fetch` 验证；实机 Docker 封闭复测、真实生产域名、HTTPS、真实 Resend 发信、真实备份存储与上线切换须由维护者实机核验并另行明确授权（第 10 批）。
 
 ---
 

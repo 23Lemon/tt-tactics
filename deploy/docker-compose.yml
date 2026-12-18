@@ -1,10 +1,13 @@
 # 独立自托管后端单机轻量容器编排（严格仅回环绑定，严禁暴露 0.0.0.0）
-# 宿主机目录规范见 DEPLOYMENT.md：/srv/tt-tactics/{app,web,data,backups,env,logs,caddy}
+# 宿主机目录规范见 DEPLOYMENT.md：/srv/tt-tactics/{app,web,releases/web,data,backups,env,logs,caddy}
 #
 # 注意：
-# - 使用 network_mode: host 配合 HOST=127.0.0.1，确保服务在 Linux 宿主机上仅监听回环 127.0.0.1:3001，
+# - 使用 network_mode: host 配合 HOST=127.0.0.1，确保服务在 Linux 宿主机上仅监听回环 127.0.0.1:<PORT>，
 #   既避免 0.0.0.0 暴露，也避免 Docker 自动写入绕过宿主机防火墙的 iptables 端口转发规则。
-# - 本阶段在接入真实发信与获得正式上线授权前，严禁使用 NODE_ENV=production 或非回环 APP_ORIGIN 启动。
+# - 默认安全关闭（APP_RUNTIME_MODE=development / ENABLE_PRODUCTION_RUNTIME=false）；
+#   生产模式须在宿主机受限 env_file 中显式启用 NODE_ENV=production + APP_RUNTIME_MODE=production +
+#   ENABLE_PRODUCTION_RUNTIME=true，并提供强 AUTH_SECRET、正式 HTTPS APP_ORIGIN、真实 Resend 发信配置与独立撤销账本路径。
+# - 版本化发布时请通过 TT_SERVER_IMAGE 指定明确版本标签（如 tt-tactics-server:v0.9.0-<sha>），禁止长期仅用 mutable latest。
 
 services:
   tt-tactics-api:
@@ -15,8 +18,13 @@ services:
       args:
         APP_UID: ${APP_UID:-1000}
         APP_GID: ${APP_GID:-1000}
+        APP_VERSION: ${APP_VERSION:-dev}
+        GIT_SHA: ${GIT_SHA:-unknown}
+        BUILD_DATE: ${BUILD_DATE:-unknown}
     container_name: tt-tactics-api
+    init: true
     restart: unless-stopped
+    stop_grace_period: 15s
     network_mode: host
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     read_only: true
@@ -29,8 +37,9 @@ services:
     env_file:
       - ${TT_ENV_FILE:-/srv/tt-tactics/env/server.env}
     environment:
+      # 强制仅回环绑定与容器内挂载路径，防止宿主机 env 文件误配 0.0.0.0 或写错容器内路径；
+      # PORT 由 env_file（默认 Dockerfile 3001）决定，不在此硬覆盖。
       HOST: "127.0.0.1"
-      PORT: "${PORT:-3001}"
       DB_PATH: "/srv/tt-tactics/data/tt-tactics.sqlite"
       REVOCATION_LEDGER_PATH: "/srv/tt-tactics/data/revocation-ledger.sqlite"
       BACKUP_DIR: "/srv/tt-tactics/backups"
@@ -45,12 +54,13 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health', { signal: AbortSignal.timeout(4000) }).then(async (r) => { if (!r.ok) process.exit(1); const j = await r.json().catch(() => null); process.exit(j && j.status === 'ok' ? 0 : 1); }).catch(() => process.exit(1))",
         ]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
+    cpus: "1.0"
     mem_limit: 512m
     pids_limit: 128
     logging:

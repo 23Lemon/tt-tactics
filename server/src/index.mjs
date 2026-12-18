@@ -4,19 +4,27 @@ import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 import { createApp } from "./app.mjs"
 import { createAuthService } from "./auth.mjs"
-import { resolveAuthConfig, resolveServerConfig } from "./config.mjs"
+import { resolveAuthConfig, resolveServerConfig, tightenProcessUmask } from "./config.mjs"
 import { openDatabase } from "./db/client.mjs"
 import { ledgerSyncState } from "./db/schema.mjs"
 import {
   RevocationLedgerError,
   deriveSiblingLedgerPath,
+  mustRequireExistingRevocationLedger,
   openRevocationLedger,
   verifyAndReplayRevocationLedger,
 } from "./revocation-ledger.mjs"
 
 export function startServer(options = {}) {
+  tightenProcessUmask()
   const env = {
     NODE_ENV: options.nodeEnv ?? process.env.NODE_ENV,
+    APP_RUNTIME_MODE: options.runtimeMode ?? process.env.APP_RUNTIME_MODE,
+    ENABLE_PRODUCTION_RUNTIME:
+      options.enableProductionRuntime !== undefined
+        ? String(Boolean(options.enableProductionRuntime))
+        : process.env.ENABLE_PRODUCTION_RUNTIME,
+    TRUST_PROXY: options.trustProxy ?? process.env.TRUST_PROXY,
     HOST: options.host ?? process.env.HOST,
     PORT: options.port !== undefined ? String(options.port) : process.env.PORT,
     DB_PATH: options.dbPath ?? process.env.DB_PATH,
@@ -29,6 +37,10 @@ export function startServer(options = {}) {
       options.requireExistingRevocationLedger !== undefined
         ? String(Boolean(options.requireExistingRevocationLedger))
         : process.env.REVOCATION_LEDGER_REQUIRE_EXISTING,
+    REVOCATION_LEDGER_ALLOW_BOOTSTRAP:
+      options.allowRevocationLedgerBootstrap !== undefined
+        ? String(Boolean(options.allowRevocationLedgerBootstrap))
+        : process.env.REVOCATION_LEDGER_ALLOW_BOOTSTRAP,
     TRASH_RETENTION_SECONDS:
       options.trashRetentionSeconds !== undefined
         ? String(options.trashRetentionSeconds)
@@ -70,6 +82,21 @@ export function startServer(options = {}) {
       options.adminSessionTtlSeconds !== undefined
         ? String(options.adminSessionTtlSeconds)
         : process.env.ADMIN_SESSION_TTL_SECONDS,
+    MAIL_PROVIDER: options.mailProvider ?? process.env.MAIL_PROVIDER,
+    MAIL_BRAND_NAME: options.mailBrandName ?? process.env.MAIL_BRAND_NAME,
+    MAIL_SITE_URL: options.mailSiteUrl ?? process.env.MAIL_SITE_URL,
+    MAIL_FROM: options.mailFrom ?? process.env.MAIL_FROM,
+    MAIL_REPLY_TO: options.mailReplyTo ?? process.env.MAIL_REPLY_TO,
+    RESEND_API_KEY: options.resendApiKey ?? process.env.RESEND_API_KEY,
+    RESEND_API_BASE_URL: options.resendApiBaseUrl ?? process.env.RESEND_API_BASE_URL,
+    MAIL_DAILY_LIMIT:
+      options.mailDailyLimit !== undefined ? String(options.mailDailyLimit) : process.env.MAIL_DAILY_LIMIT,
+    MAIL_MONTHLY_LIMIT:
+      options.mailMonthlyLimit !== undefined ? String(options.mailMonthlyLimit) : process.env.MAIL_MONTHLY_LIMIT,
+    MAIL_TIMEOUT_MS:
+      options.mailTimeoutMs !== undefined ? String(options.mailTimeoutMs) : process.env.MAIL_TIMEOUT_MS,
+    MAIL_MAX_RETRIES:
+      options.mailMaxRetries !== undefined ? String(options.mailMaxRetries) : process.env.MAIL_MAX_RETRIES,
     BACKUP_STATUS_PATH: options.backupStatusPath ?? process.env.BACKUP_STATUS_PATH,
     BACKUP_DIR: options.backupDir ?? process.env.BACKUP_DIR,
   }
@@ -84,7 +111,7 @@ export function startServer(options = {}) {
     backupStatusPath,
     backupDir,
   } = resolveServerConfig(env)
-  const initialAuthConfig = options.authConfig ?? resolveAuthConfig(env, { host, port })
+  const initialAuthConfig = options.authConfig ?? resolveAuthConfig(env, { host, port, dbPath })
   const nowFn = options.now ?? (() => Date.now())
 
   let ownedDatabase = null
@@ -114,17 +141,11 @@ export function startServer(options = {}) {
           (options.db && !options.dbPath && !process.env.DB_PATH && !process.env.REVOCATION_LEDGER_PATH
             ? deriveSiblingLedgerPath(effectiveDbPath)
             : revocationLedgerPath)
-        const existingSync = db
-          .select({ ledgerId: ledgerSyncState.ledgerId })
-          .from(ledgerSyncState)
-          .where(eq(ledgerSyncState.singleton, 1))
-          .get()
-        const mustExist =
-          Boolean(initialAuthConfig.requireExistingRevocationLedger) || Boolean(existingSync)
+        const mustExist = mustRequireExistingRevocationLedger(db, initialAuthConfig)
         if (mustExist && !fs.existsSync(ledgerTarget)) {
           throw new RevocationLedgerError(
             "LEDGER_MISSING",
-            "未找到独立持久撤销记录文件，恢复后校验阻断启动，拒绝开放访问。",
+            "未找到独立持久撤销记录文件（生产强制校验或主库已存在数据，禁止静默重建），拒绝开放访问。",
           )
         }
         ownedLedger = openRevocationLedger({
@@ -202,6 +223,8 @@ export function startServer(options = {}) {
                 db,
                 authConfig: finalAuthConfig,
                 mailer: options.mailer,
+                mailFetch: options.mailFetch,
+                mailSleep: options.mailSleep,
                 rateLimits: options.rateLimits,
                 now: nowFn,
                 onLog: options.onAuthLog,
@@ -215,6 +238,7 @@ export function startServer(options = {}) {
               auth: activeAuthService,
               getAuthenticatedUser: options.getAuthenticatedUser,
               now: nowFn,
+              onAuthLog: options.onAuthLog,
               trashRetentionMs: trashRetentionSeconds * 1000,
               backupStatusPath,
               backupDir,
@@ -281,12 +305,20 @@ const isDirectEntry =
   fileURLToPath(import.meta.url) === process.argv[1]
 
 if (isDirectEntry) {
+  tightenProcessUmask()
   const running = await startServer()
   console.log(`Listening on ${formatListenUrl(running.host, running.port)}`)
 
+  let closing = false
   const shutdown = async () => {
-    await running.close()
-    process.exit(0)
+    if (closing) return
+    closing = true
+    try {
+      await running.close()
+      process.exit(0)
+    } catch {
+      process.exit(1)
+    }
   }
 
   process.once("SIGINT", shutdown)

@@ -1495,6 +1495,8 @@ function AccountModal({
   authClient,
   initialTab = "signin",
   initialResetToken = "",
+  initialFeedback = "",
+  initialError = "",
   onClose,
   onSignedIn,
   onRequestLogout,
@@ -1505,8 +1507,8 @@ function AccountModal({
 }) {
   const [tab, setTab] = useState(initialResetToken ? "reset" : initialTab)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
-  const [feedback, setFeedback] = useState("")
+  const [error, setError] = useState(initialError)
+  const [feedback, setFeedback] = useState(initialFeedback)
   const [needsVerifyEmail, setNeedsVerifyEmail] = useState("")
 
   // Sign-in fields
@@ -2045,27 +2047,92 @@ export default function WebApp() {
   const [guestSnapshot, setGuestSnapshot] = useState(null)
   const [syncStatusState, setSyncStatusState] = useState({ accountId: null, status: EMPTY_SYNC_STATUS })
   const [expiredAccountNotice, setExpiredAccountNotice] = useState(null)
-  const [resetTokenFromUrl] = useState(() => {
+  const [urlAuthLanding] = useState(() => {
     try {
       const url = new URL(window.location.href)
-      const token = url.searchParams.get("resetToken") || ""
-      if (token) {
-        url.searchParams.delete("resetToken")
+      let resetToken = ""
+      let touched = false
+
+      // Prefer URL fragment (#resetToken=...) so browsers never send the token in HTTP logs or Referer.
+      if (url.hash && url.hash.length > 1) {
+        const hashParams = new URLSearchParams(url.hash.slice(1))
+        const fromHash = hashParams.get("resetToken") || ""
+        if (fromHash) {
+          resetToken = fromHash
+          hashParams.delete("resetToken")
+          const nextHash = hashParams.toString()
+          url.hash = nextHash ? `#${nextHash}` : ""
+          touched = true
+        }
+      }
+      if (!resetToken) {
+        const fromQuery = url.searchParams.get("resetToken") || ""
+        if (fromQuery) {
+          resetToken = fromQuery
+        }
+      }
+
+      const authAction = url.searchParams.get("authAction") || ""
+      const status = url.searchParams.get("status") || ""
+      const code = url.searchParams.get("code") || ""
+      for (const param of ["resetToken", "authAction", "status", "code"]) {
+        if (url.searchParams.has(param)) {
+          url.searchParams.delete(param)
+          touched = true
+        }
+      }
+      if (touched) {
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
       }
-      return token
+
+      let noticeBanner = ""
+      let modalFeedback = ""
+      let modalError = ""
+      let openModal = Boolean(resetToken)
+
+      if (authAction === "verify-email") {
+        openModal = true
+        if (status === "success") {
+          modalFeedback = "邮箱验证已完成，现在可以登录并启用云端同步。"
+          noticeBanner = modalFeedback
+        } else {
+          modalError =
+            code === "TOKEN_ALREADY_USED"
+              ? "该邮箱验证链接已使用，如已完成验证请直接登录。"
+              : code === "ACCOUNT_DISABLED"
+                ? "该账号已被管理员停用，无法完成验证。"
+                : code === "ACCOUNT_DELETED"
+                  ? "该账号已注销，验证链接已失效。"
+                  : "邮箱验证链接无效或已过期，请在登录后点击重发验证邮件。"
+          noticeBanner = modalError
+        }
+      } else if (authAction === "change-email-confirmed") {
+        noticeBanner = "原邮箱已确认换绑申请，请前往新邮箱查收并点击最终验证链接。"
+        modalFeedback = noticeBanner
+      } else if (authAction === "change-email") {
+        if (status === "success") {
+          noticeBanner = "新邮箱绑定成功，其他设备会话已自动下线。"
+          modalFeedback = noticeBanner
+        } else {
+          noticeBanner = "换绑邮箱链接无效或已过期，请重新发起换绑。"
+          modalError = noticeBanner
+        }
+      }
+
+      return { resetToken, noticeBanner, modalFeedback, modalError, openModal }
     } catch {
-      return ""
+      return { resetToken: "", noticeBanner: "", modalFeedback: "", modalError: "", openModal: false }
     }
   })
-  const [accountModalOpen, setAccountModalOpen] = useState(() => Boolean(resetTokenFromUrl))
+  const resetTokenFromUrl = urlAuthLanding.resetToken
+  const [accountModalOpen, setAccountModalOpen] = useState(() => Boolean(urlAuthLanding.openModal))
   const [syncQueueModalOpen, setSyncQueueModalOpen] = useState(false)
   const [trashModalOpen, setTrashModalOpen] = useState(false)
   const [deletionModalOpen, setDeletionModalOpen] = useState(false)
   const [logoutModalOpen, setLogoutModalOpen] = useState(false)
   const [migrationPrompt, setMigrationPrompt] = useState(null)
   const [accountDeletionState, setAccountDeletionState] = useState({ accountId: null, status: null })
-  const [banner, setBanner] = useState("")
+  const [banner, setBanner] = useState(() => urlAuthLanding.noticeBanner || "")
 
   const activeUserIdRef = useRef(null)
   const activeStorageRef = useRef(null)
@@ -2888,6 +2955,8 @@ export default function WebApp() {
           expiredAccountNotice={expiredAccountNotice}
           authClient={authClient}
           initialResetToken={resetTokenFromUrl}
+          initialFeedback={urlAuthLanding.modalFeedback}
+          initialError={urlAuthLanding.modalError}
           onClose={() => setAccountModalOpen(false)}
           onSignedIn={handleSignedIn}
           onRequestLogout={() => {

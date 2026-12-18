@@ -8,7 +8,7 @@
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../server/README.md](../server/README.md)
 
-## 当前范围（第 4–7 批已合并 + 第 8 批 Caddy 同源联测与失败备份展示，待合并）
+## 当前范围（第 4–8 批已合并 + 第 9 批邮件链接可用性与版本化静态构建，待合并）
 
 - **游客本地完整工作流与安全迁入（第 4 批已合并）**：无需登录即可在本地 IndexedDB（`tt-tactics:web:guest:v1`）与游客偏好区完整使用全部核心功能；登录后显式三选一迁入（默认保留本机副本、确定性 `importId` 幂等重试、失败绝不删、清除前核验实时云端完整匹配与快照绑定、跨标签锁与 `X-TT-Expected-Account` 防误写）。
 - **真断网重开与按账号隔离离线缓存（第 5 批）**：
@@ -36,9 +36,12 @@
   - 独立站 `/admin` 路由按需懒加载私有管理页（`web/src/admin-page.jsx` + `web/src/admin-client.mjs`），普通用户工作台零暴露入口；构建产物中 `admin-page` 分包被排除出 `sw.js` 预缓存清单，Service Worker 与 PWA 注册均严格绕过 `/admin*`，预览/开发服务对 `/admin*` 强制返回 `Cache-Control: private, no-store, no-cache, must-revalidate`、`X-Robots-Tag: noindex, nofollow, noarchive`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
   - 严格门禁状态机：游客登录门禁 → 非管理员 `403` 拒绝屏 → 首次管理员 TOTP 绑定与恢复码确认 → 已启用管理员 TOTP/恢复码短会话校验 → 管理台（概览与性能/备份、账号启停分页列表、邀请码分页列表、注册三模式开关）；所有管理数据仅驻留内存，不写入 `localStorage` / `sessionStorage` / `IndexedDB`；隐藏标签或离页时立即锁屏清敏（含一次性邀请码明文）并中止/丢弃过时异步响应，返回/聚焦后强制重新校验父会话与 TOTP 短会话（TOTP 绑定与输入阶段允许同管理员切换至验证器应用后继续，若期间登出或切号则立即清敏）。
   - 严格执行隐私红线：页面与接口不展示私人套路/笔记/复盘正文，账号列表不展示逐人套路或复盘统计、脱敏展示邮箱、无代登功能、零第三方追踪脚本，390×844 窄屏与 1280×800 桌面端零横向溢出。
-- **第 8 批失败备份显性呈现与本地 Caddy 同源联测**：
+- **第 8 批失败备份显性呈现与本地 Caddy 同源联测（已合并，#47）**：
   - 当旧成功热备 `.sqlite` 文件仍在备份目录、但最近一次热备失败时，`/admin` 概览卡片明确以危险徽章显示「备份失败」、失败原因、最近尝试时间及单独标注的「旧成功文件」，绝不显示「已检测到热备」或「已校验」。
   - 新增 `web/test/batch8-ops-e2e.test.mjs` 与 `web/test/browser-batch8-caddy-walkthrough.mjs`，通过本地 Caddy（`deploy/caddy/Caddyfile.local`）托管 `web/dist/` 并同源反代 `/api/*`，在真实无头 Chrome 中验证模拟登录（含 `Origin` 与 `HttpOnly` `Cookie` 往返）、云端套路刷新持久及备份目录真实 `chmod 0500` 后经独立状态路径在 `/admin` 明确显示「备份失败」。
+- **第 9 批邮件链接直达与版本化静态构建（待合并）**：
+  - 独立站落地页（`web/src/web-app.jsx`）在保留 `/?resetToken=...` 自动打开重置密码弹窗并清理 URL 历史的基础上，补齐 `authAction=verify-email|change-email-confirmed|change-email` 成功/失败反馈处理，确保验证、重发、密码重置与两步换绑邮件链接在手机与桌面浏览器点击后直接可用。
+  - `web/build.mjs` 支持 `--out-dir` / `APP_VERSION` / `GIT_SHA` 版本化构建并输出非敏感 `build-meta.json`（不进入 `sw.js` 预缓存，Caddy/预览按 `no-cache` 返回），配合 `deploy/scripts/switch-web-release.sh` 实现 `/srv/tt-tactics/web` 原子切换与快速回滚。
 
 ## 本地开发、构建与测试
 

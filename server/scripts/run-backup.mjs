@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { createAlertDispatcher, createJsonlFileAlertNotifier, createNoopAlertNotifier } from "../src/alerts.mjs"
 import { createDisabledOffsiteAdapter, createLocalEncryptedOffsiteAdapter } from "../src/backup-offsite.mjs"
 import { DEFAULT_LOCAL_RETENTION_DAYS, runSqliteHotBackup } from "../src/backup-runner.mjs"
-import { DEFAULT_DB_PATH } from "../src/config.mjs"
+import { DEFAULT_DB_PATH, tightenProcessUmask } from "../src/config.mjs"
 
 function readArg(args, flag) {
   const idx = args.indexOf(flag)
@@ -11,6 +11,7 @@ function readArg(args, flag) {
 }
 
 async function main() {
+  tightenProcessUmask()
   const args = process.argv.slice(2)
   const dbPath = readArg(args, "--db-path") ?? process.env.DB_PATH ?? DEFAULT_DB_PATH
   const backupDir =

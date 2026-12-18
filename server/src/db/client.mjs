@@ -4,7 +4,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { DEFAULT_BUSY_TIMEOUT_MS, DEFAULT_DB_PATH } from "../config.mjs"
+import { DEFAULT_BUSY_TIMEOUT_MS, DEFAULT_DB_PATH, tightenProcessUmask } from "../config.mjs"
 import { schema } from "./schema.mjs"
 
 export const DEFAULT_MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle", import.meta.url))
@@ -26,6 +26,7 @@ export function openDatabase({
     throw new Error("Database busy timeout must be an integer between 100 and 60000 ms.")
   }
 
+  tightenProcessUmask()
   const resolvedPath = path.resolve(normalizedPath)
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true })
 
