@@ -56,9 +56,17 @@ const precacheAssets = assetEntries
 
 const swPath = path.join(outDir, "sw.js")
 const rawSw = await readFile(swPath, "utf8")
-const buildHash = createHash("sha256").update(precacheAssets.join("|")).digest("hex").slice(0, 10)
+const rawIndexHtml = await readFile(path.join(outDir, "index.html"), "utf8")
+const buildHash = createHash("sha256")
+  .update(precacheAssets.join("|"))
+  .update("\n")
+  .update(rawIndexHtml)
+  .update("\n")
+  .update(rawSw)
+  .digest("hex")
+  .slice(0, 10)
 const injectedSw = rawSw
-  .replace("tt-tactics-web-shell-v2", `tt-tactics-web-shell-v2-${buildHash}`)
+  .replace("tt-tactics-web-shell-v3", `tt-tactics-web-shell-v3-${buildHash}`)
   .replace("/*__TT_WEB_PRECACHE_ASSETS__*/", precacheAssets.map((item) => JSON.stringify(item)).join(", "))
 await writeFile(swPath, injectedSw, "utf8")
 

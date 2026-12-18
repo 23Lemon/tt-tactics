@@ -1,4 +1,4 @@
-const SHELL_CACHE = "tt-tactics-web-shell-v2"
+const SHELL_CACHE = "tt-tactics-web-shell-v3"
 const CORE_SHELL_URLS = ["./", "./index.html", "./favicon.svg", "./manifest.webmanifest"]
 const PRECACHE_ASSETS = [/*__TT_WEB_PRECACHE_ASSETS__*/]
 

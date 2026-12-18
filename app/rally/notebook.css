@@ -1,13 +1,25 @@
+:root,
 .rally-app {
   color-scheme: light;
   --rally-paper: #ffffff;
   --rally-soft: #f6f8f6;
   --rally-line: #dce5de;
   --rally-hard: #839589;
+  --rally-control-border: #788f83;
   --rally-selected: #e7efe9;
   --rally-accent: #2c5b49;
+  --rally-accent-hover: #214839;
+  --rally-accent-active: #19382c;
   --rally-ink: #20352d;
   --rally-muted: #506259;
+  --rally-disabled-bg: #e2eae5;
+  --rally-disabled-ink: #465850;
+  --rally-disabled-border: #7c9387;
+  --rally-primary-disabled-bg: #dce6e0;
+  --rally-primary-disabled-ink: #354e43;
+  --rally-primary-disabled-border: #7c9387;
+  --rally-autofill-bg: #eef5f1;
+  --rally-focus-ring: #0f766e;
   --book-paper: var(--rally-paper);
   --book-directory: var(--rally-soft);
   --book-cover: var(--rally-accent);

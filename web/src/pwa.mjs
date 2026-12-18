@@ -9,5 +9,11 @@ export function registerWebServiceWorker({
   }
   const isLocalLoopback = ["127.0.0.1", "localhost", "[::1]"].includes(loc.hostname)
   if (loc.protocol !== "https:" && !isLocalLoopback) return Promise.resolve(null)
-  return nav.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => null)
+  return nav.serviceWorker
+    .register("./sw.js", { scope: "./", updateViaCache: "none" })
+    .then((registration) => {
+      registration?.update?.().catch?.(() => {})
+      return registration
+    })
+    .catch(() => null)
 }

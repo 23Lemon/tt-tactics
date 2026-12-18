@@ -1,4 +1,29 @@
 .admin-shell {
+  color-scheme: light;
+  --rally-paper: #ffffff;
+  --rally-soft: #f6f8f6;
+  --rally-line: #dce5de;
+  --rally-hard: #839589;
+  --rally-control-border: #788f83;
+  --rally-selected: #e7efe9;
+  --rally-accent: #2c5b49;
+  --rally-accent-hover: #214839;
+  --rally-accent-active: #19382c;
+  --rally-ink: #20352d;
+  --rally-muted: #506259;
+  --rally-warm-bg: #f7efdd;
+  --rally-warm-ink: #6e4e1c;
+  --rally-danger: #a83b32;
+  --rally-danger-bg: #fdf1ef;
+  --rally-danger-line: #c26a62;
+  --rally-disabled-bg: #e2eae5;
+  --rally-disabled-ink: #465850;
+  --rally-disabled-border: #7c9387;
+  --rally-primary-disabled-bg: #dce6e0;
+  --rally-primary-disabled-ink: #354e43;
+  --rally-primary-disabled-border: #7c9387;
+  --rally-autofill-bg: #eef5f1;
+  --rally-focus-ring: #0f766e;
   min-height: 100dvh;
   background: var(--rally-soft, #f3f6f4);
   color: var(--rally-ink, #1c2b24);
@@ -99,17 +124,18 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
+  border: 1px solid var(--rally-control-border, #788f83);
   border-radius: 10px;
   background: #e3ebe6;
 }
 
 .admin-nav-tabs button {
-  min-height: 38px;
+  min-height: 40px;
   padding: 6px 8px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: var(--rally-muted, #4f6359);
+  color: var(--rally-ink, #20352d);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -117,8 +143,14 @@
 
 .admin-nav-tabs button[aria-pressed='true'] {
   background: var(--rally-paper, #ffffff);
+  border-color: var(--rally-control-border, #788f83);
   color: var(--rally-accent, #2c5b49);
   box-shadow: 0 1px 2px #1a2d2418;
+}
+
+.admin-nav-tabs button:focus-visible {
+  outline: 3px solid var(--rally-focus-ring, #0f766e);
+  outline-offset: 2px;
 }
 
 .admin-panel {
@@ -228,13 +260,32 @@
 .admin-filter-row select,
 .admin-inline-form input,
 .admin-inline-form select {
-  min-height: 38px;
-  padding: 6px 10px;
-  border: 1px solid var(--rally-line, #d5dfd9);
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--rally-control-border, #788f83);
   border-radius: 8px;
   background: var(--rally-paper, #ffffff);
   color: var(--rally-ink, #1c2b24);
   font-size: 14px;
+}
+
+.admin-filter-row input:focus-visible,
+.admin-filter-row select:focus-visible,
+.admin-inline-form input:focus-visible,
+.admin-inline-form select:focus-visible {
+  outline: 3px solid var(--rally-focus-ring, #0f766e);
+  outline-offset: 2px;
+  border-color: var(--rally-accent, #2c5b49);
+}
+
+.admin-filter-row input:disabled,
+.admin-filter-row select:disabled,
+.admin-inline-form input:disabled,
+.admin-inline-form select:disabled {
+  opacity: 1;
+  background: var(--rally-disabled-bg, #e2eae5);
+  border-color: var(--rally-disabled-border, #7c9387);
+  color: var(--rally-disabled-ink, #465850);
 }
 
 .admin-filter-row input {
@@ -437,5 +488,27 @@
 
   .admin-recovery-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .admin-shell {
+    --rally-control-border: #3a5247;
+    --rally-line: #5b7266;
+    --rally-muted: #32463d;
+  }
+}
+
+@media (forced-colors: active) {
+  .admin-shell .rally-button,
+  .admin-shell .rally-button.primary,
+  .admin-shell .rally-button.web-danger-btn,
+  .admin-shell input,
+  .admin-shell select,
+  .admin-shell .admin-gate-card,
+  .admin-shell .admin-card,
+  .admin-shell .admin-nav-tabs {
+    border: 1.5px solid ButtonBorder;
+    forced-color-adjust: auto;
   }
 }
