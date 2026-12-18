@@ -1959,10 +1959,12 @@ function AccountModal({
               <input
                 type="text"
                 autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
                 disabled={busy}
                 value={inviteCode}
                 onChange={(event) => setInviteCode(event.target.value)}
-                placeholder="输入收到的邀请码"
+                placeholder="输入 6 位邀请码（不区分大小写，兼容旧码）"
               />
             </label>
             <div className="web-actions">

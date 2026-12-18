@@ -706,7 +706,8 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
   assert.equal(createInv.status, 201)
   const createdCode = createInv.json.invite.code
   const createdId = createInv.json.invite.id
-  assert.ok(typeof createdCode === "string" && createdCode.length >= 10)
+  assert.match(createdCode, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/)
+  assert.ok(/[A-Z]/.test(createdCode) && /[0-9]/.test(createdCode))
 
   const dbDump = dumpAllDatabaseText(h.database.sqlite)
   assert.equal(dbDump.includes(createdCode), false, "plaintext invite code must NEVER be stored in DB")

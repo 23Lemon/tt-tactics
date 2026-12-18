@@ -1,5 +1,8 @@
 export const DEFAULT_RATE_LIMITS = {
   signUp: { windowMs: 15 * 60 * 1000, max: 10 },
+  inviteInvalidIp: { windowMs: 15 * 60 * 1000, max: 5 },
+  inviteInvalidIpDaily: { windowMs: 24 * 60 * 60 * 1000, max: 15 },
+  inviteInvalidGlobal: { windowMs: 15 * 60 * 1000, max: 40 },
   signIn: { windowMs: 15 * 60 * 1000, max: 20 },
   passwordResetRequest: { windowMs: 15 * 60 * 1000, max: 6 },
   passwordReset: { windowMs: 15 * 60 * 1000, max: 10 },
@@ -25,6 +28,39 @@ export function createRateLimiter({ now = () => Date.now(), rules = {} } = {}) {
   }
 
   return {
+    check(ruleName, subjectKey) {
+      const rule = effectiveRules[ruleName]
+      if (!rule) return { allowed: true, remaining: Infinity, retryAfterSeconds: 0 }
+
+      const currentTime = now()
+      pruneExpired(currentTime)
+
+      const compositeKey = `${ruleName}:${subjectKey}`
+      const existing = buckets.get(compositeKey)
+      if (!existing || existing.resetAt <= currentTime) {
+        return {
+          allowed: true,
+          remaining: Math.max(0, rule.max),
+          retryAfterSeconds: 0,
+        }
+      }
+
+      if (existing.count >= rule.max) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - currentTime) / 1000))
+        return {
+          allowed: false,
+          remaining: 0,
+          retryAfterSeconds,
+        }
+      }
+
+      return {
+        allowed: true,
+        remaining: Math.max(0, rule.max - existing.count),
+        retryAfterSeconds: 0,
+      }
+    },
+
     consume(ruleName, subjectKey) {
       const rule = effectiveRules[ruleName]
       if (!rule) return { allowed: true, remaining: Infinity, retryAfterSeconds: 0 }

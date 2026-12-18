@@ -149,6 +149,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   // Invite creation state
   const [inviteLabel, setInviteLabel] = useState("")
+  const [inviteCustomCode, setInviteCustomCode] = useState("")
   const [inviteMaxUses, setInviteMaxUses] = useState("5")
   const [inviteHours, setInviteHours] = useState("168")
   const [createdInvite, setCreatedInvite] = useState(null)
@@ -182,6 +183,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const clearDashboardMemoryState = useCallback(() => {
     abortAndBumpDataRequests()
     setCreatedInvite(null)
+    setInviteCustomCode("")
     setOverview(null)
     setUsersData(null)
     setInvitesData(null)
@@ -761,6 +763,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     try {
       const res = await adminClient.createInvite({
         label: inviteLabel,
+        code: inviteCustomCode,
         maxUses: Number(inviteMaxUses),
         expiresInHours: Number(inviteHours),
         expectedAccountId,
@@ -778,6 +781,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       }
       setCreatedInvite(res.invite)
       setInviteLabel("")
+      setInviteCustomCode("")
       setInviteOffset(0)
       setPanelNotice("已生成新邀请码，明文仅展示一次，请立即复制分发。")
       await refreshAll({ iOffset: 0 })
@@ -1571,7 +1575,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                 <Ticket size={16} aria-hidden="true"/>生成邀请码
               </h2>
               <p className="admin-card-sub">
-                服务端仅保存邀请码不可逆摘要（HMAC），明文仅在创建成功时展示一次。
+                服务端仅保存邀请码不可逆摘要（HMAC）；留空将自动生成 6 位大写字母与数字混合码（排除易混字符，不区分大小写），也可自定义 6–32 位字母数字组合（如 PING88）。明文仅在创建成功时展示一次。
               </p>
               <form className="admin-inline-form" onSubmit={handleCreateInvite}>
                 <label className="web-field">
@@ -1582,6 +1586,19 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                     placeholder="例如：球馆内测第 1 批"
                     value={inviteLabel}
                     onChange={(e) => setInviteLabel(e.target.value)}
+                    disabled={Boolean(panelBusy)}
+                  />
+                </label>
+                <label className="web-field">
+                  <span>自定义邀请码（可选）</span>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="留空自动生成 6 位，如 PING88"
+                    value={inviteCustomCode}
+                    onChange={(e) => setInviteCustomCode(e.target.value)}
                     disabled={Boolean(panelBusy)}
                   />
                 </label>
