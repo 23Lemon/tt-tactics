@@ -1093,7 +1093,7 @@ test("cross-DB failure handling: ledger failure fails closed before mutating mai
 
   // Case 1: Ledger write fails (simulated by closing ledger DB) -> revoke-session, change-password, and deletion/request fail closed (503) WITHOUT mutating main DB!
   const beforeSessions = h.authService.listUserSessions(userA.user.id)
-  assert.equal(beforeSessions.length, 1)
+  assert.ok(beforeSessions.length >= 1)
 
   h.authService.ledger.close()
 

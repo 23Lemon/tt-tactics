@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
@@ -129,6 +131,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   // Login gate state
   const [loginEmail, setLoginEmail] = useState("")
   const [loginPassword, setLoginPassword] = useState("")
+  const [loginPasswordVisible, setLoginPasswordVisible] = useState(false)
   const [gateBusy, setGateBusy] = useState(false)
   const [gateError, setGateError] = useState("")
 
@@ -1047,11 +1050,16 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
           <p>仅限服务端配置的管理员账号登录，并通过当前父会话绑定的 TOTP 二次验证后方可进入。</p>
           <form className="web-form" onSubmit={handleParentSignIn}>
             <label className="web-field">
-              <span>管理员邮箱</span>
+              <span>管理员用户名或邮箱</span>
               <input
-                type="email"
+                type="text"
                 required
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="next"
+                placeholder="输入管理员用户名或已绑定邮箱"
                 value={loginEmail}
                 onChange={(e) => setLoginEmail(e.target.value)}
                 disabled={gateBusy}
@@ -1059,14 +1067,27 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
             </label>
             <label className="web-field">
               <span>登录密码</span>
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                disabled={gateBusy}
-              />
+              <div className="web-password-wrap">
+                <input
+                  type={loginPasswordVisible ? "text" : "password"}
+                  required
+                  autoComplete="current-password"
+                  enterKeyHint="go"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  disabled={gateBusy}
+                />
+                <button
+                  type="button"
+                  className="web-password-toggle"
+                  disabled={gateBusy}
+                  aria-label={loginPasswordVisible ? "隐藏登录密码" : "显示登录密码"}
+                  aria-pressed={loginPasswordVisible}
+                  onClick={() => setLoginPasswordVisible((v) => !v)}
+                >
+                  {loginPasswordVisible ? <EyeOff size={18} aria-hidden="true"/> : <Eye size={18} aria-hidden="true"/>}
+                </button>
+              </div>
             </label>
             {gateError && <p className="web-error" role="alert">{gateError}</p>}
             <div className="web-actions">
@@ -1554,7 +1575,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
               <form className="admin-filter-row" onSubmit={handleSearchUsers}>
                 <input
                   type="search"
-                  placeholder="按账号 ID、昵称或邮箱检索"
+                  placeholder="按用户名、昵称、邮箱或账号 ID 检索"
                   value={userQuery}
                   onChange={(e) => setUserQuery(e.target.value)}
                 />
@@ -1593,7 +1614,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                           <div className="admin-row-identity">
                             <strong>{u.name || "未命名球友"}</strong>
                             <small>
-                              {u.emailMasked} · ID: {u.id}
+                              {u.username ? `@${u.username} · ` : ""}{u.emailMasked || "未绑定邮箱"} · ID: {u.id}
                             </small>
                           </div>
                           <div className="admin-badges">

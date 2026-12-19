@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
+  CheckCircle2,
   Cloud,
   CloudOff,
   Download,
+  Eye,
+  EyeOff,
   Laptop,
   LogOut,
+  Mail,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -14,6 +18,11 @@ import {
   User,
   UserCheck,
 } from "lucide-react"
+import {
+  PASSWORD_MIN_LENGTH,
+  validateOptionalEmail,
+  validateUsername,
+} from "../../lib/auth/username.mjs"
 import RallyWorkbench from "../../app/rally/rally-workbench.jsx"
 import { Modal } from "../../app/routine-controls.jsx"
 import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
@@ -75,23 +84,94 @@ function downloadJsonFile(json, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function formatAccountLabel(user) {
+  if (!user) return "云端球友"
+  return user.name || (user.username ? `@${user.username}` : "") || user.email || "云端球友"
+}
+
+function formatAccountSubline(user) {
+  if (!user) return ""
+  const parts = []
+  if (user.username) parts.push(`@${user.username}`)
+  if (user.email) parts.push(user.email)
+  else if (user.pendingEmail) parts.push(`待验证：${user.pendingEmail}`)
+  else parts.push("未绑定邮箱")
+  return parts.join(" · ")
+}
+
+function PasswordField({
+  label,
+  value,
+  onChange,
+  disabled = false,
+  required = false,
+  minLength,
+  maxLength = 128,
+  autoComplete,
+  enterKeyHint,
+  placeholder,
+  errorText = "",
+  hintText = "",
+  toggleLabel = "密码",
+  inputName,
+}) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <label className="web-field">
+      <span>{label}</span>
+      <div className="web-password-wrap">
+        <input
+          type={visible ? "text" : "password"}
+          name={inputName}
+          autoComplete={autoComplete}
+          enterKeyHint={enterKeyHint}
+          required={required}
+          minLength={minLength}
+          maxLength={maxLength}
+          disabled={disabled}
+          value={value}
+          onChange={onChange}
+          placeholder={placeholder}
+          aria-invalid={errorText ? "true" : undefined}
+        />
+        <button
+          type="button"
+          className="web-password-toggle"
+          disabled={disabled}
+          aria-label={visible ? `隐藏${toggleLabel}` : `显示${toggleLabel}`}
+          aria-pressed={visible}
+          onClick={() => setVisible((prev) => !prev)}
+        >
+          {visible ? <EyeOff size={18} aria-hidden="true"/> : <Eye size={18} aria-hidden="true"/>}
+        </button>
+      </div>
+      {errorText ? (
+        <p className="web-field-error" role="alert">{errorText}</p>
+      ) : hintText ? (
+        <p className="web-field-hint">{hintText}</p>
+      ) : null}
+    </label>
+  )
+}
+
 function buildStorageCopy(user, authStatus, syncStatus) {
   if (user) {
     const offline = authStatus === "offline-authenticated" || syncStatus?.isOffline
     const pendingSuffix =
       syncStatus?.totalCount > 0 ? `（当前有 ${syncStatus.totalCount} 条离线实战待同步）` : ""
+    const displayLabel = formatAccountLabel(user)
     if (offline) {
       return {
-        saveHint: `当前处于离线模式：套路修改保留在本账号（${user.name || user.email}）的本机草稿中，联网后再保存同步；新增实战会自动排队补传。`,
-        libraryHint: `离线模式 · 账号：${user.name || user.email} · 正在读取本机账号缓存${pendingSuffix}。`,
+        saveHint: `当前处于离线模式：套路修改保留在本账号（${displayLabel}）的本机草稿中，联网后再保存同步；新增实战会自动排队补传。`,
+        libraryHint: `离线模式 · 账号：${displayLabel} · 正在读取本机账号缓存${pendingSuffix}。`,
         preferencesHint: "离线模式读取本账号缓存的接法偏好，联网后可修改并同步云端。",
         aboutHint: "已启用账号离线缓存与实战持久补传队列。离线新增实战会在恢复联网后自动补传并按 ID 去重；离线套路编辑保留为本机草稿。",
       }
     }
     return {
-      saveHint: `保存后将同步到当前账号（${user.name || user.email}）的云端套路库。`,
-      libraryHint: `当前账号：${user.name || user.email} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
-      preferencesHint: "接法偏好随当前已验证账号同步到云端并缓存在本机，与游客偏好严格隔离。",
+      saveHint: `保存后将同步到当前账号（${displayLabel}）的云端套路库。`,
+      libraryHint: `当前账号：${displayLabel} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
+      preferencesHint: "接法偏好随当前登录账号同步到云端并缓存在本机，与游客偏好严格隔离。",
       aboutHint: "已登录独立站云端同步，支持离线缓存回看、实战持久排队补传，并兼容 v1–v7 JSON 备份。",
     }
   }
@@ -206,7 +286,7 @@ function MigrationModal({
             <Upload size={13} aria-hidden="true"/>检测到本机游客数据
           </span>
           <strong>{guestSummaryText || "本机游客数据"}</strong>
-          <p>目标账号：{user.name || "未命名球友"}（{user.email}）</p>
+          <p>目标账号：{formatAccountLabel(user)}（{formatAccountSubline(user)}）</p>
         </div>
 
         <fieldset className="web-migration-options" disabled={busy}>
@@ -407,7 +487,7 @@ function SyncQueueModal({
             {isOffline ? <CloudOff size={13} aria-hidden="true"/> : <Cloud size={13} aria-hidden="true"/>}
             {isOffline ? "当前离线 · 使用本地缓存" : "在线 · 已连接云端"}
           </span>
-          <strong>{user.name || user.email}</strong>
+          <strong>{formatAccountLabel(user)}</strong>
           <p>
             待传队列：{syncStatus.totalCount} 条
             {syncStatus.lastSyncedAt ? ` · 最近同步：${formatTime(syncStatus.lastSyncedAt)}` : ""}
@@ -710,7 +790,7 @@ function LogoutModal({
                 ? "检测到本机未同步变更"
                 : "退出并清理本机账号缓存"}
           </span>
-          <strong>{user.name || "已验证球友"}（{user.email}）</strong>
+          <strong>{formatAccountLabel(user)}（{formatAccountSubline(user)}）</strong>
           {inspectError ? (
             <p className="web-error" role="alert">{inspectError}</p>
           ) : inspection ? (
@@ -1016,7 +1096,7 @@ function TrashModal({
             <Trash2 size={13} aria-hidden="true"/>
             {isOffline ? "离线模式 · 回收站需联网操作" : "删除套路保留 30 天，到期自动彻底清理"}
           </span>
-          <strong>{user.name || user.email}</strong>
+          <strong>{formatAccountLabel(user)}</strong>
           <p>
             回收站严格按账号隔离，不会影响在用套路；恢复后原套路、笔记与全部实战记录会完整回到套路笔记本。
           </p>
@@ -1236,6 +1316,9 @@ function AccountDeletionModal({
     }
   }
 
+  const hasVerifiedEmail = Boolean(user.email && user.emailVerified)
+  const expectedConfirmLabel = hasVerifiedEmail ? user.email : (user.username || user.email || "")
+
   async function handleRequestDeletion(event) {
     event.preventDefault()
     if (busyKey || isOffline) return
@@ -1250,6 +1333,7 @@ function AccountDeletionModal({
       const next = await offlineStorage.requestAccountDeletion({
         currentPassword,
         confirmEmail: confirmEmail.trim(),
+        confirmIdentifier: confirmEmail.trim(),
         ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
         reason: reason.trim(),
       })
@@ -1267,7 +1351,13 @@ function AccountDeletionModal({
           return
         }
       }
-      setError(problem instanceof Error ? problem.message : "发起注销申请失败，请检查密码与确认邮箱。")
+      setError(
+        problem instanceof Error
+          ? problem.message
+          : hasVerifiedEmail
+            ? "发起注销申请失败，请检查密码与确认邮箱。"
+            : "发起注销申请失败，请检查密码与确认用户名。",
+      )
     } finally {
       setBusyKey("")
     }
@@ -1310,7 +1400,7 @@ function AccountDeletionModal({
                 ? "账号处于 7 天注销冷静期"
                 : "注销前请先导出完整 JSON 数据"}
           </span>
-          <strong>{user.name || "已验证球友"}（{user.email}）</strong>
+          <strong>{formatAccountLabel(user)}（{formatAccountSubline(user)}）</strong>
           {isPending ? (
             <>
               <p>
@@ -1388,28 +1478,33 @@ function AccountDeletionModal({
             ) : (
               <form className="web-form" onSubmit={handleRequestDeletion}>
                 <h3 className="web-queue-heading">第二步：重新验证身份并进入 7 天冷静期</h3>
+                <PasswordField
+                  label="当前登录密码"
+                  toggleLabel="当前登录密码"
+                  autoComplete="current-password"
+                  enterKeyHint="next"
+                  required
+                  disabled={Boolean(busyKey)}
+                  value={currentPassword}
+                  onChange={(event) => setCurrentPassword(event.target.value)}
+                  placeholder="请输入当前密码完成身份重验"
+                />
                 <label className="web-field">
-                  <span>当前登录密码</span>
+                  <span>
+                    {hasVerifiedEmail ? "输入当前邮箱确认注销" : "输入当前用户名确认注销"}{" "}
+                    <small>须与 {expectedConfirmLabel} 一致</small>
+                  </span>
                   <input
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    disabled={Boolean(busyKey)}
-                    value={currentPassword}
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                    placeholder="请输入当前密码完成身份重验"
-                  />
-                </label>
-                <label className="web-field">
-                  <span>输入当前邮箱确认注销 <small>须与 {user.email} 一致</small></span>
-                  <input
-                    type="email"
+                    type={hasVerifiedEmail ? "email" : "text"}
                     autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    enterKeyHint="done"
                     required
                     disabled={Boolean(busyKey)}
                     value={confirmEmail}
                     onChange={(event) => setConfirmEmail(event.target.value)}
-                    placeholder={user.email}
+                    placeholder={expectedConfirmLabel}
                   />
                 </label>
                 <details className="web-sessions-disclosure">
@@ -1499,6 +1594,7 @@ function AccountModal({
   initialError = "",
   onClose,
   onSignedIn,
+  onRefreshSession,
   onRequestLogout,
   onOpenMigration,
   onOpenSyncQueue,
@@ -1509,22 +1605,35 @@ function AccountModal({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(initialError)
   const [feedback, setFeedback] = useState(initialFeedback)
-  const [needsVerifyEmail, setNeedsVerifyEmail] = useState("")
 
-  // Sign-in fields
-  const [loginEmail, setLoginEmail] = useState(expiredAccountNotice?.email || "")
+  // Sign-in fields (username or email + password)
+  const [loginIdentifier, setLoginIdentifier] = useState(
+    expiredAccountNotice?.username || expiredAccountNotice?.email || "",
+  )
   const [loginPassword, setLoginPassword] = useState("")
 
-  // Sign-up fields
-  const [signUpName, setSignUpName] = useState("")
-  const [signUpEmail, setSignUpEmail] = useState("")
+  // Sign-up fields (exact order: username, password, confirmPassword, inviteCode, optional email)
+  const [signUpUsername, setSignUpUsername] = useState("")
   const [signUpPassword, setSignUpPassword] = useState("")
+  const [signUpConfirmPassword, setSignUpConfirmPassword] = useState("")
   const [inviteCode, setInviteCode] = useState("")
+  const [signUpEmail, setSignUpEmail] = useState("")
 
   // Password reset fields
   const [resetEmail, setResetEmail] = useState("")
   const [resetToken, setResetToken] = useState(initialResetToken)
   const [resetNewPassword, setResetNewPassword] = useState("")
+  const [resetConfirmPassword, setResetConfirmPassword] = useState("")
+
+  // Settings fields for signed-in users
+  const [fillUsername, setFillUsername] = useState("")
+  const [editNickname, setEditNickname] = useState("")
+  const [bindEmailInput, setBindEmailInput] = useState("")
+  const [changeEmailPassword, setChangeEmailPassword] = useState("")
+  const [changeEmailNew, setChangeEmailNew] = useState("")
+  const [changePwCurrent, setChangePwCurrent] = useState("")
+  const [changePwNew, setChangePwNew] = useState("")
+  const [changePwConfirm, setChangePwConfirm] = useState("")
 
   // Active sessions for signed-in user
   const [sessions, setSessions] = useState([])
@@ -1535,6 +1644,33 @@ function AccountModal({
   const isOfflineAccount = authState.status === "offline-authenticated" || syncStatus?.isOffline
   const guestSummaryText = summarizeGuestData(guestSnapshot)
   const authDisabled = authState.status === "disabled" || authState.status === "unavailable"
+
+  useEffect(() => {
+    if (user) {
+      setEditNickname(user.name || "")
+    }
+  }, [user?.id, user?.name])
+
+  // Live validation (shared rules with backend)
+  const signUpUsernameValidation = useMemo(
+    () => (signUpUsername ? validateUsername(signUpUsername) : null),
+    [signUpUsername],
+  )
+  const signUpEmailValidation = useMemo(
+    () => (signUpEmail.trim() ? validateOptionalEmail(signUpEmail) : null),
+    [signUpEmail],
+  )
+  const signUpPasswordMismatch = Boolean(
+    signUpConfirmPassword && signUpPassword !== signUpConfirmPassword,
+  )
+  const resetPasswordMismatch = Boolean(
+    resetConfirmPassword && resetNewPassword !== resetConfirmPassword,
+  )
+  const changePwMismatch = Boolean(changePwConfirm && changePwNew !== changePwConfirm)
+  const fillUsernameValidation = useMemo(
+    () => (fillUsername ? validateUsername(fillUsername) : null),
+    [fillUsername],
+  )
 
   const loadSessions = useCallback(async () => {
     if (!user || isOfflineAccount) return
@@ -1556,33 +1692,14 @@ function AccountModal({
     setBusy(true)
     setError("")
     setFeedback("")
-    setNeedsVerifyEmail("")
     try {
-      const nextSession = await authClient.signIn({ email: loginEmail, password: loginPassword })
+      const nextSession = await authClient.signIn({
+        identifier: loginIdentifier,
+        password: loginPassword,
+      })
       await onSignedIn(nextSession)
     } catch (problem) {
-      const message = problem instanceof Error ? problem.message : "登录失败，请重试。"
-      setError(message)
-      if (
-        problem?.code !== "ACCOUNT_DISABLED" &&
-        (problem?.code === "EMAIL_NOT_VERIFIED" || (problem?.status === 403 && /验证|verify/i.test(message)))
-      ) {
-        setNeedsVerifyEmail(loginEmail.trim())
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleResendVerification() {
-    if (busy || !needsVerifyEmail) return
-    setBusy(true)
-    setError("")
-    try {
-      await authClient.sendVerificationEmail(needsVerifyEmail)
-      setFeedback("已重新发送验证邮件，请完成邮箱验证后再登录。")
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "重发验证邮件失败。")
+      setError(problem instanceof Error ? problem.message : "登录失败，请重试。")
     } finally {
       setBusy(false)
     }
@@ -1591,19 +1708,50 @@ function AccountModal({
   async function handleSignUp(event) {
     event.preventDefault()
     if (busy) return
+    const uCheck = validateUsername(signUpUsername)
+    if (!uCheck.ok) {
+      setError(uCheck.error)
+      return
+    }
+    if (signUpPassword.length < PASSWORD_MIN_LENGTH) {
+      setError(`密码至少需要 ${PASSWORD_MIN_LENGTH} 位字符。`)
+      return
+    }
+    if (signUpPassword !== signUpConfirmPassword) {
+      setError("两次输入的密码不一致，请重新确认。")
+      return
+    }
+    const eCheck = validateOptionalEmail(signUpEmail)
+    if (!eCheck.ok) {
+      setError(eCheck.error)
+      return
+    }
+
     setBusy(true)
     setError("")
     setFeedback("")
     try {
-      await authClient.signUp({
-        name: signUpName,
-        email: signUpEmail,
+      const result = await authClient.signUp({
+        username: uCheck.username,
         password: signUpPassword,
+        confirmPassword: signUpConfirmPassword,
         inviteCode,
+        email: eCheck.email || "",
       })
-      setFeedback("注册已提交。请先完成邮箱验证，验证通过后再切换到「登录」开启云端同步。")
-      setNeedsVerifyEmail(signUpEmail.trim())
       setSignUpPassword("")
+      setSignUpConfirmPassword("")
+      if (result?.sessionState?.status === "authenticated") {
+        const extraNotice = eCheck.email
+          ? result.emailVerificationSent
+            ? `已发送验证邮件到 ${eCheck.email}，验证后可用于找回密码与安全提醒。`
+            : result.emailVerificationError || "您已自动登录，可稍后在账号设置中重发验证邮件。"
+          : "未绑定邮箱时无法通过邮件自助找回密码，您随时可在账号设置中绑定并验证邮箱。"
+        await onSignedIn(result.sessionState, { extraNotice })
+      } else {
+        setFeedback("注册成功，请使用用户名和密码登录。")
+        setLoginIdentifier(uCheck.username)
+        setTab("signin")
+      }
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "注册失败，请检查信息或邀请码。")
     } finally {
@@ -1619,7 +1767,7 @@ function AccountModal({
     setFeedback("")
     try {
       await authClient.requestPasswordReset(resetEmail)
-      setFeedback("如果该邮箱已注册，重置密码说明已发送。收到令牌后可在下方完成重置。")
+      setFeedback("如果该邮箱已完成绑定验证，重置密码链接已发送到该邮箱。")
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "无法发起密码重置。")
     } finally {
@@ -1630,6 +1778,14 @@ function AccountModal({
   async function handleConfirmReset(event) {
     event.preventDefault()
     if (busy) return
+    if (resetNewPassword.length < PASSWORD_MIN_LENGTH) {
+      setError(`新密码至少需要 ${PASSWORD_MIN_LENGTH} 位字符。`)
+      return
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError("两次输入的新密码不一致，请重新确认。")
+      return
+    }
     setBusy(true)
     setError("")
     setFeedback("")
@@ -1638,9 +1794,147 @@ function AccountModal({
       setFeedback("密码已重置，所有旧设备会话已撤销。请使用新密码重新登录。")
       setResetToken("")
       setResetNewPassword("")
+      setResetConfirmPassword("")
       setTab("signin")
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "重置密码失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSetUsername(event) {
+    event.preventDefault()
+    if (busy || isOfflineAccount) return
+    const check = validateUsername(fillUsername)
+    if (!check.ok) {
+      setError(check.error)
+      return
+    }
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.setUsername(check.username)
+      setFillUsername("")
+      await onRefreshSession?.()
+      setFeedback(`已设置固定用户名 @${check.username}，今后可使用该用户名或邮箱登录。`)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "设置用户名失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleUpdateNickname(event) {
+    event.preventDefault()
+    if (busy || isOfflineAccount) return
+    const trimmed = editNickname.trim()
+    if (!trimmed) {
+      setError("昵称不能为空。")
+      return
+    }
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.updateProfile({ name: trimmed })
+      await onRefreshSession?.()
+      setFeedback("显示昵称已更新。")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "更新昵称失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleBindEmail(event) {
+    event.preventDefault()
+    if (busy || isOfflineAccount) return
+    const check = validateOptionalEmail(bindEmailInput)
+    if (!check.ok || !check.email) {
+      setError(check.ok ? "请输入电子邮箱地址。" : check.error)
+      return
+    }
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.bindEmail(check.email)
+      setBindEmailInput("")
+      await onRefreshSession?.()
+      setFeedback(`验证邮件已发送到 ${check.email}，点击邮件中的链接即可完成绑定验证。`)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "绑定邮箱失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleResendPendingEmail() {
+    if (busy || isOfflineAccount) return
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.sendVerificationEmail(user?.pendingEmail || user?.email || "")
+      setFeedback("已重新发送验证邮件，请前往邮箱点击验证链接。")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "重发验证邮件失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleChangeEmail(event) {
+    event.preventDefault()
+    if (busy || isOfflineAccount) return
+    const check = validateOptionalEmail(changeEmailNew)
+    if (!check.ok || !check.email) {
+      setError(check.ok ? "请输入新邮箱地址。" : check.error)
+      return
+    }
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.changeEmail({ currentPassword: changeEmailPassword, newEmail: check.email })
+      setChangeEmailPassword("")
+      setChangeEmailNew("")
+      setFeedback("换绑确认邮件已发送到原邮箱，请先在原邮箱确认后再前往新邮箱完成验证。")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "发起换绑邮箱失败。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleChangePassword(event) {
+    event.preventDefault()
+    if (busy || isOfflineAccount) return
+    if (changePwNew.length < PASSWORD_MIN_LENGTH) {
+      setError(`新密码至少需要 ${PASSWORD_MIN_LENGTH} 位字符。`)
+      return
+    }
+    if (changePwNew !== changePwConfirm) {
+      setError("两次输入的新密码不一致，请重新确认。")
+      return
+    }
+    setBusy(true)
+    setError("")
+    setFeedback("")
+    try {
+      await authClient.changePassword({
+        currentPassword: changePwCurrent,
+        newPassword: changePwNew,
+        revokeOtherSessions: true,
+      })
+      setChangePwCurrent("")
+      setChangePwNew("")
+      setChangePwConfirm("")
+      setFeedback("登录密码已修改，其他设备会话已自动下线。")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "修改密码失败。")
     } finally {
       setBusy(false)
     }
@@ -1680,6 +1974,8 @@ function AccountModal({
   }
 
   if (user) {
+    const hasVerifiedEmail = Boolean(user.email && user.emailVerified)
+    const hasPendingEmail = Boolean(!hasVerifiedEmail && user.pendingEmail)
     return (
       <Modal title="账号与云端同步" close={busy ? () => {} : onClose}>
         <div className="web-modal-body">
@@ -1688,12 +1984,243 @@ function AccountModal({
               {isOfflineAccount ? <CloudOff size={13} aria-hidden="true"/> : <Cloud size={13} aria-hidden="true"/>}
               {isOfflineAccount ? "离线模式 · 已载入本机账号缓存" : "云端同步与离线缓存已开启"}
             </span>
-            <strong>{user.name || "已验证球友"}</strong>
-            <p>{user.email}</p>
+            <strong>{formatAccountLabel(user)}</strong>
+            <p>{formatAccountSubline(user)}</p>
             <p>
               离线缓存、待传实战队列与未保存草稿均按当前账号严格隔离保存在本机，不会与游客或其他账号混用。
             </p>
           </div>
+
+          {!user.username && !isOfflineAccount && (
+            <div className="web-status-card">
+              <span className="web-status-badge" data-tone="warm">
+                <User size={13} aria-hidden="true"/>补填固定用户名（旧邮箱账号）
+              </span>
+              <p>您的账号暂未设置用户名。补填后固定唯一（不可修改），可直接用用户名登录并保留全部已有套路与实战记录。</p>
+              <form className="web-form" onSubmit={handleSetUsername}>
+                <label className="web-field">
+                  <span>用户名 <small>2–24 位中英文、数字、_ 或 -</small></span>
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="done"
+                    disabled={busy}
+                    value={fillUsername}
+                    onChange={(event) => setFillUsername(event.target.value)}
+                    placeholder="例如：直拍小球友_01"
+                    aria-invalid={fillUsernameValidation && !fillUsernameValidation.ok ? "true" : undefined}
+                  />
+                  {fillUsernameValidation && !fillUsernameValidation.ok && (
+                    <p className="web-field-error" role="alert">{fillUsernameValidation.error}</p>
+                  )}
+                </label>
+                <div className="web-inline-actions">
+                  <button
+                    type="submit"
+                    className="rally-button primary"
+                    disabled={busy || !fillUsernameValidation?.ok}
+                  >
+                    {busy ? "正在保存…" : "保存固定用户名"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          <div className="web-status-card">
+            <span className="web-status-badge" data-tone={hasVerifiedEmail ? undefined : "warm"}>
+              {hasVerifiedEmail ? <CheckCircle2 size={13} aria-hidden="true"/> : <Mail size={13} aria-hidden="true"/>}
+              {hasVerifiedEmail
+                ? "已验证绑定邮箱"
+                : hasPendingEmail
+                  ? "邮箱待验证"
+                  : "未绑定邮箱 · 无法邮件找回密码"}
+            </span>
+            {hasVerifiedEmail ? (
+              <>
+                <strong>{user.email}</strong>
+                <p>已验证邮箱可用于忘记密码时自助邮件找回，并接收新设备登录与关键安全提醒。</p>
+                {!isOfflineAccount && (
+                  <details className="web-sessions-disclosure">
+                    <summary>更换绑定邮箱</summary>
+                    <form className="web-form" style={{ marginTop: 10 }} onSubmit={handleChangeEmail}>
+                      <PasswordField
+                        label="当前登录密码"
+                        toggleLabel="当前登录密码"
+                        autoComplete="current-password"
+                        enterKeyHint="next"
+                        required
+                        disabled={busy}
+                        value={changeEmailPassword}
+                        onChange={(event) => setChangeEmailPassword(event.target.value)}
+                        placeholder="请输入当前密码"
+                      />
+                      <label className="web-field">
+                        <span>新电子邮箱</span>
+                        <input
+                          type="email"
+                          autoComplete="email"
+                          enterKeyHint="done"
+                          required
+                          disabled={busy}
+                          value={changeEmailNew}
+                          onChange={(event) => setChangeEmailNew(event.target.value)}
+                          placeholder="new-name@example.com"
+                        />
+                      </label>
+                      <div className="web-inline-actions">
+                        <button
+                          type="submit"
+                          className="rally-button"
+                          disabled={busy || !changeEmailPassword || !changeEmailNew.trim()}
+                        >
+                          {busy ? "提交中…" : "发起换绑邮箱"}
+                        </button>
+                      </div>
+                    </form>
+                  </details>
+                )}
+              </>
+            ) : (
+              <>
+                {hasPendingEmail ? (
+                  <>
+                    <strong>待验证：{user.pendingEmail}</strong>
+                    <p>完成邮箱验证前，该邮箱尚不能用于邮件自助找回密码。点击验证邮件中的链接即可完成绑定。</p>
+                    {!isOfflineAccount && (
+                      <div className="web-inline-actions">
+                        <button
+                          type="button"
+                          className="rally-button primary"
+                          disabled={busy}
+                          onClick={handleResendPendingEmail}
+                        >
+                          重新发送验证邮件
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p>
+                    当前账号未绑定邮箱，忘记密码时无法通过邮件自助恢复。绑定并验证邮箱后即可开启邮件找回与安全提醒。
+                  </p>
+                )}
+                {!isOfflineAccount && (
+                  <form className="web-form" onSubmit={handleBindEmail}>
+                    <label className="web-field">
+                      <span>{hasPendingEmail ? "更换待验证邮箱" : "绑定电子邮箱"}</span>
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        enterKeyHint="done"
+                        disabled={busy}
+                        value={bindEmailInput}
+                        onChange={(event) => setBindEmailInput(event.target.value)}
+                        placeholder="name@example.com"
+                      />
+                    </label>
+                    <div className="web-inline-actions">
+                      <button
+                        type="submit"
+                        className="rally-button"
+                        disabled={busy || !bindEmailInput.trim()}
+                      >
+                        {busy ? "发送中…" : hasPendingEmail ? "更新并发送验证邮件" : "绑定并发送验证邮件"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </div>
+
+          {!isOfflineAccount && (
+            <details className="web-sessions-disclosure">
+              <summary>修改昵称与登录密码</summary>
+              <div className="web-modal-body" style={{ marginTop: 10 }}>
+                <form className="web-form" onSubmit={handleUpdateNickname}>
+                  <label className="web-field">
+                    <span>显示昵称 <small>可重复、可随时修改</small></span>
+                    <input
+                      type="text"
+                      autoComplete="nickname"
+                      maxLength={40}
+                      enterKeyHint="done"
+                      disabled={busy}
+                      value={editNickname}
+                      onChange={(event) => setEditNickname(event.target.value)}
+                      placeholder="输入显示昵称"
+                    />
+                  </label>
+                  <div className="web-inline-actions">
+                    <button
+                      type="submit"
+                      className="rally-button"
+                      disabled={busy || !editNickname.trim() || editNickname.trim() === (user.name || "")}
+                    >
+                      保存昵称
+                    </button>
+                  </div>
+                </form>
+
+                <form className="web-form" onSubmit={handleChangePassword}>
+                  <PasswordField
+                    label="当前登录密码"
+                    toggleLabel="当前登录密码"
+                    autoComplete="current-password"
+                    enterKeyHint="next"
+                    required
+                    disabled={busy}
+                    value={changePwCurrent}
+                    onChange={(event) => setChangePwCurrent(event.target.value)}
+                    placeholder="请输入当前密码"
+                  />
+                  <PasswordField
+                    label={<>新密码 <small>至少 8 位</small></>}
+                    toggleLabel="新密码"
+                    autoComplete="new-password"
+                    enterKeyHint="next"
+                    required
+                    minLength={PASSWORD_MIN_LENGTH}
+                    disabled={busy}
+                    value={changePwNew}
+                    onChange={(event) => setChangePwNew(event.target.value)}
+                    placeholder="设置新密码"
+                  />
+                  <PasswordField
+                    label="确认新密码"
+                    toggleLabel="确认新密码"
+                    autoComplete="new-password"
+                    enterKeyHint="done"
+                    required
+                    minLength={PASSWORD_MIN_LENGTH}
+                    disabled={busy}
+                    value={changePwConfirm}
+                    onChange={(event) => setChangePwConfirm(event.target.value)}
+                    placeholder="再次输入新密码"
+                    errorText={changePwMismatch ? "两次输入的新密码不一致。" : ""}
+                  />
+                  <div className="web-inline-actions">
+                    <button
+                      type="submit"
+                      className="rally-button"
+                      disabled={
+                        busy ||
+                        !changePwCurrent ||
+                        changePwNew.length < PASSWORD_MIN_LENGTH ||
+                        changePwNew !== changePwConfirm
+                      }
+                    >
+                      修改登录密码
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </details>
+          )}
 
           <div className="web-status-card">
             <span
@@ -1843,7 +2370,7 @@ function AccountModal({
             <span className="web-status-badge" data-tone="warm">
               <AlertTriangle size={13} aria-hidden="true"/>原账号登录会话已过期
             </span>
-            <strong>{expiredAccountNotice.name || expiredAccountNotice.email}</strong>
+            <strong>{formatAccountLabel(expiredAccountNotice)}</strong>
             <p>
               {expiredAccountNotice.pendingCount > 0
                 ? `该账号仍有 ${expiredAccountNotice.pendingCount} 条待补传实战已严格锁定保存在本机；仅重新登录原账号后自动补传，切换其他账号无法读取或提交。`
@@ -1861,53 +2388,51 @@ function AccountModal({
           <p>
             {authDisabled
               ? "本地后端认证当前未开启或不可达。您仍可完整使用全部功能，并在「套路笔记本」导出/导入 v1–v7 JSON 备份。"
-              : "登录已验证账号后可开启云端同步与离线缓存；检测到本机游客数据时会由您明确选择迁入策略（默认保留本机副本）。"}
+              : "登录或注册后即可开启云端同步与离线缓存；检测到本机游客数据时会由您明确选择迁入策略（默认保留本机副本）。"}
           </p>
         </div>
 
         <div className="web-tabs" role="group" aria-label="账号操作切换">
           <button type="button" aria-pressed={tab === "signin"} onClick={() => { setTab("signin"); setError(""); setFeedback("") }}>登录</button>
-          <button type="button" aria-pressed={tab === "signup"} onClick={() => { setTab("signup"); setError(""); setFeedback("") }}>邀请注册</button>
-          <button type="button" aria-pressed={tab === "reset"} onClick={() => { setTab("reset"); setError(""); setFeedback("") }}>重置密码</button>
+          <button type="button" aria-pressed={tab === "signup"} onClick={() => { setTab("signup"); setError(""); setFeedback("") }}>注册</button>
+          <button type="button" aria-pressed={tab === "reset"} onClick={() => { setTab("reset"); setError(""); setFeedback("") }}>找回密码</button>
         </div>
 
         {tab === "signin" && (
           <form className="web-form" onSubmit={handleSignIn}>
             <label className="web-field">
-              <span>邮箱</span>
+              <span>用户名或邮箱</span>
               <input
-                type="email"
-                autoComplete="email"
+                type="text"
+                name="identifier"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="next"
                 required
                 disabled={busy}
-                value={loginEmail}
-                onChange={(event) => setLoginEmail(event.target.value)}
-                placeholder="name@example.com"
+                value={loginIdentifier}
+                onChange={(event) => setLoginIdentifier(event.target.value)}
+                placeholder="输入用户名或已绑定邮箱"
               />
             </label>
-            <label className="web-field">
-              <span>密码</span>
-              <input
-                type="password"
-                autoComplete="current-password"
-                required
-                minLength={8}
-                disabled={busy}
-                value={loginPassword}
-                onChange={(event) => setLoginPassword(event.target.value)}
-                placeholder="请输入登录密码"
-              />
-            </label>
-            {needsVerifyEmail && (
-              <div className="web-inline-actions">
-                <button type="button" className="rally-link-button" disabled={busy} onClick={handleResendVerification}>
-                  重新发送验证邮件到 {needsVerifyEmail}
-                </button>
-              </div>
-            )}
+            <PasswordField
+              label="密码"
+              toggleLabel="登录密码"
+              inputName="password"
+              autoComplete="current-password"
+              enterKeyHint="go"
+              required
+              minLength={PASSWORD_MIN_LENGTH}
+              disabled={busy}
+              value={loginPassword}
+              onChange={(event) => setLoginPassword(event.target.value)}
+              placeholder="请输入登录密码"
+            />
             <div className="web-actions">
               <button type="button" className="rally-button" disabled={busy} onClick={onClose}>继续游客使用</button>
-              <button type="submit" className="rally-button primary" disabled={busy || !loginEmail.trim() || !loginPassword}>
+              <button type="submit" className="rally-button primary" disabled={busy || !loginIdentifier.trim() || !loginPassword}>
                 {busy ? "正在登录…" : "登录云端"}
               </button>
             </div>
@@ -1917,60 +2442,113 @@ function AccountModal({
         {tab === "signup" && (
           <form className="web-form" onSubmit={handleSignUp}>
             <label className="web-field">
-              <span>显示昵称 <small>可重复，不影响账号唯一性</small></span>
+              <span>用户名 <small>固定唯一，2–24 位中英文、数字、_ 或 -</small></span>
               <input
                 type="text"
-                autoComplete="nickname"
-                required
-                maxLength={40}
-                disabled={busy}
-                value={signUpName}
-                onChange={(event) => setSignUpName(event.target.value)}
-                placeholder="例如：横拍小球友"
-              />
-            </label>
-            <label className="web-field">
-              <span>邮箱</span>
-              <input
-                type="email"
-                autoComplete="email"
+                name="username"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="next"
                 required
                 disabled={busy}
-                value={signUpEmail}
-                onChange={(event) => setSignUpEmail(event.target.value)}
-                placeholder="用于验证与找回密码"
+                value={signUpUsername}
+                onChange={(event) => setSignUpUsername(event.target.value)}
+                placeholder="例如：直拍小球友_01"
+                aria-invalid={signUpUsernameValidation && !signUpUsernameValidation.ok ? "true" : undefined}
               />
+              {signUpUsernameValidation && !signUpUsernameValidation.ok ? (
+                <p className="web-field-error" role="alert">{signUpUsernameValidation.error}</p>
+              ) : (
+                <p className="web-field-hint">英文登录不区分大小写，注册后固定唯一；昵称默认与用户名相同，可在设置随时修改。</p>
+              )}
             </label>
-            <label className="web-field">
-              <span>密码 <small>至少 8 位</small></span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={8}
-                disabled={busy}
-                value={signUpPassword}
-                onChange={(event) => setSignUpPassword(event.target.value)}
-                placeholder="设置登录密码"
-              />
-            </label>
+
+            <PasswordField
+              label={<>密码 <small>至少 8 位</small></>}
+              toggleLabel="注册密码"
+              inputName="password"
+              autoComplete="new-password"
+              enterKeyHint="next"
+              required
+              minLength={PASSWORD_MIN_LENGTH}
+              disabled={busy}
+              value={signUpPassword}
+              onChange={(event) => setSignUpPassword(event.target.value)}
+              placeholder="设置登录密码"
+            />
+
+            <PasswordField
+              label="确认密码"
+              toggleLabel="确认密码"
+              inputName="confirmPassword"
+              autoComplete="new-password"
+              enterKeyHint="next"
+              required
+              minLength={PASSWORD_MIN_LENGTH}
+              disabled={busy}
+              value={signUpConfirmPassword}
+              onChange={(event) => setSignUpConfirmPassword(event.target.value)}
+              placeholder="再次输入密码以确认"
+              errorText={signUpPasswordMismatch ? "两次输入的密码不一致，请检查后重试。" : ""}
+            />
+
             <label className="web-field">
               <span>邀请码 <small>内测期间必填</small></span>
               <input
                 type="text"
+                name="inviteCode"
                 autoComplete="off"
                 autoCapitalize="characters"
+                autoCorrect="off"
                 spellCheck={false}
+                enterKeyHint="next"
                 disabled={busy}
                 value={inviteCode}
                 onChange={(event) => setInviteCode(event.target.value)}
                 placeholder="输入 6 位邀请码（不区分大小写，兼容旧码）"
               />
             </label>
+
+            <label className="web-field">
+              <span>电子邮箱（选填） <small>用于验证与邮件找回密码</small></span>
+              <input
+                type="email"
+                name="email"
+                autoComplete="email"
+                enterKeyHint="done"
+                disabled={busy}
+                value={signUpEmail}
+                onChange={(event) => setSignUpEmail(event.target.value)}
+                placeholder="可留空，之后随时在设置中绑定"
+                aria-invalid={signUpEmailValidation && !signUpEmailValidation.ok ? "true" : undefined}
+              />
+              {signUpEmailValidation && !signUpEmailValidation.ok ? (
+                <p className="web-field-error" role="alert">{signUpEmailValidation.error}</p>
+              ) : (
+                <p className="web-field-hint">
+                  {signUpEmail.trim()
+                    ? "注册后会立即登录云端并发送验证邮件；验证通过后可用于邮件找回密码。"
+                    : "不填邮箱也可立即登录使用云端同步，但忘记密码时无法通过邮件自助找回。"}
+                </p>
+              )}
+            </label>
+
             <div className="web-actions">
               <button type="button" className="rally-button" disabled={busy} onClick={onClose}>取消</button>
-              <button type="submit" className="rally-button primary" disabled={busy || !signUpName.trim() || !signUpEmail.trim() || signUpPassword.length < 8}>
-                {busy ? "正在提交…" : "提交注册"}
+              <button
+                type="submit"
+                className="rally-button primary"
+                disabled={
+                  busy ||
+                  !signUpUsernameValidation?.ok ||
+                  signUpPassword.length < PASSWORD_MIN_LENGTH ||
+                  signUpPassword !== signUpConfirmPassword ||
+                  Boolean(signUpEmailValidation && !signUpEmailValidation.ok)
+                }
+              >
+                {busy ? "正在注册并登录…" : "注册并登录"}
               </button>
             </div>
           </form>
@@ -1978,17 +2556,22 @@ function AccountModal({
 
         {tab === "reset" && (
           <div className="web-modal-body">
+            <p className="web-divider-note">
+              仅已绑定并完成验证的邮箱支持通过邮件自助找回密码。未绑定或未验证邮箱的账号无法收到重置邮件。
+            </p>
             <form className="web-form" onSubmit={handleRequestReset}>
               <label className="web-field">
-                <span>1. 发送重置说明到邮箱</span>
+                <span>1. 发送重置链接到已验证邮箱</span>
                 <input
                   type="email"
+                  name="resetEmail"
                   autoComplete="email"
+                  enterKeyHint="send"
                   required
                   disabled={busy}
                   value={resetEmail}
                   onChange={(event) => setResetEmail(event.target.value)}
-                  placeholder="输入注册邮箱"
+                  placeholder="输入已绑定验证的邮箱"
                 />
               </label>
               <div className="web-actions">
@@ -2003,7 +2586,11 @@ function AccountModal({
                 <span>2. 输入重置令牌</span>
                 <input
                   type="text"
+                  name="resetToken"
                   autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   required
                   disabled={busy}
                   value={resetToken}
@@ -2011,21 +2598,44 @@ function AccountModal({
                   placeholder="粘贴重置令牌"
                 />
               </label>
-              <label className="web-field">
-                <span>新密码 <small>至少 8 位</small></span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  minLength={8}
-                  disabled={busy}
-                  value={resetNewPassword}
-                  onChange={(event) => setResetNewPassword(event.target.value)}
-                  placeholder="设置新密码"
-                />
-              </label>
+              <PasswordField
+                label={<>新密码 <small>至少 8 位</small></>}
+                toggleLabel="新密码"
+                inputName="newPassword"
+                autoComplete="new-password"
+                enterKeyHint="next"
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                disabled={busy}
+                value={resetNewPassword}
+                onChange={(event) => setResetNewPassword(event.target.value)}
+                placeholder="设置新密码"
+              />
+              <PasswordField
+                label="确认新密码"
+                toggleLabel="确认新密码"
+                inputName="confirmNewPassword"
+                autoComplete="new-password"
+                enterKeyHint="done"
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                disabled={busy}
+                value={resetConfirmPassword}
+                onChange={(event) => setResetConfirmPassword(event.target.value)}
+                placeholder="再次输入新密码"
+                errorText={resetPasswordMismatch ? "两次输入的新密码不一致，请检查后重试。" : ""}
+              />
               <div className="web-actions">
-                <button type="submit" className="rally-button primary" disabled={busy || !resetToken.trim() || resetNewPassword.length < 8}>
+                <button
+                  type="submit"
+                  className="rally-button primary"
+                  disabled={
+                    busy ||
+                    !resetToken.trim() ||
+                    resetNewPassword.length < PASSWORD_MIN_LENGTH ||
+                    resetNewPassword !== resetConfirmPassword
+                  }
+                >
                   {busy ? "正在重置…" : "确认重置密码"}
                 </button>
               </div>
@@ -2077,7 +2687,8 @@ export default function WebApp() {
       const authAction = url.searchParams.get("authAction") || ""
       const status = url.searchParams.get("status") || ""
       const code = url.searchParams.get("code") || ""
-      for (const param of ["resetToken", "authAction", "status", "code"]) {
+      const sessionOutcome = url.searchParams.get("session") || ""
+      for (const param of ["resetToken", "authAction", "status", "code", "session"]) {
         if (url.searchParams.has(param)) {
           url.searchParams.delete(param)
           touched = true
@@ -2093,19 +2704,37 @@ export default function WebApp() {
       let openModal = Boolean(resetToken)
 
       if (authAction === "verify-email") {
-        openModal = true
         if (status === "success") {
-          modalFeedback = "邮箱验证已完成，现在可以登录并启用云端同步。"
-          noticeBanner = modalFeedback
+          if (sessionOutcome === "established") {
+            modalFeedback = "邮箱验证成功，已为您自动登录并开启云端同步。"
+            noticeBanner = modalFeedback
+            openModal = false
+          } else if (sessionOutcome === "active") {
+            modalFeedback = "邮箱验证成功！现在可用于邮件找回密码与安全提醒。"
+            noticeBanner = modalFeedback
+            openModal = false
+          } else if (sessionOutcome === "different-account") {
+            modalFeedback =
+              "邮箱已验证成功！检测到当前浏览器正登录着其他账号，为保护数据安全未自动切换，请退出当前账号后登录目标账号。"
+            noticeBanner = modalFeedback
+            openModal = true
+          } else {
+            modalFeedback = "邮箱验证已完成，现在可以登录并启用云端同步。"
+            noticeBanner = modalFeedback
+            openModal = true
+          }
         } else {
+          openModal = true
           modalError =
             code === "TOKEN_ALREADY_USED"
               ? "该邮箱验证链接已使用，如已完成验证请直接登录。"
-              : code === "ACCOUNT_DISABLED"
-                ? "该账号已被管理员停用，无法完成验证。"
-                : code === "ACCOUNT_DELETED"
-                  ? "该账号已注销，验证链接已失效。"
-                  : "邮箱验证链接无效或已过期，请在登录后点击重发验证邮件。"
+              : code === "EMAIL_ALREADY_IN_USE"
+                ? "该邮箱已被其他账号绑定验证，当前验证链接已失效。"
+                : code === "ACCOUNT_DISABLED"
+                  ? "该账号已被管理员停用，无法完成验证。"
+                  : code === "ACCOUNT_DELETED"
+                    ? "该账号已注销，验证链接已失效。"
+                    : "邮箱验证链接无效或已过期，请在登录后前往账号设置重新发送验证邮件。"
           noticeBanner = modalError
         }
       } else if (authAction === "change-email-confirmed") {
@@ -2679,7 +3308,7 @@ export default function WebApp() {
     [user, authState.status, syncStatus],
   )
 
-  async function handleSignedIn(nextSession) {
+  async function handleSignedIn(nextSession, { extraNotice = "" } = {}) {
     sessionRequestSeq.current += 1
     const previousUserId = activeUserIdRef.current
     const nextUserId = nextSession.user.id
@@ -2698,13 +3327,24 @@ export default function WebApp() {
     publishAuthScopeChange(nextUserId, { reason: "sign-in", previousAccountId: previousUserId })
     setAccountModalOpen(false)
 
+    const displayLabel = formatAccountLabel(nextSession.user)
+    const noticeSuffix = extraNotice ? ` ${extraNotice}` : ""
     const snapshot = await refreshGuestSnapshot()
     if (snapshot?.hasGuestData && shouldPromptGuestMigration(nextUserId, snapshot)) {
       setMigrationPrompt({ user: nextSession.user, snapshot })
+      if (extraNotice) setBanner(extraNotice)
     } else if (snapshot?.hasGuestData) {
-      setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}。本机仍有游客副本，可在账号弹窗中随时迁入。`)
+      setBanner(`已登录 ${displayLabel}。本机仍有游客副本，可在账号弹窗中随时迁入。${noticeSuffix}`)
     } else {
-      setBanner(`已登录 ${nextSession.user.name || nextSession.user.email}，云端同步与离线缓存已开启。`)
+      setBanner(`已登录 ${displayLabel}，云端同步与离线缓存已开启。${noticeSuffix}`)
+    }
+  }
+
+  async function handleRefreshSession() {
+    const live = await authClient.getSession({ expectedAccountId: activeUserIdRef.current ?? undefined })
+    if (live.status === "authenticated" && live.user?.id) {
+      writeActiveAccount(live.user, live.session)
+      setAuthState(live)
     }
   }
 
@@ -2961,6 +3601,7 @@ export default function WebApp() {
           initialError={urlAuthLanding.modalError}
           onClose={() => setAccountModalOpen(false)}
           onSignedIn={handleSignedIn}
+          onRefreshSession={handleRefreshSession}
           onRequestLogout={() => {
             setAccountModalOpen(false)
             setLogoutModalOpen(true)

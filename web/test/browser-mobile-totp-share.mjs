@@ -485,7 +485,7 @@ async function run() {
 
     // Deliberately include sensitive query & hash on /admin to prove WeChat invite URL strips them!
     await cdp.send("Page.navigate", { url: `${webOrigin}/admin?debug=secret-token#leak=1` })
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('.admin-gate-card input[type="email"]'))`), "/admin login form")
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('.admin-gate-card input[autocomplete="username"]'))`), "/admin login form")
 
     // Install controllable clipboard mock in window so we can assert both success & failure paths deterministically
     await cdp.eval(`(() => {
@@ -507,7 +507,7 @@ async function run() {
 
     // Sign in as admin
     await cdp.eval(`(() => {
-      const email = document.querySelector('.admin-gate-card input[type="email"]');
+      const email = document.querySelector('.admin-gate-card input[autocomplete="username"]');
       const pass = document.querySelector('.admin-gate-card input[type="password"]');
       const set = (el, v) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);

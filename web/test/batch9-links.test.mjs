@@ -95,7 +95,7 @@ test("web/build.mjs emits non-sensitive versioned build-meta.json and preview se
   })
   assert.equal(clickVerify.status, 302)
   const landingLocation = clickVerify.headers.get("location")
-  assert.equal(landingLocation, `${preview.origin}/?authAction=verify-email&status=success`)
+  assert.equal(landingLocation, `${preview.origin}/?authAction=verify-email&status=success&session=established`)
 
   // Opening the redirected standalone landing URL serves index.html (200)
   const landingPage = await fetch(landingLocation)

@@ -1,11 +1,15 @@
 import { drizzleAdapter } from "@better-auth/drizzle-adapter"
 import { betterAuth, APIError } from "better-auth"
-import { verifyJWT, verifyPassword } from "better-auth/crypto"
+import { signJWT, verifyJWT, verifyPassword } from "better-auth/crypto"
 import { and, desc, eq, gt, lte, ne } from "drizzle-orm"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import {
+  validateRequiredEmail,
+  validateUsername,
+} from "../../lib/auth/username.mjs"
 import { createAccountDeletionService } from "./account-deletion.mjs"
 import { createAdminAuth } from "./admin-auth.mjs"
 import { DEFAULT_DELETION_GRACE_SECONDS } from "./config.mjs"
@@ -26,6 +30,7 @@ import {
 import { createInviteStore } from "./invites.mjs"
 import { createConfiguredMailer, MailDeliveryError } from "./mailer.mjs"
 import { createRateLimiter } from "./rate-limit.mjs"
+import { createUsernameAuthPlugin } from "./username-auth-plugin.mjs"
 import {
   REVOCATION_KIND,
   RevocationLedgerError,
@@ -379,6 +384,7 @@ export function createAuthService({
   const toStoredSessionToken = createSessionTokenHasher(authConfig.secret)
   const auditKey = deriveSubkey(authConfig.secret, "security-audit-hmac")
   const signupContextStorage = new AsyncLocalStorage()
+  const signInContextStorage = new AsyncLocalStorage()
   const failedLoginCounts = new Map()
 
   function hashAuditValue(value) {
@@ -473,6 +479,38 @@ export function createAuthService({
     return Boolean(row && row.disabledAt !== null)
   }
 
+  async function sendBindVerificationEmail({ user, pendingEmail, callbackURL }) {
+    const normalizedEmail = String(pendingEmail ?? "").trim().toLowerCase()
+    const token = await signJWT(
+      {
+        email: normalizedEmail,
+        userId: user.id,
+        requestType: "bind-email-verification",
+      },
+      authConfig.secret,
+      authConfig.emailVerificationTtlSeconds,
+    )
+    const rawCbUrl = callbackURL
+      ? `${authConfig.appOrigin}/api/auth/verify-email?callbackURL=${encodeURIComponent(callbackURL)}`
+      : ""
+    const actionUrl = buildAuthCallbackUrl(
+      rawCbUrl,
+      "/?authAction=verify-email&status=success",
+      "/api/auth/verify-email",
+      token,
+    )
+    await sendTransactionalMail({
+      type: "verify-email",
+      to: normalizedEmail,
+      subject: "验证您的邮箱以启用邮件找回与安全提醒",
+      text: "请点击验证链接完成邮箱验证。验证后可用于邮件自助找回密码并接收重要安全提醒。",
+      url: actionUrl,
+      token,
+      meta: { ttlSeconds: authConfig.emailVerificationTtlSeconds },
+    })
+    return { token, url: actionUrl }
+  }
+
   const baseDrizzleAdapter = drizzleAdapter(db, {
     provider: "sqlite",
     schema,
@@ -497,8 +535,8 @@ export function createAuthService({
     },
     emailAndPassword: {
       enabled: true,
-      requireEmailVerification: true,
-      autoSignIn: false,
+      requireEmailVerification: false,
+      autoSignIn: true,
       minPasswordLength: 8,
       maxPasswordLength: 128,
       resetPasswordTokenExpiresIn: authConfig.passwordResetTtlSeconds,
@@ -523,13 +561,15 @@ export function createAuthService({
         // ensure any residual admin_sessions rows in main DB are cleared cleanly.
         adminAuth.revokeAdminSessionsForUser(user.id, { recordInLedger: false })
         recordSecurityEvent(user.id, "password_reset")
-        await sendSecurityAlertSafe({
-          type: "security-alert",
-          to: user.email,
-          subject: "安全提醒：密码已重置",
-          text: "您的账号密码已完成重置，全部设备会话已被撤销。如非本人操作请立即检查账号安全。",
-          meta: { event: "password_reset" },
-        })
+        if (user?.email) {
+          await sendSecurityAlertSafe({
+            type: "security-alert",
+            to: user.email,
+            subject: "安全提醒：密码已重置",
+            text: "您的账号密码已完成重置，全部设备会话已被撤销。如非本人操作请立即检查账号安全。",
+            meta: { event: "password_reset" },
+          })
+        }
       },
     },
     emailVerification: {
@@ -538,6 +578,7 @@ export function createAuthService({
       autoSignInAfterVerification: false,
       expiresIn: authConfig.emailVerificationTtlSeconds,
       async sendVerificationEmail({ user, url, token }) {
+        if (!user?.email) return
         const payload = await verifyJWT(token, authConfig.secret)
         const isChangeEmail = payload?.requestType === "change-email-verification"
         const actionUrl = buildAuthCallbackUrl(
@@ -551,10 +592,10 @@ export function createAuthService({
         await sendTransactionalMail({
           type: isChangeEmail ? "change-email-verify" : "verify-email",
           to: user.email,
-          subject: isChangeEmail ? "确认绑定新邮箱" : "验证您的邮箱以启用云端同步",
+          subject: isChangeEmail ? "确认绑定新邮箱" : "验证您的邮箱以启用邮件找回与安全提醒",
           text: isChangeEmail
             ? "请通过验证链接确认将新邮箱绑定至您的账号。"
-            : "请完成邮箱验证以解锁云端套路与复盘同步功能。",
+            : "请完成邮箱验证以启用邮件找回密码与安全提醒功能。",
           url: actionUrl,
           token,
           meta: { ttlSeconds: authConfig.emailVerificationTtlSeconds },
@@ -562,6 +603,24 @@ export function createAuthService({
       },
     },
     user: {
+      additionalFields: {
+        username: {
+          type: "string",
+          required: false,
+          input: false,
+        },
+        usernameNormalized: {
+          type: "string",
+          required: false,
+          input: false,
+          returned: false,
+        },
+        pendingEmail: {
+          type: "string",
+          required: false,
+          input: false,
+        },
+      },
       changeEmail: {
         enabled: true,
         updateEmailWithoutVerification: false,
@@ -584,6 +643,29 @@ export function createAuthService({
         },
       },
     },
+    plugins: [
+      createUsernameAuthPlugin({
+        db,
+        onSendBindVerification: sendBindVerificationEmail,
+        onResolveUserForSignIn: async ({ user: foundUser, classified }) => {
+          const ctx = signInContextStorage.getStore()
+          if (ctx && typeof ctx.checkAccountRateLimit === "function") {
+            const rl = ctx.checkAccountRateLimit(foundUser ? `uid:${foundUser.id}` : `ident:${classified.normalized}`)
+            if (rl && !rl.ok) return rl
+          }
+          if (!foundUser) return { ok: true }
+          return checkAccountAllowedByUser(foundUser)
+        },
+        onFailedLogin: async (userId) => {
+          await recordFailedLoginAttemptByUserId(userId)
+        },
+        onSucceededLogin: (userId) => {
+          clearFailedLoginAttemptsByUserId(userId)
+          const ctx = signInContextStorage.getStore()
+          if (ctx) ctx.authenticatedUserId = userId
+        },
+      }),
+    ],
     session: {
       expiresIn: authConfig.sessionExpiresInSeconds,
       updateAge: authConfig.sessionUpdateAgeSeconds,
@@ -681,11 +763,11 @@ export function createAuthService({
               )
               if (!knownDevice) {
                 const accountOwner = db
-                  .select({ email: userTable.email })
+                  .select({ email: userTable.email, emailVerified: userTable.emailVerified })
                   .from(userTable)
                   .where(eq(userTable.id, createdSession.userId))
                   .get()
-                if (accountOwner?.email) {
+                if (accountOwner?.email && accountOwner.emailVerified) {
                   await sendSecurityAlertSafe({
                     type: "security-alert",
                     to: accountOwner.email,
@@ -787,18 +869,7 @@ export function createAuthService({
     return verifyJWT(rawToken, authConfig.secret)
   }
 
-  async function checkAccountAllowedByEmail(email) {
-    const normalized = String(email ?? "").trim().toLowerCase()
-    if (!normalized) return { ok: true, user: null }
-    const existing = db
-      .select({
-        id: userTable.id,
-        email: userTable.email,
-        emailVerified: userTable.emailVerified,
-      })
-      .from(userTable)
-      .where(eq(userTable.email, normalized))
-      .get()
+  async function checkAccountAllowedByUser(existing) {
     if (!existing) return { ok: true, user: null }
 
     const expired = await accountDeletion.enforceIfExpired(existing.id)
@@ -818,7 +889,7 @@ export function createAuthService({
         error: "该账号已被管理员停用，暂时无法登录。",
       }
     }
-    if (ledger.isEmailRevoked(existing.id, existing.email)) {
+    if (existing.email && ledger.isEmailRevoked(existing.id, existing.email)) {
       return {
         ok: false,
         status: 401,
@@ -838,15 +909,33 @@ export function createAuthService({
     return { ok: true, user: existing }
   }
 
-  async function checkUserAllowedByEmailForReset(email) {
+  async function checkAccountAllowedByEmail(email) {
     const normalized = String(email ?? "").trim().toLowerCase()
-    if (!normalized) return { blocked: false }
+    if (!normalized) return { ok: true, user: null }
     const existing = db
-      .select({ id: userTable.id, email: userTable.email })
+      .select({
+        id: userTable.id,
+        email: userTable.email,
+        emailVerified: userTable.emailVerified,
+      })
       .from(userTable)
       .where(eq(userTable.email, normalized))
       .get()
-    if (!existing) return { blocked: false }
+    return checkAccountAllowedByUser(existing)
+  }
+
+  async function checkUserAllowedByEmailForReset(email) {
+    const normalized = String(email ?? "").trim().toLowerCase()
+    if (!normalized) return { blocked: true, reason: "INVALID_EMAIL" }
+    const existing = db
+      .select({ id: userTable.id, email: userTable.email, emailVerified: userTable.emailVerified })
+      .from(userTable)
+      .where(eq(userTable.email, normalized))
+      .get()
+    if (!existing) return { blocked: true, reason: "NOT_FOUND" }
+    if (!existing.emailVerified) {
+      return { blocked: true, reason: "EMAIL_NOT_VERIFIED" }
+    }
     const expired = await accountDeletion.enforceIfExpired(existing.id)
     if (expired.expired || ledger.isAccountDeleted(existing.id)) {
       return { blocked: true, reason: "ACCOUNT_DELETED" }
@@ -854,10 +943,289 @@ export function createAuthService({
     if (isAccountDisabled(existing.id)) {
       return { blocked: true, reason: "ACCOUNT_DISABLED" }
     }
-    if (ledger.isEmailRevoked(existing.id, existing.email)) {
+    if (existing.email && ledger.isEmailRevoked(existing.id, existing.email)) {
       return { blocked: true, reason: "EMAIL_REVOKED" }
     }
-    return { blocked: false }
+    return { blocked: false, user: existing }
+  }
+
+  function setUsernameOnce({ userId, rawUsername }) {
+    const check = validateUsername(rawUsername)
+    if (!check.ok) {
+      return { ok: false, status: 400, code: check.code, error: check.error }
+    }
+    const currentTime = new Date(now())
+    try {
+      const result = db.transaction(
+        (tx) => {
+          const existingUser = tx
+            .select({
+              id: userTable.id,
+              username: userTable.username,
+              name: userTable.name,
+              email: userTable.email,
+              pendingEmail: userTable.pendingEmail,
+              emailVerified: userTable.emailVerified,
+            })
+            .from(userTable)
+            .where(eq(userTable.id, userId))
+            .get()
+          if (!existingUser) {
+            return { ok: false, status: 404, code: "USER_NOT_FOUND", error: "账号不存在。" }
+          }
+          if (existingUser.username) {
+            return {
+              ok: false,
+              status: 409,
+              code: "USERNAME_IMMUTABLE",
+              error: "用户名设置后不可修改。",
+            }
+          }
+          const taken = tx
+            .select({ id: userTable.id })
+            .from(userTable)
+            .where(eq(userTable.usernameNormalized, check.normalized))
+            .get()
+          if (taken) {
+            return {
+              ok: false,
+              status: 409,
+              code: "USERNAME_TAKEN",
+              error: "该用户名已被使用，请换一个用户名。",
+            }
+          }
+          tx.update(userTable)
+            .set({
+              username: check.username,
+              usernameNormalized: check.normalized,
+              updatedAt: currentTime,
+            })
+            .where(eq(userTable.id, userId))
+            .run()
+          return {
+            ok: true,
+            user: {
+              ...existingUser,
+              username: check.username,
+            },
+          }
+        },
+        { behavior: "immediate" },
+      )
+      if (result.ok) {
+        recordSecurityEvent(userId, "username_set")
+      }
+      return result
+    } catch (error) {
+      const msg = String(error?.message ?? "")
+      if (msg.includes("UNIQUE constraint failed") && msg.includes("username_normalized")) {
+        return {
+          ok: false,
+          status: 409,
+          code: "USERNAME_TAKEN",
+          error: "该用户名已被使用，请换一个用户名。",
+        }
+      }
+      throw error
+    }
+  }
+
+  async function bindPendingEmail({ userId, email, callbackURL }) {
+    const check = validateRequiredEmail(email)
+    if (!check.ok) {
+      return { ok: false, status: 400, code: check.code, error: check.error }
+    }
+    const normalizedEmail = check.email
+
+    const existingUser = db
+      .select({
+        id: userTable.id,
+        name: userTable.name,
+        username: userTable.username,
+        email: userTable.email,
+        pendingEmail: userTable.pendingEmail,
+        emailVerified: userTable.emailVerified,
+      })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .get()
+    if (!existingUser) {
+      return { ok: false, status: 404, code: "USER_NOT_FOUND", error: "账号不存在。" }
+    }
+    if (existingUser.email && existingUser.emailVerified) {
+      return {
+        ok: false,
+        status: 409,
+        code: "EMAIL_ALREADY_VERIFIED",
+        error: "当前账号已绑定验证邮箱，如需更换请使用换绑邮箱流程。",
+      }
+    }
+
+    const otherVerified = db
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
+      .get()
+    if (otherVerified) {
+      return {
+        ok: false,
+        status: 409,
+        code: "EMAIL_ALREADY_IN_USE",
+        error: "该邮箱已被其他账号绑定，请更换其他邮箱。",
+      }
+    }
+
+    db.update(userTable)
+      .set({ pendingEmail: normalizedEmail, updatedAt: new Date(now()) })
+      .where(eq(userTable.id, userId))
+      .run()
+
+    recordSecurityEvent(userId, "bind_email_requested")
+    await sendBindVerificationEmail({
+      user: existingUser,
+      pendingEmail: normalizedEmail,
+      callbackURL,
+    })
+
+    return { ok: true, pendingEmail: normalizedEmail }
+  }
+
+  function completeBindEmailVerification({ userId, email, rawToken, expiresAt }) {
+    const normalizedEmail = String(email ?? "").trim().toLowerCase()
+    if (!userId || !normalizedEmail) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "验证链接无效。" }
+    }
+
+    const targetUser = db
+      .select({
+        id: userTable.id,
+        name: userTable.name,
+        username: userTable.username,
+        email: userTable.email,
+        pendingEmail: userTable.pendingEmail,
+        emailVerified: userTable.emailVerified,
+      })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .get()
+    if (!targetUser) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "验证链接无效或账号不存在。" }
+    }
+
+    // Already verified with this exact email
+    if (targetUser.email === normalizedEmail && targetUser.emailVerified) {
+      const consumed = consumeToken(rawToken, {
+        userId,
+        purpose: "bind-email-verification",
+        expiresAt,
+      })
+      if (!consumed) {
+        return { ok: false, status: 400, code: "TOKEN_ALREADY_USED", error: "验证链接已使用或无效。" }
+      }
+      return { ok: true, user: targetUser, alreadyVerified: true }
+    }
+
+    if (targetUser.pendingEmail !== normalizedEmail) {
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_TOKEN",
+        error: "该验证链接已失效（待验证邮箱已变更或已被取消）。",
+      }
+    }
+
+    const otherOwner = db
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
+      .get()
+    if (otherOwner) {
+      return {
+        ok: false,
+        status: 409,
+        code: "EMAIL_ALREADY_IN_USE",
+        error: "该邮箱已被其他账号完成验证绑定。",
+      }
+    }
+
+    // Record token consumption in independent revocation ledger FIRST (fail-closed)
+    const consumed = consumeToken(rawToken, {
+      userId,
+      purpose: "bind-email-verification",
+      expiresAt,
+    })
+    if (!consumed) {
+      return { ok: false, status: 400, code: "TOKEN_ALREADY_USED", error: "验证链接已使用或无效。" }
+    }
+
+    const updatedAt = new Date(now())
+    try {
+      db.transaction(
+        (tx) => {
+          const raceOwner = tx
+            .select({ id: userTable.id })
+            .from(userTable)
+            .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
+            .get()
+          if (raceOwner) {
+            throw Object.assign(new Error("EMAIL_ALREADY_IN_USE"), { code: "EMAIL_ALREADY_IN_USE" })
+          }
+          tx.update(userTable)
+            .set({
+              email: normalizedEmail,
+              emailVerified: true,
+              pendingEmail: null,
+              updatedAt,
+            })
+            .where(eq(userTable.id, userId))
+            .run()
+          // Clear any unverified pending claim of the same email on other accounts
+          tx.update(userTable)
+            .set({ pendingEmail: null, updatedAt })
+            .where(and(eq(userTable.pendingEmail, normalizedEmail), ne(userTable.id, userId)))
+            .run()
+        },
+        { behavior: "immediate" },
+      )
+    } catch (error) {
+      if (
+        error?.code === "EMAIL_ALREADY_IN_USE" ||
+        String(error?.message ?? "").includes("UNIQUE constraint failed")
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: "EMAIL_ALREADY_IN_USE",
+          error: "该邮箱已被其他账号完成验证绑定。",
+        }
+      }
+      throw error
+    }
+
+    recordSecurityEvent(userId, "email_verified")
+    return {
+      ok: true,
+      user: {
+        ...targetUser,
+        email: normalizedEmail,
+        emailVerified: true,
+        pendingEmail: null,
+      },
+      alreadyVerified: false,
+    }
+  }
+
+  async function establishSessionForVerifiedUser(userId, requestHeaders) {
+    const result = await auth.api.establishVerifiedSession({
+      body: { userId },
+      headers: requestHeaders,
+      returnHeaders: true,
+    })
+    return {
+      headers: result?.headers ?? null,
+      user: result?.response?.user ?? null,
+      session: result?.response?.session ?? null,
+    }
   }
 
   function recordPasswordChangeInLedger({
@@ -1102,10 +1470,9 @@ export function createAuthService({
     return ledgerHead
   }
 
-  async function recordFailedLoginAttempt(email) {
-    const normalized = String(email ?? "").trim().toLowerCase()
-    if (!normalized) return
-    const key = hashAuditValue(normalized)
+  async function recordFailedLoginAttemptByUserId(userId) {
+    if (!userId) return
+    const key = hashAuditValue(`uid:${userId}`)
     const count = (failedLoginCounts.get(key) ?? 0) + 1
     failedLoginCounts.set(key, count)
 
@@ -1113,9 +1480,9 @@ export function createAuthService({
       const existing = db
         .select({ id: userTable.id, email: userTable.email, emailVerified: userTable.emailVerified })
         .from(userTable)
-        .where(eq(userTable.email, normalized))
+        .where(eq(userTable.id, userId))
         .get()
-      if (existing && existing.emailVerified && !ledger.isAccountDeleted(existing.id)) {
+      if (existing && existing.email && existing.emailVerified && !ledger.isAccountDeleted(existing.id)) {
         recordSecurityEvent(existing.id, "failed_login_burst")
         await sendSecurityAlertSafe({
           type: "security-alert",
@@ -1128,10 +1495,35 @@ export function createAuthService({
     }
   }
 
+  function clearFailedLoginAttemptsByUserId(userId) {
+    if (!userId) return
+    failedLoginCounts.delete(hashAuditValue(`uid:${userId}`))
+  }
+
+  async function recordFailedLoginAttempt(email) {
+    const normalized = String(email ?? "").trim().toLowerCase()
+    if (!normalized) return
+    const existing = db
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(eq(userTable.email, normalized))
+      .get()
+    if (existing?.id) {
+      await recordFailedLoginAttemptByUserId(existing.id)
+    }
+  }
+
   function clearFailedLoginAttempts(email) {
     const normalized = String(email ?? "").trim().toLowerCase()
     if (!normalized) return
-    failedLoginCounts.delete(hashAuditValue(normalized))
+    const existing = db
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(eq(userTable.email, normalized))
+      .get()
+    if (existing?.id) {
+      clearFailedLoginAttemptsByUserId(existing.id)
+    }
   }
 
   function extractRawSessionTokenFromHeaders(headers) {
@@ -1211,7 +1603,7 @@ export function createAuthService({
       }
     }
 
-    if (ledger.isEmailRevoked(usr.id, usr.email)) {
+    if (usr.email && ledger.isEmailRevoked(usr.id, usr.email)) {
       return {
         session: null,
         user: null,
@@ -1421,8 +1813,14 @@ export function createAuthService({
     accountDeletion,
     replayState,
     signupContextStorage,
+    signInContextStorage,
     mailErrorStorage,
     sendSecurityAlertSafe,
+    sendBindVerificationEmail,
+    setUsernameOnce,
+    bindPendingEmail,
+    completeBindEmailVerification,
+    establishSessionForVerifiedUser,
     toStoredSessionToken,
     getRegistrationMode,
     isAccountDisabled,
@@ -1432,6 +1830,7 @@ export function createAuthService({
     getSessionStoredToken,
     verifyUserPassword,
     inspectVerificationJwt,
+    checkAccountAllowedByUser,
     checkAccountAllowedByEmail,
     checkUserAllowedByEmailForReset,
     recordPasswordChangeInLedger,
@@ -1440,7 +1839,9 @@ export function createAuthService({
     recordSignOutInLedger,
     recordSecurityEvent,
     recordFailedLoginAttempt,
+    recordFailedLoginAttemptByUserId,
     clearFailedLoginAttempts,
+    clearFailedLoginAttemptsByUserId,
     resolveSession,
     listUserSessions,
     revokeSingleSession,

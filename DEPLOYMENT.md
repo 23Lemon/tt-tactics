@@ -48,7 +48,7 @@
    - 后端服务（`server/src/index.mjs`）、独立迁移（`server/scripts/migrate.mjs`）及在线热备（`deploy/scripts/backup-cron.sh` 与直接执行 `node server/scripts/run-backup.mjs`）在入口启动早期均仅收紧进程 `umask` 至至少 `0027`（绝不放宽已有更严格 `umask`，如 `0077`），确保新建的主库、独立撤销账本、WAL/SHM、本地热备 `.sqlite`、`.manifest.json`、状态与告警文件权限默认不宽于 `0640`（新建目录不宽于 `0750`）。
    - **旧文件核验与按需收紧（不自动递归修改）**：升级前已存在的旧数据库、备份、状态或告警文件不会由程序自动递归改权。运维人员应按需先只读核验（如 `stat -c '%a %U:%G %n' /srv/tt-tactics/data/* /srv/tt-tactics/backups/* /srv/tt-tactics/logs/backup-status/*`），仅对确有过宽 `other` 权限（如 `0644`）的具体目标文件执行按需收紧（如 `chmod o-rwx <具体文件路径>`），切勿对整个目录无差别递归 `chmod` 或将已有更严格的 `0600` 文件放宽为 `0640`。
 3. **单写实例与 WAL 模式**：SQLite 生产库启用 WAL 模式与 `busy_timeout`，避免多容器并发挂载写入同一数据库文件。
-4. **先备份再迁移**：严禁直接复制正在写入的 SQLite WAL 数据库文件；升级或执行 Drizzle 迁移（`node scripts/migrate.mjs`）前，必须先通过 `backup-cron.sh` 在 `/srv/tt-tactics/backups/` 生成一致性热备。
+4. **先备份再迁移（含 `0005` 表重建与回退说明）**：严禁直接复制正在写入的 SQLite WAL 数据库文件；升级或执行 Drizzle 迁移（`node scripts/migrate.mjs`）前，必须先通过 `backup-cron.sh` 在 `/srv/tt-tactics/backups/` 生成一致性热备。增量迁移 `0005_username_and_optional_email.sql` 通过重建 `user` 表使 `email` 可空并新增 `username`/`username_normalized`/`pending_email`（迁移期间自动关闭外键级联并在完成后立即执行 `PRAGMA foreign_key_check`）；若需回退至 `0005` 前的旧版代码，须先停止后端容器并从升级前一致性热备还原主库（严禁覆盖独立撤销账本 `/srv/tt-tactics/data/revocation-ledger.sqlite`）。
 
 ---
 

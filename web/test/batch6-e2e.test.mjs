@@ -112,7 +112,8 @@ test("Batch 6 E2E: 30-day trash restore/purge, full JSON export, 7-day deletion/
 
   // Register & verify Account A and Account B.
   async function registerAndVerify(name, email, password) {
-    await authClient.signUp({ name, email, password })
+    const username = email.split("@")[0].replace(/[^a-zA-Z0-9_-]/g, "_")
+    await authClient.signUp({ username, name, email, password })
     const mail = mailer.latestFor(email, "verify-email")
     const verifyRes = await browserA.fetch(`/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)
     assert.equal(verifyRes.status, 200)
@@ -294,7 +295,8 @@ test("Batch 6 regression: cross-tab deleted Account B cookie NEVER purges Tab A'
   const backendFactory = createMemoryAccountBackendFactory()
 
   async function registerAndVerify(name, email, password) {
-    await authClient.signUp({ name, email, password })
+    const username = email.split("@")[0].replace(/[^a-zA-Z0-9_-]/g, "_")
+    await authClient.signUp({ username, name, email, password })
     const mail = mailer.latestFor(email, "verify-email")
     assert.equal((await sharedBrowser.fetch(`/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)).status, 200)
   }

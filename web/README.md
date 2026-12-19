@@ -39,6 +39,10 @@
 - **第 8 批失败备份显性呈现与本地 Caddy 同源联测（已合并，#47）**：
   - 当旧成功热备 `.sqlite` 文件仍在备份目录、但最近一次热备失败时，`/admin` 概览卡片明确以危险徽章显示「备份失败」、失败原因、最近尝试时间及单独标注的「旧成功文件」，绝不显示「已检测到热备」或「已校验」。
   - 新增 `web/test/batch8-ops-e2e.test.mjs` 与 `web/test/browser-batch8-caddy-walkthrough.mjs`，通过本地 Caddy（`deploy/caddy/Caddyfile.local`）托管 `web/dist/` 并同源反代 `/api/*`，在真实无头 Chrome 中验证模拟登录（含 `Origin` 与 `HttpOnly` `Cookie` 往返）、云端套路刷新持久及备份目录真实 `chmod 0500` 后经独立状态路径在 `/admin` 明确显示「备份失败」。
+- **B 批用户名注册、选填邮箱与视觉统一**：
+  - 注册表单按「用户名 → 密码 → 确认密码 → 邀请码 → 电子邮箱（选填） → 注册并登录」顺序排布，前后端共用 `lib/auth/username.mjs` 即时校验；无邮箱或选填邮箱注册后均自动登录并立即可用云端同步，无邮箱时在注册页与账号设置明确提示无法通过邮件自助找回密码。
+  - 登录支持「用户名或邮箱 + 密码」（含 `/admin` 管理员登录门禁）；密码与确认密码各自提供独立显隐切换及即时不一致提示，统一表单边框、间距、圆角、状态、焦点与禁用样式，主要触控尽量达到 44px 并优化手机自动填充与软键盘提交；Better Auth 错误码统一映射为中文提示。
+  - 账号设置支持旧邮箱账号一次性补填固定用户名、修改独立昵称、绑定/重发/换绑验证邮箱、修改密码以及无邮箱账号按用户名确认发起注销；验证链接落地按 `session=established|active|different-account` 给出清晰提示。
 - **第 9 批邮件链接直达与版本化静态构建（待合并）**：
   - 独立站落地页（`web/src/web-app.jsx`）在保留 `/?resetToken=...` 自动打开重置密码弹窗并清理 URL 历史的基础上，补齐 `authAction=verify-email|change-email-confirmed|change-email` 成功/失败反馈处理，确保验证、重发、密码重置与两步换绑邮件链接在手机与桌面浏览器点击后直接可用。
   - `web/build.mjs` 支持 `--out-dir` / `APP_VERSION` / `GIT_SHA` 版本化构建并输出非敏感 `build-meta.json`（不进入 `sw.js` 预缓存，Caddy/预览按 `no-cache` 返回），配合 `deploy/scripts/switch-web-release.sh` 实现 `/srv/tt-tactics/web` 原子切换与快速回滚。

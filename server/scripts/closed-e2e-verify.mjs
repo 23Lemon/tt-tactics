@@ -267,12 +267,13 @@ export async function runClosedE2EVerification() {
     assert.equal(playerReg.status, 200)
     const playerUserId = playerReg.json.user.id
 
-    // Unverified login blocked
-    const unverifiedLogin = await httpReq(origin, "/api/auth/sign-in/email", {
+    // Unverified email cannot trigger password reset
+    const unverifiedReset = await httpReq(origin, "/api/auth/request-password-reset", {
       method: "POST",
-      body: { email: "player1@local.test", password: "PlayerPass!123" },
+      body: { email: "player1@local.test" },
     })
-    assert.equal(unverifiedLogin.status, 403)
+    assert.equal(unverifiedReset.status, 200)
+    assert.equal(mailer.latestFor("player1@local.test", "reset-password"), null)
 
     // Verify player email via in-process mock mailer token
     const playerVerifyMail = mailer.latestFor("player1@local.test", "verify-email")

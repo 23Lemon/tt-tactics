@@ -391,7 +391,7 @@ async function main() {
         await sleep(80)
         const submitBtn = await inspectControl(cdp, '.admin-gate-card button[type="submit"]')
         const backBtn = await inspectControl(cdp, ".admin-gate-card a.rally-button")
-        const emailInput = await inspectControl(cdp, '.admin-gate-card input[type="email"]')
+        const emailInput = await inspectControl(cdp, '.admin-gate-card input[autocomplete="username"]')
         const passInput = await inspectControl(cdp, '.admin-gate-card input[type="password"]')
 
         assertVisibleControl(submitBtn, `desktop /admin login primary (${scheme})`, { expectFilledBg: true, minTextContrast: 7.0 })
@@ -408,7 +408,7 @@ async function main() {
           setter.call(el, v);
           el.dispatchEvent(new Event("input", { bubbles: true }));
         };
-        setVal(document.querySelector('.admin-gate-card input[type="email"]'), ${JSON.stringify(adminEmail)});
+        setVal(document.querySelector('.admin-gate-card input[autocomplete="username"]'), ${JSON.stringify(adminEmail)});
         setVal(document.querySelector('.admin-gate-card input[type="password"]'), ${JSON.stringify(adminPass)});
         document.querySelector('.admin-gate-card button[type="submit"]').click();
       })()`)
@@ -487,14 +487,14 @@ async function main() {
 
       await cdp.eval(`document.querySelector('.web-account-button').click()`)
       await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.modal .web-tabs'))`), "mobile account modal")
-      await cdp.eval(`Array.from(document.querySelectorAll('dialog.modal .web-tabs button')).find(b => b.textContent.includes('邀请注册')).click()`)
-      await waitFor(() => cdp.eval(`document.querySelectorAll('dialog.modal .web-field input').length === 4`), "mobile invite register inputs")
+      await cdp.eval(`Array.from(document.querySelectorAll('dialog.modal .web-tabs button')).find(b => b.textContent.includes('注册')).click()`)
+      await waitFor(() => cdp.eval(`document.querySelectorAll('dialog.modal .web-field input').length === 5`), "mobile invite register inputs")
       await cdp.eval(`document.activeElement?.blur?.()`)
 
       for (const scheme of ["light", "dark"]) {
         await setColorScheme(cdp, scheme)
         await sleep(80)
-        for (let idx = 1; idx <= 4; idx += 1) {
+        for (let idx = 1; idx <= 5; idx += 1) {
           const inp = await inspectControl(cdp, `dialog.modal .web-form .web-field:nth-of-type(${idx}) input`)
           assertVisibleControl(inp, `mobile invite register input #${idx} (${scheme})`, { minTextContrast: 7.0 })
         }
@@ -514,9 +514,10 @@ async function main() {
           el.dispatchEvent(new Event("input", { bubbles: true }));
         };
         setVal(inputs[0], "测试小球友");
-        setVal(inputs[1], "new-vis@example.test");
+        setVal(inputs[1], "StrongPass!2026");
         setVal(inputs[2], "StrongPass!2026");
         setVal(inputs[3], ${JSON.stringify(seedInv.code)});
+        setVal(inputs[4], "new-vis@example.test");
         document.activeElement?.blur?.();
       })()`)
       await sleep(240)
@@ -528,13 +529,13 @@ async function main() {
       // SCENARIO 4: Mobile narrow (390x844) signed-in logout confirmation modal (primary button + option borders)
       // ============================
       await cdp.eval(`Array.from(document.querySelectorAll('dialog.modal .web-tabs button')).find(b => b.textContent.trim() === '登录').click()`)
-      await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.modal input[autocomplete="email"]'))`), "mobile login tab")
+      await waitFor(() => cdp.eval(`Boolean(document.querySelector('dialog.modal input[autocomplete="username"]'))`), "mobile login tab")
       await cdp.eval(`(() => {
         const setVal = (el, v) => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
           el.dispatchEvent(new Event("input", { bubbles: true }));
         };
-        setVal(document.querySelector('dialog.modal input[autocomplete="email"]'), ${JSON.stringify(playerEmail)});
+        setVal(document.querySelector('dialog.modal input[autocomplete="username"]'), ${JSON.stringify(playerEmail)});
         setVal(document.querySelector('dialog.modal input[autocomplete="current-password"]'), ${JSON.stringify(playerPass)});
         document.querySelector('dialog.modal button[type="submit"]').click();
       })()`)
