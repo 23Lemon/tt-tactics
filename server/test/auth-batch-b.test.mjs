@@ -833,73 +833,136 @@ test("Round 1 regressions: pending-email login hint, bind-email currentPassword 
   assert.equal(clickStaleLegacy.json.code, "TOKEN_ALREADY_USED")
   assert.equal(staleLegacyJar.header(), "")
 
-  // 5. Legacy sign-up/email unverified row does NOT block real owner from binding & verifying that email!
-  assert.equal(
-    (
-      await hLegacy.req("/api/auth/sign-up/email", {
-        method: "POST",
-        body: { name: "抢注者", email: "reclaim-me@example.test", password: "SquatterPass!123" },
-      })
-    ).status,
-    200,
-  )
-  const realOwnerJar = makeCookieJar()
-  assert.equal(
-    (
-      await hLegacy.req("/api/auth/sign-up/username", {
-        method: "POST",
-        jar: realOwnerJar,
-        body: {
-          username: "RealOwner_99",
-          password: "RealPassword!123",
-          confirmPassword: "RealPassword!123",
-        },
-      })
-    ).status,
-    200,
-  )
-  // Missing password rejected
+  // 5. Legacy no-username unverified account's user.email is PROTECTED (never cleared/transferred on conflict!)
+  const legacyUnvJar = makeCookieJar()
+  const legacyUnvReg = await hLegacy.req("/api/auth/sign-up/email", {
+    method: "POST",
+    jar: legacyUnvJar,
+    body: { name: "旧未验球友", email: "legacy-protected@example.test", password: "LegacyUser!123" },
+  })
+  assert.equal(legacyUnvReg.status, 200)
+  const legacyUnvId = legacyUnvReg.json.user.id
+  // Seed a routine belonging to this legacy unverified account to prove data is preserved
+  hLegacy.database.sqlite
+    .prepare(
+      "INSERT INTO routines (id, owner, title, mode, hand, my_hand, steps, category, note, reviews, status, revision, updated_at) VALUES (?, ?, ?, 'serve', 'right', 'right', '[]', '', '旧未验笔记', '[]', 'using', 1, ?)",
+    )
+    .run("r-legacy-unv-1", legacyUnvId, "旧未验套路", Date.now())
+
+  // New user CANNOT register with optional email that already exists as a legacy user.email
+  const conflictSignUp = await hLegacy.req("/api/auth/sign-up/username", {
+    method: "POST",
+    body: {
+      username: "ConflictReg_01",
+      password: "RealPassword!123",
+      confirmPassword: "RealPassword!123",
+      email: "legacy-protected@example.test",
+    },
+  })
+  assert.equal(conflictSignUp.status, 409)
+  assert.equal(conflictSignUp.json.code, "EMAIL_ALREADY_IN_USE")
+
+  const newUserJar = makeCookieJar()
+  const newUserReg = await hLegacy.req("/api/auth/sign-up/username", {
+    method: "POST",
+    jar: newUserJar,
+    body: {
+      username: "NewUser_99",
+      password: "RealPassword!123",
+      confirmPassword: "RealPassword!123",
+    },
+  })
+  assert.equal(newUserReg.status, 200)
+  // Missing password rejected on bind-email
   assert.equal(
     (
       await hLegacy.req("/api/auth/bind-email", {
         method: "POST",
-        jar: realOwnerJar,
-        body: { email: "reclaim-me@example.test" },
+        jar: newUserJar,
+        body: { email: "fresh-bind@example.test" },
       })
     ).status,
     400,
   )
-  // Wrong password rejected
+  // Wrong password rejected on bind-email
   assert.equal(
     (
       await hLegacy.req("/api/auth/bind-email", {
         method: "POST",
-        jar: realOwnerJar,
-        body: { email: "reclaim-me@example.test", currentPassword: "WrongPassword!999" },
+        jar: newUserJar,
+        body: { email: "fresh-bind@example.test", currentPassword: "WrongPassword!999" },
       })
     ).status,
     401,
   )
-  // Correct password succeeds & verification reclaims email from unverified legacy squatter
+  // bind-email to legacy unverified account's user.email rejected with 409 EMAIL_ALREADY_IN_USE
+  const conflictBind = await hLegacy.req("/api/auth/bind-email", {
+    method: "POST",
+    jar: newUserJar,
+    body: { email: "legacy-protected@example.test", currentPassword: "RealPassword!123" },
+  })
+  assert.equal(conflictBind.status, 409)
+  assert.equal(conflictBind.json.code, "EMAIL_ALREADY_IN_USE")
+
+  // Simulate race condition: new user already had a pending bind-email link for race@example.test,
+  // THEN a legacy row occupies race@example.test before click -> completion MUST reject 409, issue NO session,
+  // and NEVER clear legacy user.email or unrelated pendingEmail!
   assert.equal(
     (
       await hLegacy.req("/api/auth/bind-email", {
         method: "POST",
-        jar: realOwnerJar,
-        body: { email: "reclaim-me@example.test", currentPassword: "RealPassword!123" },
+        jar: newUserJar,
+        body: { email: "race-protected@example.test", currentPassword: "RealPassword!123" },
       })
     ).status,
     200,
   )
-  const reclaimMail = hLegacy.mailer.latestFor("reclaim-me@example.test", "verify-email")
-  const reclaimUrl = new URL(reclaimMail.url)
-  const reclaimVerify = await hLegacy.req(`${reclaimUrl.pathname}${reclaimUrl.search}`, {
-    jar: makeCookieJar(),
+  const raceMail = hLegacy.mailer.latestFor("race-protected@example.test", "verify-email")
+  const raceUrl = new URL(raceMail.url)
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/sign-up/email", {
+        method: "POST",
+        body: { name: "竞态旧号", email: "race-protected@example.test", password: "RaceLegacy!123" },
+      })
+    ).status,
+    200,
+  )
+  const raceClickJar = makeCookieJar()
+  const raceClick = await hLegacy.req(`${raceUrl.pathname}${raceUrl.search}`, { jar: raceClickJar })
+  assert.equal(raceClick.status, 409)
+  assert.equal(raceClick.json.code, "EMAIL_ALREADY_IN_USE")
+  assert.equal(raceClickJar.header(), "")
+
+  // Legacy no-username unverified account STILL logs in by original email+password, keeps its routine,
+  // can resend verification email, and can complete its own verification cleanly!
+  const legacyLoginJar = makeCookieJar()
+  const legacyLogin = await hLegacy.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    jar: legacyLoginJar,
+    body: { identifier: "legacy-protected@example.test", password: "LegacyUser!123" },
   })
-  assert.equal(reclaimVerify.status, 302)
-  const ownerSession = await hLegacy.req("/api/auth/get-session", { jar: realOwnerJar })
-  assert.equal(ownerSession.json.user.email, "reclaim-me@example.test")
-  assert.equal(ownerSession.json.user.emailVerified, true)
+  assert.equal(legacyLogin.status, 200)
+  const legacyRoutines = await hLegacy.req("/api/routines", { jar: legacyLoginJar })
+  assert.equal(legacyRoutines.status, 200)
+  assert.equal(legacyRoutines.json.items.length, 1)
+  assert.equal(legacyRoutines.json.items[0].title, "旧未验套路")
+
+  const legacyResend = await hLegacy.req("/api/auth/send-verification-email", {
+    method: "POST",
+    jar: legacyLoginJar,
+    body: { email: "legacy-protected@example.test" },
+  })
+  assert.equal(legacyResend.status, 200)
+  const legacyVerifyMail = hLegacy.mailer.latestFor("legacy-protected@example.test", "verify-email")
+  const legacyVerifyUrl = new URL(legacyVerifyMail.url)
+  const legacySelfVerify = await hLegacy.req(`${legacyVerifyUrl.pathname}${legacyVerifyUrl.search}`, {
+    jar: legacyLoginJar,
+  })
+  assert.equal(legacySelfVerify.status, 302)
+  const legacyVerifiedSess = await hLegacy.req("/api/auth/get-session", { jar: legacyLoginJar })
+  assert.equal(legacyVerifiedSess.json.user.email, "legacy-protected@example.test")
+  assert.equal(legacyVerifiedSess.json.user.emailVerified, true)
 
   // 6. Target-email rate limiting across distinct accounts/sessions blocks inbox spam (429)
   const spamUserJar = makeCookieJar()

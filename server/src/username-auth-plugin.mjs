@@ -97,18 +97,19 @@ export function createUsernameAuthPlugin({
             })
           }
 
-          // Check if the optional email is already verified by another account.
-          // Unverified pending emails on other accounts do NOT block registration (prevents email squatting).
+          // Check if the optional email is already an existing account's user.email (verified or legacy unverified).
+          // Existing user.email is a protected login identifier; new accounts' pending_email remains non-exclusive
+          // so unverified pending claims never block registration.
           if (optionalEmail) {
-            const existingVerifiedEmail = db
+            const existingEmailOwner = db
               .select({ id: userTable.id })
               .from(userTable)
-              .where(and(eq(userTable.email, optionalEmail), eq(userTable.emailVerified, true)))
+              .where(eq(userTable.email, optionalEmail))
               .get()
-            if (existingVerifiedEmail) {
+            if (existingEmailOwner) {
               throw new APIError("CONFLICT", {
                 code: "EMAIL_ALREADY_IN_USE",
-                message: "该邮箱已被其他账号绑定验证，请更换邮箱或直接使用该邮箱登录。",
+                message: "该邮箱已被现有账号使用，请直接用原账号登录或更换其他邮箱。",
               })
             }
           }

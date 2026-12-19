@@ -1061,17 +1061,17 @@ export function createAuthService({
       }
     }
 
-    const otherVerified = db
+    const existingEmailOwner = db
       .select({ id: userTable.id })
       .from(userTable)
-      .where(and(eq(userTable.email, normalizedEmail), eq(userTable.emailVerified, true), ne(userTable.id, userId)))
+      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
       .get()
-    if (otherVerified) {
+    if (existingEmailOwner) {
       return {
         ok: false,
         status: 409,
         code: "EMAIL_ALREADY_IN_USE",
-        error: "该邮箱已被其他账号绑定，请更换其他邮箱。",
+        error: "该邮箱已被现有账号使用，请直接用原账号登录或更换其他邮箱。",
       }
     }
 
@@ -1131,17 +1131,17 @@ export function createAuthService({
       }
     }
 
-    const otherVerifiedOwner = db
+    const otherEmailOwner = db
       .select({ id: userTable.id })
       .from(userTable)
-      .where(and(eq(userTable.email, normalizedEmail), eq(userTable.emailVerified, true), ne(userTable.id, userId)))
+      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
       .get()
-    if (otherVerifiedOwner) {
+    if (otherEmailOwner) {
       return {
         ok: false,
         status: 409,
         code: "EMAIL_ALREADY_IN_USE",
-        error: "该邮箱已被其他账号完成验证绑定。",
+        error: "该邮箱已被现有账号使用，请直接用原账号登录或更换其他邮箱。",
       }
     }
 
@@ -1160,19 +1160,13 @@ export function createAuthService({
       db.transaction(
         (tx) => {
           const raceOwner = tx
-            .select({ id: userTable.id, emailVerified: userTable.emailVerified })
+            .select({ id: userTable.id })
             .from(userTable)
             .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
             .get()
           if (raceOwner) {
-            if (raceOwner.emailVerified) {
-              throw Object.assign(new Error("EMAIL_ALREADY_IN_USE"), { code: "EMAIL_ALREADY_IN_USE" })
-            }
-            // Reclaim unverified legacy email occupancy so unverified sign-up/email cannot squat on real owner
-            tx.update(userTable)
-              .set({ email: null, pendingEmail: null, updatedAt })
-              .where(eq(userTable.id, raceOwner.id))
-              .run()
+            // Never clear or overwrite another account's existing user.email (verified or legacy unverified).
+            throw Object.assign(new Error("EMAIL_ALREADY_IN_USE"), { code: "EMAIL_ALREADY_IN_USE" })
           }
           tx.update(userTable)
             .set({
@@ -1183,7 +1177,7 @@ export function createAuthService({
             })
             .where(eq(userTable.id, userId))
             .run()
-          // Clear any unverified pending claim of the same email on other accounts
+          // Clear ONLY matching unverified pending_email on other accounts (never touch user.email or other pending addresses)
           tx.update(userTable)
             .set({ pendingEmail: null, updatedAt })
             .where(and(eq(userTable.pendingEmail, normalizedEmail), ne(userTable.id, userId)))
@@ -1200,7 +1194,7 @@ export function createAuthService({
           ok: false,
           status: 409,
           code: "EMAIL_ALREADY_IN_USE",
-          error: "该邮箱已被其他账号完成验证绑定。",
+          error: "该邮箱已被现有账号使用，请直接用原账号登录或更换其他邮箱。",
         }
       }
       throw error
