@@ -3,7 +3,7 @@
  *
  * Design principles:
  * - Track frontend (web) and backend (server) independently.
- * - Shared engine files (`lib/table-tennis/*.mjs`, excluding tests/audits) trigger BOTH web and backend.
+ * - Shared authentication and engine files (`lib/auth/username.mjs`, `lib/table-tennis/*.mjs`, excluding tests/audits) trigger BOTH web and backend.
  * - Docs, tests, CI workflows, GitHub Pages / ChatGPT Site only files do NOT trigger deployment.
  * - Local deploy tooling (`deploy/local/**`, `deploy/scripts/tt-deploy`, `deploy/test/**`) is classified as
  *   `tooling` so introducing or updating the tool itself does NOT false-positive as a runtime config change.
@@ -137,8 +137,11 @@ export function classifyPath(rawPath) {
     return CATEGORIES.CI
   }
 
-  // 7. Shared table-tennis engine used by BOTH web and server
-  if (filePath.startsWith("lib/table-tennis/") && filePath.endsWith(".mjs")) {
+  // 7. Shared runtime dependencies. Keep other auth paths unknown until reviewed.
+  if (
+    filePath === "lib/auth/username.mjs" ||
+    (filePath.startsWith("lib/table-tennis/") && filePath.endsWith(".mjs"))
+  ) {
     return CATEGORIES.SHARED
   }
 

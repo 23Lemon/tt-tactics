@@ -193,7 +193,7 @@ function formatPlanSummary(plan, remote, ciResult, precheckErrors = []) {
   showGroup("前端 (web/rally/app 共享 UI)", plan.webGroups.web)
   showGroup("后端 (server)", plan.backendGroups.backend)
   showGroup(
-    "共享引擎 (lib/table-tennis -> 前后端)",
+    "共享代码 (用户名校验、球路引擎 -> 前后端)",
     Array.from(new Set([...plan.webGroups.shared, ...plan.backendGroups.shared])),
   )
   showGroup("数据库迁移 (server/drizzle -> 需单独批准)", plan.migrationFiles)

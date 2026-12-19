@@ -593,6 +593,26 @@ test("classifier: includes real web deps (app/globals.css, app/court.jsx, app/ro
   assert.equal(classifyPath("mystery-service/main.go"), CATEGORIES.UNKNOWN)
 })
 
+test("username validation requires both components and preserves migration and unknown-file gates", () => {
+  const shared = "lib/auth/username.mjs"
+  const migration = "server/drizzle/0005_username_and_optional_email.sql"
+  const input = {
+    targetFullSha: "c".repeat(40),
+    currentWebFullSha: "b".repeat(40),
+    currentBackendFullSha: "a".repeat(40),
+    webDiffFiles: [shared],
+    backendDiffFiles: [shared],
+  }
+  assert.equal(classifyPath(shared), CATEGORIES.SHARED)
+  assert.deepEqual(planDeploy(input).components, ["backend", "web"])
+  const batch = planDeploy({ ...input, backendDiffFiles: [shared, migration] })
+  assert.equal(batch.action, "deploy")
+  assert.equal(batch.requiresMigrationApproval, true)
+  const unknown = planDeploy({ ...input, webDiffFiles: [shared, "lib/auth/other.mjs"] })
+  assert.equal(unknown.action, "blocked")
+  assert.equal(unknown.blockingReasons[0].code, "UNKNOWN_FILES")
+})
+
 test("git diff --no-renames reports both old and new paths when a file is moved", () => {
   const tmp = makeTempDir("tt rename space ")
   try {

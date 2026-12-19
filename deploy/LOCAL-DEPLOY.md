@@ -78,6 +78,7 @@ TT_DEPLOY_ORIGIN=https://<你的正式域名>
 3. **前后端独立跟踪与精准分类**：
    - `web/src/**`、`web/public/**`、`web/index.html`、`web/build.mjs`、`app/rally/**`、`app/globals.css`、`app/court.jsx`、`app/routine-*.{jsx,css,mjs}`、`app/use-preferences.js`、`package.json`、`package-lock.json` → 仅触发**前端**（不重启后端容器）。
    - `server/src/**`、`server/scripts/**`、`server/package.json`、`server/package-lock.json`、`server/Dockerfile` → 触发**后端**。
+   - `lib/auth/username.mjs` 是注册和登录共用的校验模块，变更时同时发布前后端。其他未识别路径仍会阻止发布，数据库迁移仍需单独批准。
    - `lib/table-tennis/*.mjs`（不含测试与审计脚本）→ **共享引擎**，同时触发**前后端**。
    - `server/drizzle/**` → 触发后端，且要求**单独输入 `APPROVE MIGRATION`** 批准实际写库迁移。
    - `*.md`、`docs/**`、测试文件、CI 工作流、Pages/Site 专属文件 → **跳过发布**。
