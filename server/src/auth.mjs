@@ -1064,7 +1064,7 @@ export function createAuthService({
     const otherVerified = db
       .select({ id: userTable.id })
       .from(userTable)
-      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
+      .where(and(eq(userTable.email, normalizedEmail), eq(userTable.emailVerified, true), ne(userTable.id, userId)))
       .get()
     if (otherVerified) {
       return {
@@ -1112,17 +1112,14 @@ export function createAuthService({
       return { ok: false, status: 400, code: "INVALID_TOKEN", error: "验证链接无效或账号不存在。" }
     }
 
-    // Already verified with this exact email
-    if (targetUser.email === normalizedEmail && targetUser.emailVerified) {
-      const consumed = consumeToken(rawToken, {
-        userId,
-        purpose: "bind-email-verification",
-        expiresAt,
-      })
-      if (!consumed) {
-        return { ok: false, status: 400, code: "TOKEN_ALREADY_USED", error: "验证链接已使用或无效。" }
+    // Already verified: invalidate stale verification links and NEVER issue a new session!
+    if (targetUser.emailVerified) {
+      return {
+        ok: false,
+        status: 400,
+        code: "TOKEN_ALREADY_USED",
+        error: "该邮箱已完成验证，此旧验证链接已失效。",
       }
-      return { ok: true, user: targetUser, alreadyVerified: true }
     }
 
     if (targetUser.pendingEmail !== normalizedEmail) {
@@ -1134,12 +1131,12 @@ export function createAuthService({
       }
     }
 
-    const otherOwner = db
+    const otherVerifiedOwner = db
       .select({ id: userTable.id })
       .from(userTable)
-      .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
+      .where(and(eq(userTable.email, normalizedEmail), eq(userTable.emailVerified, true), ne(userTable.id, userId)))
       .get()
-    if (otherOwner) {
+    if (otherVerifiedOwner) {
       return {
         ok: false,
         status: 409,
@@ -1163,12 +1160,19 @@ export function createAuthService({
       db.transaction(
         (tx) => {
           const raceOwner = tx
-            .select({ id: userTable.id })
+            .select({ id: userTable.id, emailVerified: userTable.emailVerified })
             .from(userTable)
             .where(and(eq(userTable.email, normalizedEmail), ne(userTable.id, userId)))
             .get()
           if (raceOwner) {
-            throw Object.assign(new Error("EMAIL_ALREADY_IN_USE"), { code: "EMAIL_ALREADY_IN_USE" })
+            if (raceOwner.emailVerified) {
+              throw Object.assign(new Error("EMAIL_ALREADY_IN_USE"), { code: "EMAIL_ALREADY_IN_USE" })
+            }
+            // Reclaim unverified legacy email occupancy so unverified sign-up/email cannot squat on real owner
+            tx.update(userTable)
+              .set({ email: null, pendingEmail: null, updatedAt })
+              .where(eq(userTable.id, raceOwner.id))
+              .run()
           }
           tx.update(userTable)
             .set({
@@ -1213,6 +1217,16 @@ export function createAuthService({
       },
       alreadyVerified: false,
     }
+  }
+
+  function isUserEmailAlreadyVerified(userId) {
+    if (!userId) return false
+    const row = db
+      .select({ emailVerified: userTable.emailVerified })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .get()
+    return Boolean(row && row.emailVerified)
   }
 
   async function establishSessionForVerifiedUser(userId, requestHeaders) {
@@ -1820,6 +1834,7 @@ export function createAuthService({
     setUsernameOnce,
     bindPendingEmail,
     completeBindEmailVerification,
+    isUserEmailAlreadyVerified,
     establishSessionForVerifiedUser,
     toStoredSessionToken,
     getRegistrationMode,

@@ -274,7 +274,8 @@ async function run() {
     await waitFor(cdp, `document.body.innerText.includes('未绑定邮箱')`)
     screenshots.push(await cdp.screenshot("02-desktop-settings-no-email.png"))
 
-    await setReactInput(cdp, 'dialog input[type="email"]', "browser-user@example.test")
+    await setReactInput(cdp, 'dialog input[name="bindEmail"]', "browser-user@example.test")
+    await setReactInput(cdp, 'dialog input[name="bindEmailPassword"]', "StrongPass!123")
     await cdp.eval(`Array.from(document.querySelectorAll('dialog button[type="submit"]')).find(b => b.textContent.includes('绑定并发送验证邮件')).click()`)
     await waitFor(cdp, `document.body.innerText.includes('待验证')`)
 
@@ -330,19 +331,72 @@ async function run() {
       await setReactInput(browser3.cdp, 'input[name="identifier"]', "直拍_browser-01")
       await setReactInput(browser3.cdp, 'input[name="password"]', "WrongPass!999")
       await browser3.cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
-      await waitFor(browser3.cdp, `document.body.innerText.includes('用户名/邮箱或密码错误')`)
+      await waitFor(browser3.cdp, `document.body.innerText.includes('用户名或密码错误')`)
 
       // Check touch target height >= 44px on primary submit button
       const btnHeight = await browser3.cdp.eval(`Math.round(document.querySelector('form.web-form button[type="submit"]').getBoundingClientRect().height)`)
       assert.ok(btnHeight >= 40, `Expected >=40px button height, got ${btnHeight}`)
       screenshots.push(await browser3.cdp.screenshot("05-mobile-login-error.png"))
 
-      // Switch to mobile register tab & check zero overflow
+      // Switch to mobile register tab, check zero overflow, and scroll to submit button screenshot
       await browser3.cdp.eval(`Array.from(document.querySelectorAll('.web-tabs button')).find(b => b.textContent.trim() === '注册').click()`)
       await waitFor(browser3.cdp, `Boolean(document.querySelector('input[name="username"]'))`)
       const mobileRegOverflow = await browser3.cdp.eval(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`)
       assert.equal(mobileRegOverflow, true, "Mobile register must have zero horizontal overflow")
       screenshots.push(await browser3.cdp.screenshot("06-mobile-register.png"))
+
+      // Scroll modal down to show the 「注册并登录」 submit button clearly on narrow mobile viewport
+      await browser3.cdp.eval(`document.querySelector('form.web-form button[type="submit"]')?.scrollIntoView({ block: 'end' })`)
+      await new Promise((r) => setTimeout(r, 150))
+      const submitBtnRect = await browser3.cdp.eval(`(() => {
+        const b = document.querySelector('form.web-form button[type="submit"]');
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent.trim(), height: Math.round(r.height), bottom: Math.round(r.bottom) };
+      })()`)
+      assert.equal(submitBtnRect.text, "注册并登录")
+      assert.ok(submitBtnRect.height >= 40, `Expected >=40px submit button height, got ${submitBtnRect.height}`)
+      screenshots.push(await browser3.cdp.screenshot("07-mobile-register-submit.png"))
+
+      // === REAL BROWSER RESET PASSWORD (show/hide toggles, mismatch, submit & re-login) ===
+      await browser3.cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      })
+      await browser3.cdp.eval(`Array.from(document.querySelectorAll('.web-tabs button')).find(b => b.textContent.trim() === '找回密码').click()`)
+      await waitFor(browser3.cdp, `Boolean(document.querySelector('input[name="resetEmail"]'))`)
+      await setReactInput(browser3.cdp, 'input[name="resetEmail"]', "browser-user@example.test")
+      await browser3.cdp.eval(`Array.from(document.querySelectorAll('dialog button[type="submit"]')).find(b => b.textContent.includes('发送重置说明')).click()`)
+      await waitFor(browser3.cdp, `document.body.innerText.includes('重置密码链接已发送')`)
+
+      const resetMail = mailer.latestFor("browser-user@example.test", "reset-password")
+      assert.ok(resetMail?.url)
+      // Navigate from a clean document (simulating clicking the reset link from an email client)
+      await browser3.cdp.send("Page.navigate", { url: "about:blank" })
+      await new Promise((r) => setTimeout(r, 150))
+      await browser3.cdp.send("Page.navigate", { url: resetMail.url })
+      await waitFor(browser3.cdp, `Boolean(document.querySelector('input[name="newPassword"]')) && Boolean(document.querySelector('input[name="resetToken"]')?.value)`)
+
+      // Verify independent show/hide toggles & instant mismatch feedback on reset form
+      await setReactInput(browser3.cdp, 'input[name="newPassword"]', "NewResetPass!789")
+      await setReactInput(browser3.cdp, 'input[name="confirmNewPassword"]', "Mismatch!000")
+      await waitFor(browser3.cdp, `document.body.innerText.includes('两次输入的新密码不一致')`)
+      await browser3.cdp.eval(`document.querySelector('button[aria-label="显示新密码"]').click()`)
+      const resetPwTypes = await browser3.cdp.eval(`[document.querySelector('input[name="newPassword"]').type, document.querySelector('input[name="confirmNewPassword"]').type]`)
+      assert.deepEqual(resetPwTypes, ["text", "password"])
+      await browser3.cdp.eval(`document.querySelector('button[aria-label="隐藏新密码"]').click()`)
+
+      await setReactInput(browser3.cdp, 'input[name="confirmNewPassword"]', "NewResetPass!789")
+      screenshots.push(await browser3.cdp.screenshot("08-desktop-reset-password.png"))
+
+      // Submit reset -> auto-switch to login tab -> re-login with new password succeeds!
+      await browser3.cdp.eval(`Array.from(document.querySelectorAll('dialog button[type="submit"]')).find(b => b.textContent.includes('确认重置密码')).click()`)
+      await waitFor(browser3.cdp, `document.body.innerText.includes('密码已重置')`)
+      await setReactInput(browser3.cdp, 'input[name="identifier"]', "browser-user@example.test")
+      await setReactInput(browser3.cdp, 'input[name="password"]', "NewResetPass!789")
+      await browser3.cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
+      await waitFor(browser3.cdp, `document.querySelector('.web-account-button')?.dataset.signedIn === 'true'`)
     } finally {
       await browser3.close()
     }

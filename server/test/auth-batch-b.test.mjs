@@ -17,6 +17,7 @@ import { createAuthService } from "../src/auth.mjs"
 import { resolveAuthConfig } from "../src/config.mjs"
 import { DEFAULT_MIGRATIONS_FOLDER, openDatabase } from "../src/db/client.mjs"
 import { createLocalMockMailer } from "../src/mailer.mjs"
+import { renderAuthEmail } from "../src/email-templates.mjs"
 import { openRevocationLedger } from "../src/revocation-ledger.mjs"
 
 const ORIGIN = "http://127.0.0.1:18811"
@@ -484,7 +485,7 @@ test("email binding anti-squatting, cross-device auto-session, different-account
   const bindB = await h.req("/api/auth/bind-email", {
     method: "POST",
     jar: jarB,
-    body: { email: "victim@example.test" },
+    body: { email: "victim@example.test", currentPassword: "Password!123" },
   })
   assert.equal(bindB.status, 200)
   const mailB = h.mailer.latestFor("victim@example.test", "verify-email")
@@ -513,7 +514,7 @@ test("email binding anti-squatting, cross-device auto-session, different-account
   const bindA2 = await h.req("/api/auth/bind-email", {
     method: "POST",
     jar: jarA,
-    body: { email: "usera-real@example.test" },
+    body: { email: "usera-real@example.test", currentPassword: "Password!123" },
   })
   assert.equal(bindA2.status, 200)
   const mailA2 = h.mailer.latestFor("usera-real@example.test", "verify-email")
@@ -686,7 +687,7 @@ test("no-email admin TOTP, admin user listing/disable, and no-email account dele
   const bindAdminMail = await h.req("/api/auth/bind-email", {
     method: "POST",
     jar: adminJar,
-    body: { email: "admin-boss@example.test" },
+    body: { email: "admin-boss@example.test", currentPassword: "AdminPassword!123" },
   })
   assert.equal(bindAdminMail.status, 200)
   const adminVerifyMail = h.mailer.latestFor("admin-boss@example.test", "verify-email")
@@ -701,4 +702,262 @@ test("no-email admin TOTP, admin user listing/disable, and no-email account dele
   // Regular session established, but /api/admin/overview STILL blocked without TOTP!
   assert.equal((await h.req("/api/routines", { jar: freshAdminBrowser })).status, 200)
   assert.equal((await h.req("/api/admin/overview", { jar: freshAdminBrowser })).status, 403)
+})
+
+test("Round 1 regressions: pending-email login hint, bind-email currentPassword + target rate limit, stale verification links rejected after verify/reset, legacy sign-up/email anti-squatting, and verify-email template copy", async (t) => {
+  const h = createHarness(t, {
+    registrationMode: "open",
+    rateLimits: {
+      emailVerification: { max: 3, windowMs: 60_000 },
+    },
+  })
+
+  // 1. Verify email template wording: accurate recovery/security purpose + self-action/auto-login warning
+  const rendered = renderAuthEmail(
+    {
+      type: "verify-email",
+      to: "check@example.test",
+      url: `${ORIGIN}/api/auth/verify-email?token=abc`,
+      meta: { ttlSeconds: 1800 },
+    },
+    { expectedOrigin: ORIGIN },
+  )
+  assert.doesNotMatch(rendered.subject, /启用云端同步/)
+  assert.doesNotMatch(rendered.text, /验证通过后即可启用套路与实战复盘云端同步/)
+  assert.match(rendered.text, /找回/)
+  assert.match(rendered.text, /仅在确认是本人操作时点击/)
+  assert.match(rendered.text, /自动登录/)
+
+  // 2. Pending email login fails with uniform anti-enumeration hint (same as nonexistent email)
+  const jar1 = makeCookieJar()
+  const reg1 = await h.req("/api/auth/sign-up/username", {
+    method: "POST",
+    jar: jar1,
+    body: {
+      username: "PendingHint_01",
+      password: "Password!123",
+      confirmPassword: "Password!123",
+      email: "pending-hint@example.test",
+    },
+  })
+  assert.equal(reg1.status, 200)
+
+  const loginPending = await h.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    body: { identifier: "pending-hint@example.test", password: "Password!123" },
+  })
+  const loginNonexistent = await h.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    body: { identifier: "nobody@example.test", password: "Password!123" },
+  })
+  assert.equal(loginPending.status, 401)
+  assert.equal(loginNonexistent.status, 401)
+  assert.equal(loginPending.json.message, loginNonexistent.json.message)
+  assert.match(loginPending.json.message, /如该邮箱尚未完成验证，请改用注册用户名登录/)
+
+  // 3. Stale bind-email verification link: send 2 links -> click #1 -> reset password -> click #2 MUST fail & issue NO session
+  const resend1 = await h.req("/api/auth/send-verification-email", {
+    method: "POST",
+    jar: jar1,
+    body: { email: "pending-hint@example.test" },
+  })
+  assert.equal(resend1.status, 200)
+  const verifyMails = h.mailer.listFor("pending-hint@example.test", "verify-email")
+  assert.equal(verifyMails.length, 2)
+  const [link1, link2] = verifyMails.map((m) => new URL(m.url))
+
+  const click1 = await h.req(`${link1.pathname}${link1.search}`, { jar: makeCookieJar() })
+  assert.equal(click1.status, 302)
+
+  // After verification, email login succeeds!
+  const loginVerified = await h.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    body: { identifier: "pending-hint@example.test", password: "Password!123" },
+  })
+  assert.equal(loginVerified.status, 200)
+
+  // Reset password (revokes all sessions), then click stale 2nd verification link -> MUST be rejected with NO cookie!
+  await h.req("/api/auth/request-password-reset", {
+    method: "POST",
+    body: { email: "pending-hint@example.test" },
+  })
+  const resetMail = h.mailer.latestFor("pending-hint@example.test", "reset-password")
+  assert.ok(resetMail?.token)
+  assert.equal(
+    (
+      await h.req("/api/auth/reset-password", {
+        method: "POST",
+        body: { token: resetMail.token, newPassword: "ResetPass!456" },
+      })
+    ).status,
+    200,
+  )
+
+  const staleJar = makeCookieJar()
+  const clickStale2 = await h.req(`${link2.pathname}${link2.search}`, { jar: staleJar })
+  assert.equal(clickStale2.status, 400)
+  assert.equal(clickStale2.json.code, "TOKEN_ALREADY_USED")
+  assert.equal(staleJar.header(), "")
+
+  // 4. Stale LEGACY verify-email link: send 2 links -> click #1 -> reset password -> click #2 MUST fail & issue NO session
+  const hLegacy = createHarness(t, { registrationMode: "open" })
+  const legacyJar = makeCookieJar()
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/sign-up/email", {
+        method: "POST",
+        jar: legacyJar,
+        body: { name: "旧路径", email: "legacy-stale@example.test", password: "LegacyPass!123" },
+      })
+    ).status,
+    200,
+  )
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/send-verification-email", {
+        method: "POST",
+        jar: legacyJar,
+        body: { email: "legacy-stale@example.test" },
+      })
+    ).status,
+    200,
+  )
+  const legacyMails = hLegacy.mailer.listFor("legacy-stale@example.test", "verify-email")
+  assert.equal(legacyMails.length, 2)
+  const [leg1, leg2] = legacyMails.map((m) => new URL(m.url))
+  assert.equal((await hLegacy.req(`${leg1.pathname}${leg1.search}`, { jar: makeCookieJar() })).status, 302)
+
+  const staleLegacyJar = makeCookieJar()
+  const clickStaleLegacy = await hLegacy.req(`${leg2.pathname}${leg2.search}`, { jar: staleLegacyJar })
+  assert.equal(clickStaleLegacy.status, 400)
+  assert.equal(clickStaleLegacy.json.code, "TOKEN_ALREADY_USED")
+  assert.equal(staleLegacyJar.header(), "")
+
+  // 5. Legacy sign-up/email unverified row does NOT block real owner from binding & verifying that email!
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/sign-up/email", {
+        method: "POST",
+        body: { name: "抢注者", email: "reclaim-me@example.test", password: "SquatterPass!123" },
+      })
+    ).status,
+    200,
+  )
+  const realOwnerJar = makeCookieJar()
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/sign-up/username", {
+        method: "POST",
+        jar: realOwnerJar,
+        body: {
+          username: "RealOwner_99",
+          password: "RealPassword!123",
+          confirmPassword: "RealPassword!123",
+        },
+      })
+    ).status,
+    200,
+  )
+  // Missing password rejected
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/bind-email", {
+        method: "POST",
+        jar: realOwnerJar,
+        body: { email: "reclaim-me@example.test" },
+      })
+    ).status,
+    400,
+  )
+  // Wrong password rejected
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/bind-email", {
+        method: "POST",
+        jar: realOwnerJar,
+        body: { email: "reclaim-me@example.test", currentPassword: "WrongPassword!999" },
+      })
+    ).status,
+    401,
+  )
+  // Correct password succeeds & verification reclaims email from unverified legacy squatter
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/bind-email", {
+        method: "POST",
+        jar: realOwnerJar,
+        body: { email: "reclaim-me@example.test", currentPassword: "RealPassword!123" },
+      })
+    ).status,
+    200,
+  )
+  const reclaimMail = hLegacy.mailer.latestFor("reclaim-me@example.test", "verify-email")
+  const reclaimUrl = new URL(reclaimMail.url)
+  const reclaimVerify = await hLegacy.req(`${reclaimUrl.pathname}${reclaimUrl.search}`, {
+    jar: makeCookieJar(),
+  })
+  assert.equal(reclaimVerify.status, 302)
+  const ownerSession = await hLegacy.req("/api/auth/get-session", { jar: realOwnerJar })
+  assert.equal(ownerSession.json.user.email, "reclaim-me@example.test")
+  assert.equal(ownerSession.json.user.emailVerified, true)
+
+  // 6. Target-email rate limiting across distinct accounts/sessions blocks inbox spam (429)
+  const spamUserJar = makeCookieJar()
+  assert.equal(
+    (
+      await h.req("/api/auth/sign-up/username", {
+        method: "POST",
+        jar: spamUserJar,
+        body: {
+          username: "Spammer_01",
+          password: "Password!123",
+          confirmPassword: "Password!123",
+        },
+      })
+    ).status,
+    200,
+  )
+  // Target pending-hint@example.test already received 2 verification mails (signup + resend);
+  // 1 more attempt hits limit=3, next attempt MUST return 429!
+  const spamTarget1 = await h.req("/api/auth/sign-up/username", {
+    method: "POST",
+    body: {
+      username: "Spammer_02",
+      password: "Password!123",
+      confirmPassword: "Password!123",
+      email: "target-rl@example.test",
+    },
+  })
+  assert.equal(spamTarget1.status, 200)
+  const spamTarget2 = await h.req("/api/auth/sign-up/username", {
+    method: "POST",
+    body: {
+      username: "Spammer_03",
+      password: "Password!123",
+      confirmPassword: "Password!123",
+      email: "target-rl@example.test",
+    },
+  })
+  assert.equal(spamTarget2.status, 200)
+  const spamTarget3 = await h.req("/api/auth/sign-up/username", {
+    method: "POST",
+    body: {
+      username: "Spammer_04",
+      password: "Password!123",
+      confirmPassword: "Password!123",
+      email: "target-rl@example.test",
+    },
+  })
+  assert.equal(spamTarget3.status, 200)
+  const spamTarget4 = await h.req("/api/auth/sign-up/username", {
+    method: "POST",
+    body: {
+      username: "Spammer_05",
+      password: "Password!123",
+      confirmPassword: "Password!123",
+      email: "target-rl@example.test",
+    },
+  })
+  assert.equal(spamTarget4.status, 429)
+  assert.equal(spamTarget4.json.code, "RATE_LIMITED")
 })

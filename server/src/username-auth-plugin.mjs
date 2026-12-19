@@ -206,10 +206,15 @@ export function createUsernameAuthPlugin({
               message: classified.error,
             })
           }
+          const invalidCredMessage =
+            classified.kind === "email"
+              ? "邮箱或密码错误；如该邮箱尚未完成验证，请改用注册用户名登录。"
+              : "用户名或密码错误，请检查输入是否正确。"
+
           if (!password || password.length > PASSWORD_MAX_LENGTH) {
             throw new APIError("UNAUTHORIZED", {
               code: "INVALID_CREDENTIALS",
-              message: "用户名/邮箱或密码错误，请检查输入是否正确。",
+              message: invalidCredMessage,
             })
           }
 
@@ -249,7 +254,7 @@ export function createUsernameAuthPlugin({
             await ctx.context.password.hash(password)
             throw new APIError("UNAUTHORIZED", {
               code: "INVALID_CREDENTIALS",
-              message: "用户名/邮箱或密码错误，请检查输入是否正确。",
+              message: invalidCredMessage,
             })
           }
 
@@ -258,7 +263,7 @@ export function createUsernameAuthPlugin({
             await ctx.context.password.hash(password)
             throw new APIError("UNAUTHORIZED", {
               code: "INVALID_CREDENTIALS",
-              message: "用户名/邮箱或密码错误，请检查输入是否正确。",
+              message: invalidCredMessage,
             })
           }
 
@@ -272,7 +277,7 @@ export function createUsernameAuthPlugin({
             }
             throw new APIError("UNAUTHORIZED", {
               code: "INVALID_CREDENTIALS",
-              message: "用户名/邮箱或密码错误，请检查输入是否正确。",
+              message: invalidCredMessage,
             })
           }
 

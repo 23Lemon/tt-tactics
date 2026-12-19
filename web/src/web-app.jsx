@@ -93,8 +93,8 @@ function formatAccountSubline(user) {
   if (!user) return ""
   const parts = []
   if (user.username) parts.push(`@${user.username}`)
-  if (user.email) parts.push(user.email)
-  else if (user.pendingEmail) parts.push(`待验证：${user.pendingEmail}`)
+  if (user.email && user.emailVerified) parts.push(user.email)
+  else if (user.pendingEmail || user.email) parts.push(`待验证：${user.pendingEmail || user.email}`)
   else parts.push("未绑定邮箱")
   return parts.join(" · ")
 }
@@ -1629,6 +1629,7 @@ function AccountModal({
   const [fillUsername, setFillUsername] = useState("")
   const [editNickname, setEditNickname] = useState("")
   const [bindEmailInput, setBindEmailInput] = useState("")
+  const [bindEmailPassword, setBindEmailPassword] = useState("")
   const [changeEmailPassword, setChangeEmailPassword] = useState("")
   const [changeEmailNew, setChangeEmailNew] = useState("")
   const [changePwCurrent, setChangePwCurrent] = useState("")
@@ -1856,12 +1857,17 @@ function AccountModal({
       setError(check.ok ? "请输入电子邮箱地址。" : check.error)
       return
     }
+    if (!bindEmailPassword) {
+      setError("绑定邮箱前请输入当前登录密码。")
+      return
+    }
     setBusy(true)
     setError("")
     setFeedback("")
     try {
-      await authClient.bindEmail(check.email)
+      await authClient.bindEmail({ email: check.email, currentPassword: bindEmailPassword })
       setBindEmailInput("")
+      setBindEmailPassword("")
       await onRefreshSession?.()
       setFeedback(`验证邮件已发送到 ${check.email}，点击邮件中的链接即可完成绑定验证。`)
     } catch (problem) {
@@ -1975,7 +1981,8 @@ function AccountModal({
 
   if (user) {
     const hasVerifiedEmail = Boolean(user.email && user.emailVerified)
-    const hasPendingEmail = Boolean(!hasVerifiedEmail && user.pendingEmail)
+    const pendingOrUnverifiedEmail = !hasVerifiedEmail ? (user.pendingEmail || user.email || "") : ""
+    const hasPendingEmail = Boolean(pendingOrUnverifiedEmail)
     return (
       <Modal title="账号与云端同步" close={busy ? () => {} : onClose}>
         <div className="web-modal-body">
@@ -2088,7 +2095,7 @@ function AccountModal({
               <>
                 {hasPendingEmail ? (
                   <>
-                    <strong>待验证：{user.pendingEmail}</strong>
+                    <strong>待验证：{pendingOrUnverifiedEmail}</strong>
                     <p>完成邮箱验证前，该邮箱尚不能用于邮件自助找回密码。点击验证邮件中的链接即可完成绑定。</p>
                     {!isOfflineAccount && (
                       <div className="web-inline-actions">
@@ -2105,7 +2112,7 @@ function AccountModal({
                   </>
                 ) : (
                   <p>
-                    当前账号未绑定邮箱，忘记密码时无法通过邮件自助恢复。绑定并验证邮箱后即可开启邮件找回与安全提醒。
+                    当前账号未绑定邮箱，忘记密码时无法通过邮件自助恢复。绑定并验证邮箱后即可开启邮件登录、邮件找回与安全提醒。
                   </p>
                 )}
                 {!isOfflineAccount && (
@@ -2114,19 +2121,32 @@ function AccountModal({
                       <span>{hasPendingEmail ? "更换待验证邮箱" : "绑定电子邮箱"}</span>
                       <input
                         type="email"
+                        name="bindEmail"
                         autoComplete="email"
-                        enterKeyHint="done"
+                        enterKeyHint="next"
                         disabled={busy}
                         value={bindEmailInput}
                         onChange={(event) => setBindEmailInput(event.target.value)}
                         placeholder="name@example.com"
                       />
                     </label>
+                    <PasswordField
+                      label="当前登录密码"
+                      toggleLabel="当前登录密码"
+                      inputName="bindEmailPassword"
+                      autoComplete="current-password"
+                      enterKeyHint="done"
+                      required
+                      disabled={busy}
+                      value={bindEmailPassword}
+                      onChange={(event) => setBindEmailPassword(event.target.value)}
+                      placeholder="请输入当前密码以确认绑定"
+                    />
                     <div className="web-inline-actions">
                       <button
                         type="submit"
                         className="rally-button"
-                        disabled={busy || !bindEmailInput.trim()}
+                        disabled={busy || !bindEmailInput.trim() || !bindEmailPassword}
                       >
                         {busy ? "发送中…" : hasPendingEmail ? "更新并发送验证邮件" : "绑定并发送验证邮件"}
                       </button>
@@ -2414,8 +2434,9 @@ function AccountModal({
                 disabled={busy}
                 value={loginIdentifier}
                 onChange={(event) => setLoginIdentifier(event.target.value)}
-                placeholder="输入用户名或已绑定邮箱"
+                placeholder="输入用户名或已验证邮箱"
               />
+              <p className="web-field-hint">新注册账号的邮箱在完成验证前暂不可用于登录，请先使用注册用户名登录；验证通过后即可使用邮箱登录。</p>
             </label>
             <PasswordField
               label="密码"
@@ -2529,7 +2550,7 @@ function AccountModal({
               ) : (
                 <p className="web-field-hint">
                   {signUpEmail.trim()
-                    ? "注册后会立即登录云端并发送验证邮件；验证通过后可用于邮件找回密码。"
+                    ? "注册后会立即登录云端并发送验证邮件；验证前请使用用户名登录，验证通过后可用于邮箱登录与找回密码。"
                     : "不填邮箱也可立即登录使用云端同步，但忘记密码时无法通过邮件自助找回。"}
                 </p>
               )}
@@ -2851,8 +2872,10 @@ export default function WebApp() {
             user: {
               id: last.accountId,
               name: last.name,
+              username: last.username ?? "",
               email: last.email,
-              emailVerified: true,
+              pendingEmail: last.pendingEmail ?? "",
+              emailVerified: Boolean(last.emailVerified),
             },
             session: {
               expiresAt: last.sessionExpiresAt,
@@ -2872,14 +2895,15 @@ export default function WebApp() {
             markAccountExpired(last.accountId)
             setBanner(
               pendingCount > 0
-                ? `原账号（${last.name || last.email}）会话已过期，离线缓存已锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
-                : `原账号（${last.name || last.email}）会话已过期，离线缓存已锁定，请联网后重新登录。`,
+                ? `原账号（${formatAccountLabel(last)}）会话已过期，离线缓存已锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+                : `原账号（${formatAccountLabel(last)}）会话已过期，离线缓存已锁定，请联网后重新登录。`,
             )
           }
           if (last.active || pendingCount > 0) {
             setExpiredAccountNotice({
               accountId: last.accountId,
               name: last.name,
+              username: last.username ?? "",
               email: last.email,
               pendingCount,
             })

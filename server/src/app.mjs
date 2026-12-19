@@ -890,6 +890,10 @@ export function createApp({
       }
 
       const { inviteCode, ...forwardPayload } = body.data
+      if (typeof forwardPayload.email === "string" && forwardPayload.email.trim()) {
+        const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", forwardPayload.email)
+        if (targetEmailLimited) return targetEmailLimited
+      }
       if (forwardPayload.callbackURL !== undefined) {
         const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
         if (!cbCheck.ok) {
@@ -978,6 +982,10 @@ export function createApp({
       }
 
       const { inviteCode, ...forwardPayload } = body.data
+      if (typeof forwardPayload.email === "string" && forwardPayload.email.trim()) {
+        const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", forwardPayload.email)
+        if (targetEmailLimited) return targetEmailLimited
+      }
       if (forwardPayload.callbackURL !== undefined) {
         const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
         if (!cbCheck.ok) {
@@ -1240,10 +1248,23 @@ export function createApp({
         }
       }
 
+      const { currentPassword } = body.data
+      if (typeof currentPassword !== "string" || !currentPassword) {
+        return c.json({ error: "绑定邮箱前须验证当前登录密码。", code: "CURRENT_PASSWORD_REQUIRED" }, 400)
+      }
+
       const scopedLimit = checkAccountScopedRateLimit("emailVerification", `uid:${authState.user.id}`)
       if (!scopedLimit.ok) {
         c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
         return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
+      }
+      const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", body.data.email)
+      if (targetEmailLimited) return targetEmailLimited
+
+      const validPassword = await authService.verifyUserPassword(authState.user.id, currentPassword)
+      if (!validPassword) {
+        authService.recordSecurityEvent(authState.user.id, "bind_email_password_failed")
+        return c.json({ error: "当前密码错误，无法发起绑定邮箱。", code: "INVALID_PASSWORD" }, 401)
       }
 
       const { response: result, mailError } = await runAuthHandlerWithMailGuard(c, () =>
@@ -1288,6 +1309,8 @@ export function createApp({
             c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
             return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
           }
+          const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", current.user.pendingEmail)
+          if (targetEmailLimited) return targetEmailLimited
           const { mailError } = await runAuthHandlerWithMailGuard(c, () =>
             authService.sendBindVerificationEmail({
               user: current.user,
@@ -1499,6 +1522,14 @@ export function createApp({
         })
       }
 
+      if (!isBindVerification && !isChangeComplete && !isChangeConfirm && jwtPayload?.userId) {
+        // Legacy verify-email: if the account's email is already verified, reject stale verification links
+        // and NEVER establish a new session!
+        if (authService.isUserEmailAlreadyVerified(String(jwtPayload.userId))) {
+          return respondVerifyError(400, "TOKEN_ALREADY_USED", "该邮箱已完成验证，此旧验证链接已失效。")
+        }
+      }
+
       const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
         authService.auth.handler(
           buildForwardedRequest(c.req.raw, { expectedOrigin, clientIp: getClientIp(c) }),
@@ -1604,6 +1635,10 @@ export function createApp({
       }
 
       const { currentPassword, newEmail, callbackURL } = body.data
+      const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", newEmail)
+      if (targetEmailLimited) return targetEmailLimited
+      const oldEmailLimited = applyEmailRateLimit(c, "emailVerification", authState.user.email)
+      if (oldEmailLimited) return oldEmailLimited
       if (callbackURL !== undefined) {
         const cbCheck = validateSameOriginRedirect(callbackURL, expectedOrigin)
         if (!cbCheck.ok) {

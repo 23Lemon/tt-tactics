@@ -28,6 +28,9 @@ const LOCALIZED_ERROR_BY_CODE = {
 function parseErrorMessage(payload, fallback) {
   const code = typeof payload?.code === "string" ? payload.code.trim() : ""
   if (typeof payload?.error === "string" && payload.error.trim()) return payload.error.trim()
+  if (typeof payload?.message === "string" && payload.message.trim() && /[\u4e00-\u9fff]/.test(payload.message)) {
+    return payload.message.trim()
+  }
   if (code && LOCALIZED_ERROR_BY_CODE[code]) return LOCALIZED_ERROR_BY_CODE[code]
   if (typeof payload?.message === "string" && payload.message.trim()) {
     const raw = payload.message.trim()
@@ -212,11 +215,20 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     )
   }
 
-  async function bindEmail(email) {
+  async function bindEmail(input, passwordArg) {
+    const email = typeof input === "object" && input !== null ? input.email : input
+    const currentPassword =
+      typeof input === "object" && input !== null ? input.currentPassword : passwordArg
     return requestJson(
       "/api/auth/bind-email",
-      { method: "POST", body: { email: typeof email === "string" ? email.trim() : "" } },
-      "绑定邮箱失败，请检查邮箱格式或稍后重试。",
+      {
+        method: "POST",
+        body: {
+          email: typeof email === "string" ? email.trim() : "",
+          currentPassword: typeof currentPassword === "string" ? currentPassword : "",
+        },
+      },
+      "绑定邮箱失败，请检查当前密码与邮箱格式。",
     )
   }
 
