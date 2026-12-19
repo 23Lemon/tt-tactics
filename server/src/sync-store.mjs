@@ -837,7 +837,7 @@ export function createSyncStore(
           }
 
           const nextValues = {
-            groups: data.groups,
+            groups: data.groups ?? currentState.groups,
             defaultMyHand: data.defaultMyHand ?? currentState.defaultMyHand,
             defaultHand: data.defaultHand ?? currentState.defaultHand,
             defaultRubbers: data.defaultRubbers ?? currentState.defaultRubbers,

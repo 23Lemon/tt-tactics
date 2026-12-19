@@ -23,6 +23,13 @@ import {
   validateOptionalEmail,
   validateUsername,
 } from "../../lib/auth/username.mjs"
+import {
+  extractMyDefaults,
+  formatMyDefaultsSummary,
+  sameMyDefaults,
+} from "../../lib/table-tennis/preferences.mjs"
+import { RUBBERS } from "../../lib/table-tennis/rubbers.mjs"
+import { usePreferences } from "../../app/use-preferences.js"
 import RallyWorkbench from "../../app/rally/rally-workbench.jsx"
 import { Modal } from "../../app/routine-controls.jsx"
 import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
@@ -164,14 +171,16 @@ function buildStorageCopy(user, authStatus, syncStatus) {
       return {
         saveHint: `当前处于离线模式：套路修改保留在本账号（${displayLabel}）的本机草稿中，联网后再保存同步；新增实战会自动排队补传。`,
         libraryHint: `离线模式 · 账号：${displayLabel} · 正在读取本机账号缓存${pendingSuffix}。`,
-        preferencesHint: "离线模式读取本账号缓存的接法偏好，联网后可修改并同步云端。",
+        preferencesHint: "离线模式下保存的个人默认与接法偏好会暂存在本账号本机缓存，联网后自动同步云端。",
+        playerDefaultsScope: "离线待同步",
         aboutHint: "已启用账号离线缓存与实战持久补传队列。离线新增实战会在恢复联网后自动补传并按 ID 去重；离线套路编辑保留为本机草稿。",
       }
     }
     return {
       saveHint: `保存后将同步到当前账号（${displayLabel}）的云端套路库。`,
       libraryHint: `当前账号：${displayLabel} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
-      preferencesHint: "接法偏好随当前登录账号同步到云端并缓存在本机，与游客偏好严格隔离。",
+      preferencesHint: "接法偏好与我的球员默认随当前登录账号同步到云端并缓存在本机，与游客数据严格隔离。",
+      playerDefaultsScope: "账号云端同步",
       aboutHint: "已登录独立站云端同步，支持离线缓存回看、实战持久排队补传，并兼容 v1–v7 JSON 备份。",
     }
   }
@@ -182,7 +191,8 @@ function buildStorageCopy(user, authStatus, syncStatus) {
   return {
     saveHint: "保存在当前浏览器的本机游客库（IndexedDB），可随时导出 JSON 备份，或登录后选择迁入云端。",
     libraryHint: suffix,
-    preferencesHint: "游客模式下接法偏好仅保存在本机游客区，不与登录账号混用。",
+    preferencesHint: "游客模式下接法偏好与个人默认仅保存在本机游客区，不与登录账号混用。",
+    playerDefaultsScope: "本机游客保存",
     aboutHint: "游客模式下套路、笔记与实战记录保存在本机 IndexedDB，支持 v1–v7 JSON 单条分享与整库备份，并可在登录后按需迁入云端。",
   }
 }
@@ -671,7 +681,7 @@ function LogoutModal({
       setConfirmedExportSaved(false)
       if (!info.hasUnsynced) {
         setMode(LOGOUT_MODES.DISCARD)
-      } else if (!isOffline && info.sourceDeletedCount === 0 && info.totalCount > 0 && !info.draftsInfo.hasUnsaved) {
+      } else if (!isOffline && info.sourceDeletedCount === 0 && (info.totalCount > 0 || info.pendingPreferences) && !info.draftsInfo.hasUnsaved) {
         setMode(LOGOUT_MODES.SYNC)
       } else if (info.canExportCompletely) {
         setMode(LOGOUT_MODES.EXPORT)
@@ -800,6 +810,7 @@ function LogoutModal({
               {" · "}未保存草稿：{inspection.draftsInfo.count} 份
               {inspection.draftsInfo.incompleteCount > 0 ? `（其中 ${inspection.draftsInfo.incompleteCount} 份未选完线路）` : ""}
               {" · "}本机缓存套路：{inspection.cachedRoutineCount} 条
+              {inspection.pendingPreferences && " · 有待同步的偏好设置"}
             </p>
           ) : (
             <p>正在核查本机待传队列与未保存草稿…</p>
@@ -822,10 +833,10 @@ function LogoutModal({
                 }}
               />
               <div>
-                <strong>先同步待传实战后再退出</strong>
+                <strong>先同步本机变更后再退出</strong>
                 <span>
-                  {inspection.totalCount > 0
-                    ? "立即补传待传实战队列；若补传未完成、存在源套路已删或仍有未保存草稿，将中止退出并保留数据。"
+                  {inspection.totalCount > 0 || inspection.pendingPreferences
+                    ? "同步待传实战和偏好设置。仍有待同步变更、版本冲突或未保存草稿时，将保留本机数据。"
                     : "确认云端无待补传记录后退出并清除本机缓存；若有未保存草稿将中止提醒。"}
                 </span>
               </div>
@@ -865,7 +876,7 @@ function LogoutModal({
                 <strong>{inspection.hasUnsynced ? "放弃本机未同步变更并退出" : "直接退出并清理本机缓存"}</strong>
                 <span>
                   {inspection.hasUnsynced
-                    ? "不上传也不导出，彻底清除当前账号在本机的缓存、待传队列与未保存草稿后切回游客。"
+                    ? "不上传也不导出，彻底清除当前账号在本机的缓存及未同步的实战、偏好和草稿后切回游客。"
                     : "核查当前仍无新增未同步内容后，彻底清除本机账号缓存并切回游客，不影响游客或其他账号。"}
                 </span>
               </div>
@@ -1581,6 +1592,182 @@ function AccountDeletionModal({
   )
 }
 
+function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
+  const preferences = usePreferences(true, false, preferencesAdapter)
+  const [myHand, setMyHand] = useState("right")
+  const [fhRubber, setFhRubber] = useState("inverted")
+  const [bhRubber, setBhRubber] = useState("inverted")
+  const [dirty, setDirty] = useState(false)
+  const [feedback, setFeedback] = useState(null)
+
+  const snapshot = preferences.snapshot
+  const activeConflict = preferences.conflict || snapshot?.conflict || null
+
+  useEffect(() => {
+    if (!snapshot || dirty) return
+    const defaults = extractMyDefaults(snapshot)
+    setMyHand(defaults.myHand)
+    setFhRubber(defaults.rubbers.me?.fh ?? "inverted")
+    setBhRubber(defaults.rubbers.me?.bh ?? "inverted")
+  }, [snapshot, dirty])
+
+  const draftProfile = {
+    myHand,
+    rubbers: { me: { fh: fhRubber, bh: bhRubber } },
+  }
+  const matchesSaved = Boolean(snapshot) && sameMyDefaults(draftProfile, snapshot)
+  const statusTone = activeConflict ? "danger" : (snapshot?.pendingSync || isOffline) ? "warm" : undefined
+  const statusText = activeConflict
+    ? "版本冲突 · 需确认"
+    : snapshot?.pendingSync
+      ? "离线待同步"
+      : isOffline
+        ? "离线模式 · 本机保存后联网同步"
+        : "账号云端同步"
+
+  async function handleSave(event) {
+    event.preventDefault()
+    if (!snapshot || preferences.busy || activeConflict) return
+    setFeedback(null)
+    const saved = await preferences.save(snapshot, {
+      defaultMyHand: myHand,
+      defaultRubbers: draftProfile.rubbers,
+    })
+    if (saved) {
+      setDirty(false)
+      setFeedback(
+        saved.pendingSync
+          ? { tone: "warm", text: "当前离线，已保存在本机并立即生效，联网后自动同步到云端。" }
+          : { tone: "ok", text: "已保存到当前账号，新建空白套路、保存后新建或切换空白发接发时将自动套用。" },
+      )
+    }
+  }
+
+  async function handleResolve(strategy) {
+    setFeedback(null)
+    const resolved = await preferences.resolveConflict(strategy)
+    if (resolved) {
+      setDirty(false)
+      const defaults = extractMyDefaults(resolved)
+      setMyHand(defaults.myHand)
+      setFhRubber(defaults.rubbers.me?.fh ?? "inverted")
+      setBhRubber(defaults.rubbers.me?.bh ?? "inverted")
+      setFeedback({
+        tone: "ok",
+        text: strategy === "keep_remote" ? "已采用云端最新球员设置。" : "已用本地修改覆盖云端球员设置。",
+      })
+    }
+  }
+
+  return (
+    <div className="web-status-card web-player-profile-card" data-testid="account-player-profile">
+      <div className="web-player-profile-head">
+        <span className="web-status-badge" data-tone={statusTone}>
+          {activeConflict ? <AlertTriangle size={13} aria-hidden="true"/> : snapshot?.pendingSync || isOffline ? <CloudOff size={13} aria-hidden="true"/> : <UserCheck size={13} aria-hidden="true"/>}
+          我的球员设置 · {statusText}
+        </span>
+      </div>
+      <p className="web-player-profile-effective">
+        {snapshot ? `当前生效：${formatMyDefaultsSummary(snapshot)}` : "正在读取账号默认设置…"}
+      </p>
+      <form className="web-form web-player-profile-form" onSubmit={handleSave}>
+        <div className="web-field">
+          <span>我方持拍手</span>
+          <div className="web-hand-segments" role="group" aria-label="我的默认持拍手">
+            <button
+              type="button"
+              aria-pressed={myHand === "right"}
+              disabled={!snapshot || preferences.busy}
+              onClick={() => { setMyHand("right"); setDirty(true); setFeedback(null) }}
+            >
+              右手
+            </button>
+            <button
+              type="button"
+              aria-pressed={myHand === "left"}
+              disabled={!snapshot || preferences.busy}
+              onClick={() => { setMyHand("left"); setDirty(true); setFeedback(null) }}
+            >
+              左手
+            </button>
+          </div>
+        </div>
+        <div className="web-player-rubbers-grid">
+          <label className="web-field">
+            <span>正手胶皮</span>
+            <select
+              aria-label="我的默认正手胶皮"
+              disabled={!snapshot || preferences.busy}
+              value={fhRubber}
+              onChange={(event) => { setFhRubber(event.target.value); setDirty(true); setFeedback(null) }}
+            >
+              {Object.entries(RUBBERS).map(([id, info]) => (
+                <option key={id} value={id}>{info.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="web-field">
+            <span>反手胶皮</span>
+            <select
+              aria-label="我的默认反手胶皮"
+              disabled={!snapshot || preferences.busy}
+              value={bhRubber}
+              onChange={(event) => { setBhRubber(event.target.value); setDirty(true); setFeedback(null) }}
+            >
+              {Object.entries(RUBBERS).map(([id, info]) => (
+                <option key={id} value={id}>{info.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="web-field-hint">
+          新建套路、保存后新建或切换空白发接发时自动套用；不影响已有套路和草稿，对手设置保持独立。
+        </p>
+        {feedback && (
+          <p className={feedback.tone === "warm" ? "web-field-hint web-player-profile-warm" : "web-feedback"} role="status">
+            {feedback.text}
+          </p>
+        )}
+        {preferences.error && <p className="web-field-error" role="alert">{preferences.error}</p>}
+        {activeConflict && (
+          <div className="web-player-conflict-box" role="alert">
+            <p>
+              云端已在其他设备更新（当前云端：{formatMyDefaultsSummary(activeConflict.remote)}）。请选择保留云端或用本地修改覆盖。
+            </p>
+            <div className="web-inline-actions">
+              <button
+                type="button"
+                className="rally-button"
+                disabled={preferences.busy}
+                onClick={() => handleResolve("keep_remote")}
+              >
+                采用云端最新
+              </button>
+              <button
+                type="button"
+                className="rally-button primary"
+                disabled={preferences.busy}
+                onClick={() => handleResolve("overwrite_remote")}
+              >
+                用本地覆盖云端
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="web-inline-actions">
+          <button
+            type="submit"
+            className="rally-button primary"
+            disabled={!snapshot || preferences.busy || Boolean(activeConflict) || matchesSaved}
+          >
+            {preferences.busy ? "正在保存…" : matchesSaved && !activeConflict ? "已保存（无变更）" : "保存我的球员设置"}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function AccountModal({
   authState,
   guestSnapshot,
@@ -1588,6 +1775,7 @@ function AccountModal({
   accountDeletion,
   expiredAccountNotice,
   authClient,
+  preferencesAdapter,
   initialTab = "signin",
   initialResetToken = "",
   initialFeedback = "",
@@ -1997,6 +2185,14 @@ function AccountModal({
               离线缓存、待传实战队列与未保存草稿均按当前账号严格隔离保存在本机，不会与游客或其他账号混用。
             </p>
           </div>
+
+          {preferencesAdapter && (
+            <AccountPlayerProfileCard
+              key={user.id}
+              preferencesAdapter={preferencesAdapter}
+              isOffline={isOfflineAccount}
+            />
+          )}
 
           {!user.username && !isOfflineAccount && (
             <div className="web-status-card">
@@ -3544,10 +3740,15 @@ export default function WebApp() {
 
   let syncStripText = ""
   let syncStripTone = "warm"
+  let syncStripAction = "queue"
   if (user) {
     if (syncStatus.sourceDeletedCount > 0) {
       syncStripText = `有 ${syncStatus.sourceDeletedCount} 条离线实战的远端源套路已删除，请处理恢复或导出`
       syncStripTone = "danger"
+    } else if (syncStatus.preferencesConflict) {
+      syncStripText = "个人默认或接法偏好在多设备间存在版本冲突，请在账号设置中确认保留云端或覆盖"
+      syncStripTone = "danger"
+      syncStripAction = "account"
     } else if (syncStatus.syncingCount > 0) {
       syncStripText = `正在补传离线实战记录（队列共 ${syncStatus.totalCount} 条）…`
       syncStripTone = "sync"
@@ -3558,11 +3759,18 @@ export default function WebApp() {
       syncStripText =
         syncStatus.totalCount > 0
           ? `离线模式 · 本地缓存可用 · ${syncStatus.totalCount} 条实战待联网补传`
-          : "离线模式 · 已载入本机账号缓存，可回看套路、记实战与保留编辑草稿"
+          : syncStatus.pendingPreferences
+            ? "离线模式 · 个人设置已暂存本机，联网后将自动同步"
+            : "离线模式 · 已载入本机账号缓存，可回看套路、记实战与保留编辑草稿"
       syncStripTone = "warm"
+      if (syncStatus.totalCount === 0 && syncStatus.pendingPreferences) syncStripAction = "account"
     } else if (syncStatus.retryingCount > 0 || syncStatus.pendingCount > 0) {
       syncStripText = `有 ${syncStatus.totalCount} 条离线实战等待补传（恢复后自动重试并按 ID 去重）`
       syncStripTone = "warm"
+    } else if (syncStatus.pendingPreferences) {
+      syncStripText = "个人设置待同步到云端，联网后将自动提交"
+      syncStripTone = "warm"
+      syncStripAction = "account"
     }
   }
 
@@ -3583,8 +3791,15 @@ export default function WebApp() {
       {syncStripText && (
         <div className="web-sync-strip" data-tone={syncStripTone} role="status">
           <span>{syncStripText}</span>
-          <button type="button" onClick={() => setSyncQueueModalOpen(true)}>
-            {syncStatus.sourceDeletedCount > 0 ? "处理恢复" : "查看队列"}
+          <button
+            type="button"
+            onClick={() => (syncStripAction === "account" ? setAccountModalOpen(true) : setSyncQueueModalOpen(true))}
+          >
+            {syncStripAction === "account"
+              ? "去处理"
+              : syncStatus.sourceDeletedCount > 0
+                ? "处理恢复"
+                : "查看队列"}
           </button>
         </div>
       )}
@@ -3620,6 +3835,7 @@ export default function WebApp() {
           accountDeletion={activeAccountDeletion}
           expiredAccountNotice={expiredAccountNotice}
           authClient={authClient}
+          preferencesAdapter={activePreferencesAdapter}
           initialResetToken={resetTokenFromUrl}
           initialFeedback={urlAuthLanding.modalFeedback}
           initialError={urlAuthLanding.modalError}

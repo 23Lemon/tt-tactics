@@ -1,5 +1,10 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
 import { validateSteps } from "../../lib/table-tennis/catalog.mjs"
+import {
+  DEFAULT_MY_HAND,
+  normalizeMyPlayerDefaults,
+  normalizePreferencePatch,
+} from "../../lib/table-tennis/preferences.mjs"
 import { validReceiveGroups } from "../../lib/table-tennis/repertoire.mjs"
 import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from "../../lib/table-tennis/round-review.mjs"
 import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
@@ -7,6 +12,7 @@ import { exportRoutine, exportRoutineLibrary, importRoutine, importRoutineLibrar
 export const GUEST_DB_NAME = "tt-tactics:web:guest:v1"
 export const GUEST_STORE_NAME = "routines"
 export const GUEST_PREFS_KEY = "tt-tactics:web:prefs:v1:guest"
+export const GUEST_PLAYER_DEFAULTS_KEY = "tt-tactics:web:player-defaults:v1:guest"
 const CHANGE_EVENT = "tt-tactics:web:guest:routines-changed"
 const CHANNEL_NAME = "tt-tactics:web:guest:routines"
 
@@ -363,6 +369,16 @@ export function createGuestStore({
     }
   }
 
+  const prefListeners = new Set()
+
+  function notifyPrefs(snapshot) {
+    for (const listener of prefListeners) {
+      try {
+        listener(snapshot)
+      } catch { /* Ignore subscriber errors. */ }
+    }
+  }
+
   function readGuestPreferencesRaw() {
     try {
       const raw = getLocalStorage()?.getItem(GUEST_PREFS_KEY)
@@ -375,19 +391,74 @@ export function createGuestStore({
     }
   }
 
+  function readGuestPlayerDefaultsRaw() {
+    try {
+      const raw = getLocalStorage()?.getItem(GUEST_PLAYER_DEFAULTS_KEY)
+      if (raw === null || raw === undefined) return { raw: null, defaults: null }
+      const parsed = JSON.parse(raw)
+      const normalized = normalizeMyPlayerDefaults(parsed)
+      if (!normalized) return { raw: null, defaults: null }
+      return { raw, defaults: normalized }
+    } catch {
+      return { raw: null, defaults: null }
+    }
+  }
+
+  function currentGuestPreferencesSnapshot() {
+    const { groups } = readGuestPreferencesRaw()
+    const { defaults } = readGuestPlayerDefaultsRaw()
+    return {
+      account: null,
+      groups: groups ?? [],
+      revision: 0,
+      defaultMyHand: defaults?.defaultMyHand ?? DEFAULT_MY_HAND,
+      defaultRubbers: defaults?.defaultRubbers ?? {},
+    }
+  }
+
   const preferencesAdapter = {
     async load() {
-      const { groups } = readGuestPreferencesRaw()
-      return { account: null, groups: groups ?? [], revision: 0 }
+      return currentGuestPreferencesSnapshot()
     },
-    async write(_base, groups) {
-      if (!validReceiveGroups(groups)) throw new Error("接法偏好分组无效。")
+    async write(base, patchOrGroups) {
+      const current = currentGuestPreferencesSnapshot()
+      const effectiveBase = {
+        ...current,
+        ...(base && typeof base === "object" ? base : {}),
+      }
+      const normalized = normalizePreferencePatch(effectiveBase, patchOrGroups)
       try {
-        getLocalStorage().setItem(GUEST_PREFS_KEY, JSON.stringify(groups))
+        if (normalized.hasGroups) {
+          getLocalStorage().setItem(GUEST_PREFS_KEY, JSON.stringify(normalized.groups))
+        }
+        if (normalized.hasPlayerDefaults) {
+          getLocalStorage().setItem(
+            GUEST_PLAYER_DEFAULTS_KEY,
+            JSON.stringify({
+              defaultMyHand: normalized.defaultMyHand,
+              defaultRubbers: normalized.defaultRubbers,
+            }),
+          )
+        }
       } catch {
         throw new Error("当前浏览器无法保存本机游客设置。")
       }
-      return { account: null, groups: [...groups], revision: 0 }
+      const next = {
+        account: null,
+        groups: [...normalized.groups],
+        revision: 0,
+        defaultMyHand: normalized.defaultMyHand,
+        defaultRubbers: normalized.defaultRubbers,
+      }
+      notifyPrefs(next)
+      return next
+    },
+    subscribe(listener) {
+      if (typeof listener !== "function") return () => {}
+      prefListeners.add(listener)
+      return () => {
+        prefListeners.delete(listener)
+      }
     },
   }
 

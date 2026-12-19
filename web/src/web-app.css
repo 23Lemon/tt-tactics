@@ -626,6 +626,101 @@
   font-size: 13px;
 }
 
+.web-player-profile-card {
+  display: grid;
+  gap: 8px;
+}
+
+.web-player-profile-effective {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rally-ink, #20352d);
+  overflow-wrap: anywhere;
+}
+
+.web-player-profile-form {
+  gap: 10px;
+}
+
+.web-hand-segments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.web-hand-segments button {
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1.5px solid var(--rally-control-border, #788f83);
+  border-radius: 7px;
+  background: var(--rally-paper, #f6f8f6);
+  color: var(--rally-ink, #20352d);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.web-hand-segments button[aria-pressed="true"] {
+  border-color: var(--rally-accent, #2c5b49);
+  background: var(--rally-accent, #2c5b49);
+  color: #fff;
+}
+
+.web-hand-segments button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.web-player-rubbers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.web-player-rubbers-grid .web-field select {
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1.5px solid var(--rally-control-border, #788f83);
+  border-radius: 7px;
+  background: var(--rally-paper, #f6f8f6);
+  color: var(--rally-ink, #20352d);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.web-player-profile-warm {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #d8bc8a;
+  background: var(--rally-warm-bg, #f7efdd);
+  color: var(--rally-warm-ink, #6e4e1c);
+}
+
+.web-player-conflict-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rally-danger-line, #c26a62);
+  border-radius: 8px;
+  background: var(--rally-danger-bg, #fdf1ef);
+  color: var(--rally-danger, #a83b32);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.web-player-conflict-box p {
+  margin: 0;
+}
+
+@media (max-width: 480px) {
+  .web-player-rubbers-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .web-migration-options {
   display: grid;
   gap: 8px;

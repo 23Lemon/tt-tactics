@@ -52,5 +52,7 @@ export const routines = sqliteTable("routines", {
 export const playerPreferences = sqliteTable("player_preferences", {
   owner: text("owner").primaryKey(),
   groups: text("receive_groups", { mode: "json" }).$type<string[]>().notNull(),
+  defaultMyHand: text("default_my_hand", { enum: ["right", "left"] }).notNull().default("right"),
+  defaultRubbers: text("default_rubbers", { mode: "json" }).$type<Record<string, Record<string, string>>>().notNull().default({}),
   revision: integer("revision").notNull(),
 });

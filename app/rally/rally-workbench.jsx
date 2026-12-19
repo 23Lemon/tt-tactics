@@ -7,6 +7,7 @@ import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
+import { extractMyDefaults, formatMyDefaultsSummary, mergeDefaultRubbersForMe, sameMyDefaults } from '../../lib/table-tennis/preferences.mjs'
 import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import { usePreferences } from '../use-preferences.js'
@@ -465,11 +466,36 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   </Modal>
 }
 
+function applyMyDefaultsToDraft(draft, myDefaults) {
+  const nextRubbers = mergeDefaultRubbersForMe(draft.rubbers, myDefaults.rubbers) ?? draft.rubbers
+  if (draft.myHand === myDefaults.myHand &&
+    (draft.rubbers?.me?.fh ?? 'inverted') === (nextRubbers.me?.fh ?? 'inverted') &&
+    (draft.rubbers?.me?.bh ?? 'inverted') === (nextRubbers.me?.bh ?? 'inverted')) {
+    return draft
+  }
+  return { ...draft, myHand: myDefaults.myHand, rubbers: nextRubbers }
+}
+
 function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, close }) {
   const [groups, setGroups] = useState(null)
+  const [defaultFeedback, setDefaultFeedback] = useState(null)
   const selectedGroups = checkedReceiveGroups(groups ?? preferences.snapshot?.groups)
   const availableGroups = availableReceiveGroups(draft)
   const checkedCount = availableGroups.filter(([id]) => selectedGroups.includes(id)).length
+  const myCurrentProfile = {
+    myHand: draft.myHand,
+    rubbers: { me: { fh: rubberFor(draft, 'me', 'fh'), bh: rubberFor(draft, 'me', 'bh') } },
+  }
+  const matchesDefault = Boolean(preferences.snapshot) && sameMyDefaults(myCurrentProfile, preferences.snapshot)
+  const activeConflict = preferences.conflict || preferences.snapshot?.conflict || null
+  const scopeLabel = activeConflict
+    ? '版本冲突'
+    : preferences.snapshot?.pendingSync
+      ? '离线待同步'
+      : preferences.snapshot?.account
+        ? '账号云端同步'
+        : (storageCopy?.playerDefaultsScope ?? (signIn ? '本机暂存（未登录）' : '本机浏览器保存'))
+
   function toggleGroup(key) {
     setGroups(old => {
       const current = checkedReceiveGroups(old ?? preferences.snapshot?.groups)
@@ -477,10 +503,39 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
       return availableGroups.some(([id]) => next.includes(id)) ? next : [noReceiveGroups]
     })
   }
+
+  async function saveAsMyDefaults() {
+    if (!preferences.snapshot || preferences.busy || activeConflict) return
+    setDefaultFeedback(null)
+    const saved = await preferences.save(preferences.snapshot, {
+      defaultMyHand: draft.myHand,
+      defaultRubbers: myCurrentProfile.rubbers,
+    })
+    if (saved) {
+      setDefaultFeedback(saved.pendingSync
+        ? { tone: 'warm', text: '当前离线，已保存在本机并立即生效，联网后自动同步到云端。' }
+        : { tone: 'ok', text: saved.account ? '已保存为账号个人默认，新建或切换空白套路自动使用。' : '已保存为本机个人默认，新建或切换空白套路自动使用。' })
+    }
+  }
+
+  async function handleResolveConflict(strategy) {
+    setDefaultFeedback(null)
+    const resolved = await preferences.resolveConflict(strategy)
+    if (resolved) {
+      setDefaultFeedback({
+        tone: 'ok',
+        text: strategy === 'keep_remote' ? '已采用云端最新个人默认设置。' : '已用本地修改覆盖云端默认设置。',
+      })
+    }
+  }
+
   return <Modal title="双方设置" close={close}>
     <div className="rally-settings-form">
       {['me', 'opponent'].map(actor => <fieldset className="rally-player-settings" key={actor}>
         <legend>{roleName(actor)}</legend>
+        <p className="rally-player-scope-note">{actor === 'me'
+          ? '此处修改仅影响当前套路。'
+          : '对手设置仅影响当前套路。'}</p>
         <Segments label={roleName(actor) + '持拍手'} values={{ right: '右手', left: '左手' }} value={playerHand(actor, draft)}
           onChange={value => onHands(actor === 'me' ? { myHand: value } : { hand: value })}/>
         <div className="rally-rubber-fields">{[['fh', '正手'], ['bh', '反手']].map(([face, label]) => {
@@ -490,6 +545,27 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
             {Object.entries(RUBBERS).map(([id, info]) => <option key={id} value={id}>{info.name}</option>)}
           </select><ChevronDown size={14} aria-hidden="true"/></span>{RUBBERS[rubber].description && <small>{RUBBERS[rubber].description}</small>}</label>
         })}</div>
+        {actor === 'me' && <div className="rally-player-defaults-bar" data-testid="workbench-player-defaults">
+          <div className="rally-player-defaults-meta">
+            <span className="rally-player-defaults-badge" data-tone={activeConflict ? 'danger' : preferences.snapshot?.pendingSync ? 'warm' : undefined}>{scopeLabel}</span>
+            <span className="rally-player-defaults-summary">
+              {preferences.snapshot ? `当前默认：${formatMyDefaultsSummary(preferences.snapshot)}` : '正在读取个人默认…'}
+            </span>
+          </div>
+          <button type="button" className="rally-button rally-player-defaults-action"
+            disabled={!preferences.snapshot || preferences.busy || Boolean(activeConflict) || matchesDefault}
+            onClick={saveAsMyDefaults}>
+            {preferences.busy ? '保存中…' : matchesDefault && !activeConflict ? '与当前默认一致' : '保存为我的默认设置'}
+          </button>
+          {defaultFeedback && <p className="rally-player-defaults-feedback" data-tone={defaultFeedback.tone} role="status">{defaultFeedback.text}</p>}
+          {activeConflict && <div className="rally-player-defaults-conflict" role="alert">
+            <p>检测到版本冲突：云端最新为「{formatMyDefaultsSummary(activeConflict.remote)}」。</p>
+            <div className="rally-player-defaults-conflict-actions">
+              <button type="button" className="rally-button" disabled={preferences.busy} onClick={() => handleResolveConflict('keep_remote')}>采用云端最新</button>
+              <button type="button" className="rally-button primary" disabled={preferences.busy} onClick={() => handleResolveConflict('overwrite_remote')}>以本地覆盖云端</button>
+            </div>
+          </div>}
+        </div>}
       </fieldset>)}
       <details open={openRepertoire || undefined}>
         <summary>对手常用解法 · {checkedCount}/{availableGroups.length}</summary>
@@ -505,9 +581,9 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
       </details>
       {storageCopy?.preferencesHint ? <p className="rally-muted">{storageCopy.preferencesHint}</p>
         : signIn && preferences.snapshot && <p className="rally-muted">{preferences.snapshot.account
-          ? '接法偏好随 ChatGPT 账号同步。' : <a href={signIn.href} target="_top">登录 ChatGPT 同步接法偏好</a>}</p>}
+          ? '偏好与个人默认随 ChatGPT 账号同步。' : <a href={signIn.href} target="_top">登录 ChatGPT 同步偏好与个人默认</a>}</p>}
       {preferences.error && <p className="rally-error" role="alert">{preferences.error}</p>}
-      <button className="rally-button primary" type="button" disabled={preferences.busy} onClick={async () => { if (groups === null || await preferences.save(preferences.snapshot, groups)) close() }}>{preferences.busy ? '保存中…' : '完成'}</button>
+      <button className="rally-button primary" type="button" disabled={preferences.busy} onClick={async () => { if (groups === null || await preferences.save(preferences.snapshot, { groups })) close() }}>{preferences.busy ? '保存中…' : '完成'}</button>
     </div>
   </Modal>
 }
@@ -521,6 +597,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   const [signInDraft, setSignInDraft] = useState(null)
   const previousDrafts = useRef(drafts)
   const didRestoreDrafts = useRef(false)
+  const manualPlayerEditRef = useRef({ entry: false, serve: false, receive: false })
   const [stancePreview, setStancePreview] = useState(null)
   const [serveSettingsOpen, setServeSettingsOpen] = useState(false)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -587,6 +664,11 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   const routeActionIndex = count - 1
   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
   const preferences = usePreferences(dialog === 'players', !signIn && !preferencesAdapter, preferencesAdapter)
+  const myDefaults = useMemo(() => extractMyDefaults(preferences.snapshot), [preferences.snapshot])
+  const createBlankDraft = useCallback(
+    targetMode => createDraft(targetMode, myDefaults.myHand, 'right', myDefaults.rubbers),
+    [myDefaults.myHand, myDefaults.rubbers],
+  )
   const pickedGroups = preferences.snapshot?.groups || EMPTY_GROUPS
   const availableGroups = useMemo(() => availableReceiveGroups(draft), [draft])
   const selectedGroups = useMemo(() => checkedReceiveGroups(preferences.snapshot?.groups), [preferences.snapshot?.groups])
@@ -688,6 +770,32 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     }
     previousDrafts.current = drafts
   }, [draftStorageReady, draftStore, drafts])
+
+  useEffect(() => {
+    if (!draftStorageReady || !preferences.loaded) return
+    setEntry(previous => {
+      if (!previous || previous.draft.saved || hasDraftWork(previous.draft) || manualPlayerEditRef.current.entry) {
+        return previous
+      }
+      const nextDraft = applyMyDefaultsToDraft(previous.draft, myDefaults)
+      return nextDraft === previous.draft ? previous : { ...previous, draft: nextDraft }
+    })
+    setDrafts(old => {
+      let changed = false
+      const next = { ...old }
+      for (const key of draftModes) {
+        const current = old[key]
+        if (!current.saved && !hasDraftWork(current) && !manualPlayerEditRef.current[key]) {
+          const updated = applyMyDefaultsToDraft(current, myDefaults)
+          if (updated !== current) {
+            next[key] = updated
+            changed = true
+          }
+        }
+      }
+      return changed ? next : old
+    })
+  }, [draftStorageReady, preferences.loaded, myDefaults])
 
   function finishSignInDraft(useVisitorDraft) {
     if (useVisitorDraft) openSignInDraft(signInDraft)
@@ -844,27 +952,39 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
       return
     }
     if (value === mode) return
-    if (!hasDraftWork(drafts[value])) fromNotebook.current[value] = fromNotebook.current[mode]
+    if (!hasDraftWork(drafts[value])) {
+      fromNotebook.current[value] = fromNotebook.current[mode]
+      if (!drafts[value].saved && !manualPlayerEditRef.current[value]) {
+        setDrafts(old => {
+          const target = old[value]
+          if (target.saved || hasDraftWork(target) || manualPlayerEditRef.current[value]) return old
+          const next = applyMyDefaultsToDraft(target, myDefaults)
+          return next === target ? old : { ...old, [value]: next }
+        })
+      }
+    }
     focusActiveStep.current = true
     activateMode(value)
   }
 
   function changeHands(patch) {
     if (entry) {
+      if (Object.hasOwn(patch, 'myHand')) manualPlayerEditRef.current.entry = true
       setEntry(previous => ({ ...previous, draft: setHands(previous.draft, patch) }))
     } else {
-      setDrafts(old => Object.fromEntries(Object.entries(old).map(([key, value]) =>
-        [key, setHands(value, key === mode ? patch : Object.hasOwn(patch, 'myHand') ? { myHand: patch.myHand } : {})])))
+      if (Object.hasOwn(patch, 'myHand')) manualPlayerEditRef.current[mode] = true
+      setDrafts(old => ({ ...old, [mode]: setHands(old[mode], patch) }))
     }
     setServePart(null)
   }
 
   function changeRubber(actor, face, id) {
     if (entry) {
+      if (actor === 'me') manualPlayerEditRef.current.entry = true
       setEntry(previous => ({ ...previous, draft: setRubber(previous.draft, actor, face, id) }))
     } else {
-      setDrafts(old => Object.fromEntries(Object.entries(old).map(([key, value]) =>
-        [key, key === mode || actor === 'me' ? setRubber(value, actor, face, id) : value])))
+      if (actor === 'me') manualPlayerEditRef.current[mode] = true
+      setDrafts(old => ({ ...old, [mode]: setRubber(old[mode], actor, face, id) }))
     }
     setServePart(null)
   }
@@ -898,8 +1018,9 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   }
 
   function showStartingCourt(fromLibrary = false) {
+    manualPlayerEditRef.current.entry = false
     setEntry({
-      draft: createDraft(mode, draft.myHand, draft.hand, draft.rubbers),
+      draft: createBlankDraft(mode),
       fromLibrary,
       canReturn: !entry,
       replacing: true,
@@ -916,15 +1037,8 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
 
   function startRoutine(value) {
     const { myHand, hand, rubbers } = entry.draft
-    const alternateMode = value === 'serve' ? 'receive' : 'serve'
-    setDrafts(old => {
-      const alternate = old[alternateMode]
-      return {
-        [value]: createDraft(value, myHand, hand, rubbers),
-        [alternateMode]: hasDraftWork(alternate)
-          ? alternate : createDraft(alternateMode, myHand, hand, rubbers),
-      }
-    })
+    setDrafts(old => ({ ...old, [value]: createDraft(value, myHand, hand, rubbers) }))
+    manualPlayerEditRef.current[value] = manualPlayerEditRef.current.entry
     fromNotebook.current[value] = Boolean(entry.fromLibrary)
     setReplaceMode(null)
     focusActiveStep.current = true
@@ -955,8 +1069,10 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   }
 
   function savedRoutine(item) {
-    const empty = createDraft(item.mode, item.myHand, item.hand, item.steps[0].rubbers)
+    const empty = createBlankDraft(item.mode)
     const openedFromNotebook = fromNotebook.current[item.mode]
+    manualPlayerEditRef.current[item.mode] = false
+    manualPlayerEditRef.current.entry = false
     setDrafts(old => ({ ...old, [item.mode]: empty }))
     setEntry({ draft: empty })
     setServePart('family')
@@ -1191,7 +1307,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
                   onChoose={choose}
                   onCustom={twiddle => setDialog(twiddle ? 'twiddle' : 'custom')}
                   onRestore={mode === 'serve' && draft.active === 1 && isReceiveFiltered && !activeGroupCount
-                    ? async () => { if (!await preferences.save(preferences.snapshot, [])) openPlayers(true) } : null}
+                    ? async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) } : null}
                   finalRoutes={finalRoutes}
                   preferences={pickedGroups}
                   aiming={Boolean(aiming)}
