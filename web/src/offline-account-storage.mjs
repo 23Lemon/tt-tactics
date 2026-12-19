@@ -1,4 +1,10 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
+import {
+  DEFAULT_MY_HAND,
+  mergeDefaultRubbersForMe,
+  normalizePreferencePatch,
+  normalizePreferenceSnapshot,
+} from "../../lib/table-tennis/preferences.mjs"
 import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from "../../lib/table-tennis/round-review.mjs"
 import { exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import {
@@ -152,7 +158,7 @@ function summarizeQueue(items, { isOffline, lastSyncedAt, lastError } = {}) {
   }
 }
 
-async function computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo) {
+async function computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo, pendingPreferences = null) {
   return sha256Hex(
     canonicalStringify({
       routines: cachedRoutines.map((r) => ({
@@ -169,6 +175,7 @@ async function computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo) 
         round: q.round,
         hasSnapshot: Boolean(q.routineSnapshot),
       })),
+      pendingPreferences,
       rawDrafts: draftsInfo.rawDrafts,
       unreadableCount: draftsInfo.unreadableCount,
     }),
@@ -253,6 +260,59 @@ export function createOfflineAccountStorage({
   let flushAgainRequested = false
   let suppressImmediateCloudAuthCallback = false
   const statusListeners = new Set()
+  const prefListeners = new Set()
+
+  function notifyPreferences(snapshot) {
+    if (disposed) return
+    for (const listener of prefListeners) {
+      try {
+        listener(snapshot)
+      } catch { /* Ignore subscriber errors. */ }
+    }
+  }
+
+  function defaultPreferencesSnapshot() {
+    return {
+      account: expectedAccount,
+      groups: [],
+      revision: 0,
+      defaultMyHand: DEFAULT_MY_HAND,
+      defaultRubbers: {},
+    }
+  }
+
+  function buildEffectivePreferencesSnapshot(cached, pending) {
+    const baseCached =
+      cached && cached.account === expectedAccount
+        ? (normalizePreferenceSnapshot(cached) ?? defaultPreferencesSnapshot())
+        : defaultPreferencesSnapshot()
+    if (!pending || pending.account !== expectedAccount || !pending.values) {
+      return baseCached
+    }
+    if (pending.status === "conflict") {
+      const remote =
+        pending.remoteCurrent && pending.remoteCurrent.account === expectedAccount
+          ? (normalizePreferenceSnapshot(pending.remoteCurrent) ?? baseCached)
+          : baseCached
+      return {
+        ...remote,
+        conflict: {
+          local: { ...remote, ...pending.values },
+          remote,
+          message: pending.message || "其他设备已更新偏好设置，请确认保留云端最新或覆盖云端。",
+        },
+      }
+    }
+    return {
+      account: expectedAccount,
+      groups: Array.isArray(pending.values.groups) ? [...pending.values.groups] : baseCached.groups,
+      revision: Number.isSafeInteger(pending.baseRevision) ? pending.baseRevision : baseCached.revision,
+      defaultMyHand: pending.values.defaultMyHand ?? baseCached.defaultMyHand,
+      defaultRubbers: pending.values.defaultRubbers === undefined ? baseCached.defaultRubbers
+        : mergeDefaultRubbersForMe(baseCached.defaultRubbers, pending.values.defaultRubbers),
+      pendingSync: true,
+    }
+  }
 
   function assertActive() {
     if (!disposed && !cloud.isDisposed?.()) return
@@ -305,15 +365,28 @@ export function createOfflineAccountStorage({
   async function emitSyncState() {
     if (disposed) return null
     try {
-      const [items, syncMeta] = await Promise.all([
+      const [items, syncMeta, pendingPrefs] = await Promise.all([
         backend.listQueue(),
         backend.readMeta("syncState").catch(() => null),
+        backend.readMeta("pendingPreferences").catch(() => null),
       ])
       if (disposed) return null
       if (syncMeta?.lastSyncedAt && (!lastSyncedAt || syncMeta.lastSyncedAt > lastSyncedAt)) {
         lastSyncedAt = syncMeta.lastSyncedAt
       }
-      const summary = summarizeQueue(items, { isOffline, lastSyncedAt, lastError })
+      const hasPendingPrefs = Boolean(
+        pendingPrefs &&
+          pendingPrefs.account === expectedAccount &&
+          (pendingPrefs.status === "pending" || pendingPrefs.status === "auth_paused"),
+      )
+      const hasPrefsConflict = Boolean(
+        pendingPrefs && pendingPrefs.account === expectedAccount && pendingPrefs.status === "conflict",
+      )
+      const summary = {
+        ...summarizeQueue(items, { isOffline, lastSyncedAt, lastError }),
+        pendingPreferences: hasPendingPrefs,
+        preferencesConflict: hasPrefsConflict,
+      }
       syncStateHandler?.(summary)
       for (const listener of statusListeners) {
         try {
@@ -537,10 +610,14 @@ export function createOfflineAccountStorage({
       }
     }
 
+    const prefsSync = await withAccountWriteLock(() => syncPendingPreferences({ resumeAuthPaused }))
+    if (prefsSync.authBlocked) authBlocked = true
+    if (prefsSync.transientError) transientError = true
+
     const remaining = await backend.listQueue()
     scheduleNextRetry(remaining)
     await emitSyncState()
-    if (uploadedCount > 0 || sourceDeletedCount > 0) {
+    if (uploadedCount > 0 || sourceDeletedCount > 0 || prefsSync.synced) {
       notifyLocalChange()
     }
 
@@ -549,6 +626,8 @@ export function createOfflineAccountStorage({
       failedCount,
       sourceDeletedCount,
       remainingCount: remaining.length,
+      preferencesSynced: Boolean(prefsSync.synced),
+      preferencesConflict: Boolean(prefsSync.conflict),
       authBlocked,
       transientError,
     }
@@ -1064,51 +1143,182 @@ export function createOfflineAccountStorage({
     return result.count
   }
 
-  const preferencesAdapter = {
-    async load() {
-      assertSessionNotKnownExpired()
-      try {
-        const data = await cloud.preferencesAdapter.load()
-        assertActive()
-        isOffline = false
-        await backend.writeMeta("preferences", { ...data, cachedAt: now() })
-        return data
-      } catch (error) {
-        if (disposed || error?.code === "SESSION_DISPOSED" || error?.code === "SESSION_EXPIRED_LOCAL") throw error
-        if (isAuthFailureError(error)) throw error
-        if (!isTransientNetworkError(error)) throw error
-
-        assertSessionNotKnownExpired()
+  async function syncPendingPreferences({ resumeAuthPaused = false } = {}) {
+    if (disposed) return { synced: false, conflict: false, authBlocked: false, transientError: false }
+    const pending = await backend.readMeta("pendingPreferences").catch(() => null)
+    if (!pending || pending.account !== expectedAccount || !pending.values) {
+      return { synced: false, conflict: false, authBlocked: false, transientError: false }
+    }
+    if (pending.status === "conflict") {
+      return { synced: false, conflict: true, authBlocked: false, transientError: false }
+    }
+    if (pending.status === "auth_paused" && !resumeAuthPaused) {
+      return { synced: false, conflict: false, authBlocked: true, transientError: false }
+    }
+    try {
+      const cached = await backend.readMeta("preferences")
+      const base = buildEffectivePreferencesSnapshot(cached, null)
+      const saved = await cloud.preferencesAdapter.write(
+        { ...base, revision: pending.baseRevision },
+        pending.values,
+      )
+      assertActive()
+      isOffline = false
+      await backend.writeMeta("preferences", { ...saved, cachedAt: now() })
+      await backend.writeMeta("pendingPreferences", null)
+      notifyPreferences(saved)
+      return { synced: true, conflict: false, authBlocked: false, transientError: false, snapshot: saved }
+    } catch (error) {
+      if (disposed || error?.code === "SESSION_DISPOSED") {
+        return { synced: false, conflict: false, authBlocked: true, transientError: false }
+      }
+      if (await recordPreferenceConflict(error, pending)) {
+        return { synced: false, conflict: true, authBlocked: false, transientError: false }
+      }
+      if (isAuthFailureError(error)) {
+        await backend.writeMeta("pendingPreferences", { ...pending, status: "auth_paused", updatedAt: now() })
+        return { synced: false, conflict: false, authBlocked: true, transientError: false }
+      }
+      if (isTransientNetworkError(error)) {
         isOffline = true
-        const cached = await backend.readMeta("preferences").catch(() => null)
+        return { synced: false, conflict: false, authBlocked: false, transientError: true }
+      }
+      return { synced: false, conflict: false, authBlocked: false, transientError: false }
+    }
+  }
+
+  async function recordPreferenceConflict(error, pending) {
+    if (error?.status !== 409 || error.code === "ACCOUNT_MISMATCH" || !error.current) return false
+    const remote = normalizePreferenceSnapshot(error.current)
+    if (!remote || remote.account !== expectedAccount) return false
+    const conflicted = {
+      ...pending,
+      status: "conflict",
+      remoteCurrent: remote,
+      message: error.message,
+      updatedAt: now(),
+    }
+    await backend.writeMeta("preferences", { ...remote, cachedAt: now() })
+    await backend.writeMeta("pendingPreferences", conflicted)
+    notifyPreferences(buildEffectivePreferencesSnapshot(remote, conflicted))
+    return true
+  }
+
+  const preferencesAdapter = {
+    load() {
+      return withAccountWriteLock(async () => {
+        assertSessionNotKnownExpired()
+        const pending = await backend.readMeta("pendingPreferences")
+        try {
+          const data = await cloud.preferencesAdapter.load()
+          assertActive()
+          isOffline = false
+          await backend.writeMeta("preferences", { ...data, cachedAt: now() })
+          if (pending?.status === "pending") {
+            const synced = await syncPendingPreferences()
+            assertActive()
+            await emitSyncState()
+            if (synced.synced) return synced.snapshot
+            return buildEffectivePreferencesSnapshot(data, await backend.readMeta("pendingPreferences"))
+          }
+          return buildEffectivePreferencesSnapshot(data, pending)
+        } catch (error) {
+          if (!isTransientNetworkError(error) || disposed) throw error
+          isOffline = true
+          const cached = await backend.readMeta("preferences")
+          assertActive()
+          return buildEffectivePreferencesSnapshot(cached, pending)
+        }
+      })
+    },
+    write(base, patchOrGroups) {
+      return withAccountWriteLock(async () => {
+        assertSessionNotKnownExpired()
+        if (base?.account !== expectedAccount) throw new Error("账号已切换，请重新打开设置。")
+        const [cached, pending] = await Promise.all([
+          backend.readMeta("preferences"),
+          backend.readMeta("pendingPreferences"),
+        ])
         assertActive()
-        if (cached && cached.account === expectedAccount) {
-          return {
-            account: expectedAccount,
-            groups: Array.isArray(cached.groups) ? cached.groups : [],
-            revision: Number.isSafeInteger(cached.revision) ? cached.revision : 0,
-            defaultMyHand: cached.defaultMyHand ?? "right",
-            defaultHand: cached.defaultHand ?? "right",
-            defaultRubbers: cached.defaultRubbers ?? {},
+        if (pending?.status === "conflict") {
+          return buildEffectivePreferencesSnapshot(cached, pending)
+        }
+        const { changes } = normalizePreferencePatch(base, patchOrGroups)
+        const pendingRecord = {
+          account: expectedAccount,
+          baseRevision: pending?.baseRevision ?? base.revision,
+          values: { ...pending?.values, ...changes },
+          status: "pending",
+          updatedAt: now(),
+        }
+
+        try {
+          const data = await cloud.preferencesAdapter.write(
+            { ...base, revision: pendingRecord.baseRevision },
+            pendingRecord.values,
+          )
+          assertActive()
+          isOffline = false
+          await backend.writeMeta("preferences", { ...data, cachedAt: now() })
+          await backend.writeMeta("pendingPreferences", null)
+          notifyPreferences(data)
+          notifyLocalChange()
+          await emitSyncState()
+          return data
+        } catch (error) {
+          if (disposed || error?.code === "SESSION_DISPOSED") throw error
+          if (await recordPreferenceConflict(error, pendingRecord)) {
+            await emitSyncState()
+            error.current = buildEffectivePreferencesSnapshot(error.current, await backend.readMeta("pendingPreferences"))
+            throw error
+          }
+          if (!isTransientNetworkError(error)) throw error
+          isOffline = true
+          await backend.writeMeta("pendingPreferences", pendingRecord)
+          const effective = buildEffectivePreferencesSnapshot(cached, pendingRecord)
+          notifyPreferences(effective)
+          notifyLocalChange()
+          await emitSyncState()
+          return effective
+        }
+      })
+    },
+    resolveConflict(strategy) {
+      return withAccountWriteLock(async () => {
+        assertSessionNotKnownExpired()
+        const [cached, pending] = await Promise.all([
+          backend.readMeta("preferences"),
+          backend.readMeta("pendingPreferences"),
+        ])
+        assertActive()
+        const remote = buildEffectivePreferencesSnapshot(cached, null)
+        if (pending?.status !== "conflict" || pending.account !== expectedAccount) return remote
+        let accepted = remote
+        if (strategy === "overwrite_remote") {
+          try {
+            accepted = await cloud.preferencesAdapter.write(remote, pending.values)
+          } catch (error) {
+            if (!disposed && await recordPreferenceConflict(error, pending)) {
+              await emitSyncState()
+              error.current = buildEffectivePreferencesSnapshot(error.current, await backend.readMeta("pendingPreferences"))
+            }
+            throw error
           }
         }
-        return { account: expectedAccount, groups: [], revision: 0 }
-      }
-    },
-    async write(base, groups) {
-      assertSessionNotKnownExpired()
-      try {
-        const data = await cloud.preferencesAdapter.write(base, groups)
         assertActive()
-        await backend.writeMeta("preferences", { ...data, cachedAt: now() })
-        return data
-      } catch (error) {
-        if (isTransientNetworkError(error)) {
-          isOffline = true
-          await emitSyncState()
-          throw new Error("当前处于离线状态，对手接法偏好需在联网后保存同步。")
-        }
-        throw error
+        await backend.writeMeta("preferences", { ...accepted, cachedAt: now() })
+        await backend.writeMeta("pendingPreferences", null)
+        notifyPreferences(accepted)
+        notifyLocalChange()
+        await emitSyncState()
+        return accepted
+      })
+    },
+    subscribe(listener) {
+      if (typeof listener !== "function") return () => {}
+      prefListeners.add(listener)
+      return () => {
+        prefListeners.delete(listener)
       }
     },
   }
@@ -1243,9 +1453,10 @@ export function createOfflineAccountStorage({
    * NEVER swallows IndexedDB read failures!
    */
   async function inspectUnsyncedChanges() {
-    const [cachedRoutines, queueItems] = await Promise.all([
+    const [cachedRoutines, queueItems, pendingPreferences] = await Promise.all([
       backend.readRoutines(),
       backend.listQueue(),
+      backend.readMeta("pendingPreferences"),
     ])
     const syncMeta = await backend.readMeta("syncState").catch(() => null)
     const draftsInfo = inspectWebDrafts(expectedAccount, getLocalStorage())
@@ -1264,8 +1475,9 @@ export function createOfflineAccountStorage({
     }
 
     const exportBlockers = buildExportBlockers({ orphanWithoutSnapshotCount, draftsInfo })
+    if (pendingPreferences) exportBlockers.push("套路备份不包含尚未同步的球员设置或接法偏好。请先同步或处理冲突。")
     const queueFingerprint = computeQueueListFingerprint(queueItems)
-    const snapshotHash = await computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo)
+    const snapshotHash = await computeLocalSnapshotHash(cachedRoutines, queueItems, draftsInfo, pendingPreferences ?? null)
 
     return {
       ...syncStatus,
@@ -1274,7 +1486,8 @@ export function createOfflineAccountStorage({
       orphanWithoutSnapshotCount,
       exportBlockers,
       canExportCompletely: exportBlockers.length === 0,
-      hasUnsynced: syncStatus.totalCount > 0 || draftsInfo.hasUnsaved,
+      hasUnsynced: syncStatus.totalCount > 0 || draftsInfo.hasUnsaved || Boolean(pendingPreferences),
+      pendingPreferences: pendingPreferences ?? null,
       queueFingerprint,
       snapshotHash,
     }
@@ -1287,6 +1500,9 @@ export function createOfflineAccountStorage({
    *   incomplete partial drafts, or unreadable drafts exist!
    */
   async function buildFullLocalExportJson() {
+    if (await backend.readMeta("pendingPreferences")) {
+      throw new Error("套路备份不包含待同步的球员设置或接法偏好。请先同步或处理冲突。")
+    }
     let cachedRoutines
     let queueItems
     try {
@@ -1401,6 +1617,7 @@ export function createOfflineAccountStorage({
     syncStateHandler = () => {}
     routineTrashedHandler = () => {}
     statusListeners.clear()
+    prefListeners.clear()
     cloud.dispose?.()
   }
 
@@ -1414,6 +1631,7 @@ export function createOfflineAccountStorage({
   async function purgeLocalAccountDataIfUnchanged({
     expectedQueueFingerprint,
     expectedRawDrafts = {},
+    expectedPendingPreferences = null,
   } = {}) {
     const storage = getLocalStorage()
     return withAccountWriteLock(async () => {
@@ -1425,6 +1643,11 @@ export function createOfflineAccountStorage({
           draftsChanged: true,
           changedModes: preDraftCheck.changedModes,
         }
+      }
+
+      const pending = await backend.readMeta("pendingPreferences")
+      if (canonicalStringify(pending ?? null) !== canonicalStringify(expectedPendingPreferences)) {
+        return { purged: false, preferencesChanged: true }
       }
 
       const idbCheck = await backend.purgeIfQueueMatches(expectedQueueFingerprint)

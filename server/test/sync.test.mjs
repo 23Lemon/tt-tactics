@@ -590,6 +590,23 @@ test("preferences sync with default hands, rubbers, optimistic locking, and acco
     defaultRubbers: { me: { bh: "short" }, opponent: { bh: "longOx" } },
   })
 
+  // Updating only player defaults (without groups) preserves receive groups.
+  const save3 = await jsonRequest(appA, "/api/preferences", "PUT", {
+    account: "account-pref-a",
+    revision: 2,
+    defaultMyHand: "right",
+    defaultRubbers: { me: { fh: "raw", bh: "longSponge" } },
+  })
+  assert.equal(save3.status, 200)
+  assert.deepEqual(await save3.json(), {
+    account: "account-pref-a",
+    groups: ["none"],
+    revision: 3,
+    defaultMyHand: "right",
+    defaultHand: "left",
+    defaultRubbers: { me: { fh: "raw", bh: "longSponge" } },
+  })
+
   // Stale revision returns 409 + latest state without overwriting.
   const staleRes = await jsonRequest(appA, "/api/preferences", "PUT", {
     account: "account-pref-a",
@@ -598,13 +615,13 @@ test("preferences sync with default hands, rubbers, optimistic locking, and acco
   })
   assert.equal(staleRes.status, 409)
   const stalePayload = await staleRes.json()
-  assert.equal(stalePayload.current.revision, 2)
+  assert.equal(stalePayload.current.revision, 3)
   assert.deepEqual(stalePayload.current.groups, ["none"])
 
   // Mismatched account returns 409 + current account state.
   const mismatchRes = await jsonRequest(appA, "/api/preferences", "PUT", {
     account: "account-pref-b",
-    revision: 2,
+    revision: 3,
     groups: ["push"],
   })
   assert.equal(mismatchRes.status, 409)

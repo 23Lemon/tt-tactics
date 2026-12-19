@@ -92,6 +92,12 @@ export async function executeProtectedLogout({
         throw error
       }
       const afterFlush = await offlineStorage.inspectUnsyncedChanges()
+      if (afterFlush.pendingPreferences) {
+        const error = new Error("球员设置或接法偏好仍待同步。请联网重试或在双方设置中处理版本冲突。")
+        error.code = "PREFERENCES_SYNC_INCOMPLETE"
+        error.latestInspection = afterFlush
+        throw error
+      }
       if (afterFlush.sourceDeletedCount > 0) {
         const error = new Error(
           `仍有 ${afterFlush.sourceDeletedCount} 条实战对应的远端套路已删除，无法自动同步。请先在同步队列中恢复或导出备份后再退出。`,
@@ -145,6 +151,7 @@ export async function executeProtectedLogout({
     //    under cross-tab accountWriteLock closes the check-to-purge gap completely!
     const purgeOutcome = await offlineStorage.purgeLocalAccountDataIfUnchanged({
       expectedQueueFingerprint: cleanupBaseline.queueFingerprint,
+      expectedPendingPreferences: cleanupBaseline.pendingPreferences,
       expectedRawDrafts: cleanupBaseline.draftsInfo.rawDrafts,
     })
 

@@ -1,5 +1,9 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
-import { validReceiveGroups } from "../../lib/table-tennis/repertoire.mjs"
+import {
+  isAccountPreference,
+  normalizePreferencePatch,
+  normalizePreferenceSnapshot,
+} from "../../lib/table-tennis/preferences.mjs"
 import { reviewRevision } from "../../lib/table-tennis/round-review.mjs"
 import { exportRoutine, importRoutine } from "../../lib/table-tennis/sharing.mjs"
 
@@ -24,16 +28,6 @@ export function isAuthFailureError(error) {
   if (!error) return false
   if (REAUTH_ONLY_ERROR_CODES.has(error.code)) return false
   return error.status === 401 || error.code === "ACCOUNT_MISMATCH" || error.code === "SESSION_DISPOSED"
-}
-
-function isAccountPreference(data) {
-  return (
-    typeof data?.account === "string" &&
-    Boolean(data.account) &&
-    validReceiveGroups(data.groups) &&
-    Number.isSafeInteger(data.revision) &&
-    data.revision >= 0
-  )
 }
 
 export function createCloudStorage({
@@ -356,16 +350,19 @@ export function createCloudStorage({
         notifyAuthMismatch({ status: 409, code: "ACCOUNT_MISMATCH", expectedAccount })
         throw error
       }
-      return data
+      return normalizePreferenceSnapshot(data)
     },
-    async write(base, groups) {
-      const data = await requestJson(
-        "PUT",
-        { account: expectedAccount, revision: base.revision, groups },
-        "/api/preferences",
-      )
+    async write(base, patchOrGroups) {
+      const normalized = normalizePreferencePatch(base, patchOrGroups)
+      const body = {
+        account: expectedAccount,
+        revision: base.revision,
+        ...normalized.changes,
+        ...(Object.hasOwn(normalized.changes, "defaultRubbers") ? { defaultRubbers: normalized.defaultRubbers } : {}),
+      }
+      const data = await requestJson("PUT", body, "/api/preferences")
       if (!isAccountPreference(data)) throw new Error("未收到偏好保存结果，请重试。")
-      return data
+      return normalizePreferenceSnapshot(data)
     },
   }
 

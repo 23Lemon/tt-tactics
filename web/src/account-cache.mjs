@@ -206,7 +206,8 @@ export function createIndexedDbAccountBackend({
 
     writeMeta(key, value) {
       return runTransaction(ACCOUNT_META_STORE, "readwrite", ({ meta }, { setResult }) => {
-        meta.put({ ...value, key })
+        if (value === null) meta.delete(key)
+        else meta.put({ ...value, key })
         setResult(value)
       })
     },
@@ -534,6 +535,10 @@ export function createMemoryAccountBackendFactory() {
         },
         async writeMeta(key, value) {
           const bucket = getBucket(dbName)
+          if (value === null) {
+            bucket.meta.delete(key)
+            return null
+          }
           const next = { ...structuredClone(value), key }
           bucket.meta.set(key, next)
           return structuredClone(next)

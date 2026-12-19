@@ -1351,6 +1351,89 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   color: var(--rally-muted);
   line-height: 1.5;
 }
+.rally-player-scope-note {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rally-muted);
+}
+.rally-player-defaults-bar {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rally-line);
+  background: color-mix(in srgb, var(--rally-accent) 6%, var(--rally-paper));
+  display: grid;
+  gap: 8px;
+}
+.rally-player-defaults-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.rally-player-defaults-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rally-accent);
+  background: color-mix(in srgb, var(--rally-accent) 14%, transparent);
+}
+.rally-player-defaults-badge[data-tone="warm"] {
+  color: #8a5300;
+  background: rgba(217, 138, 12, 0.16);
+}
+.rally-player-defaults-badge[data-tone="danger"] {
+  color: #9e2a2b;
+  background: rgba(185, 28, 28, 0.14);
+}
+.rally-player-defaults-summary {
+  color: var(--rally-ink);
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rally-player-defaults-action {
+  width: 100%;
+  min-height: 38px;
+  font-size: 13.5px;
+}
+.rally-player-defaults-feedback {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rally-accent);
+}
+.rally-player-defaults-feedback[data-tone="warm"] {
+  color: #8a5300;
+}
+.rally-player-defaults-conflict {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--rally-line);
+  font-size: 12.5px;
+  color: #9e2a2b;
+}
+.rally-player-defaults-conflict p {
+  margin: 0;
+  line-height: 1.45;
+}
+.rally-player-defaults-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rally-player-defaults-conflict-actions button {
+  flex: 1 1 120px;
+  min-height: 36px;
+  font-size: 13px;
+}
 .rally-preferences {
   display: grid;
   grid-template-columns: 1fr 1fr;

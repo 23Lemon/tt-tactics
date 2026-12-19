@@ -320,7 +320,14 @@ export function validatePreferencesPayload(input, { requireRevision = false } = 
   if (hasClientOwnerField(input)) {
     return { ok: false, code: "FORBIDDEN_OWNER", error: "不允许由客户端指定账号归属。" }
   }
-  if (!validReceiveGroups(input.groups)) {
+  const hasGroups = input.groups !== undefined
+  const hasMyHand = input.defaultMyHand !== undefined
+  const hasHand = input.defaultHand !== undefined
+  const hasRubbers = input.defaultRubbers !== undefined
+  if (!hasGroups && !hasMyHand && !hasHand && !hasRubbers) {
+    return { ok: false, code: "INVALID_PREFERENCES", error: "未提供可保存的偏好设置。" }
+  }
+  if (hasGroups && !validReceiveGroups(input.groups)) {
     return { ok: false, code: "INVALID_PREFERENCES", error: "接法偏好分组无效。" }
   }
   if (requireRevision || input.revision !== undefined) {
@@ -331,15 +338,15 @@ export function validatePreferencesPayload(input, { requireRevision = false } = 
   if (input.account !== undefined && (typeof input.account !== "string" || !input.account.trim())) {
     return { ok: false, code: "INVALID_ACCOUNT", error: "账号标识无效。" }
   }
-  if (input.defaultMyHand !== undefined && !HANDS.has(input.defaultMyHand)) {
+  if (hasMyHand && !HANDS.has(input.defaultMyHand)) {
     return { ok: false, code: "INVALID_HAND", error: "默认我方持拍手无效。" }
   }
-  if (input.defaultHand !== undefined && !HANDS.has(input.defaultHand)) {
+  if (hasHand && !HANDS.has(input.defaultHand)) {
     return { ok: false, code: "INVALID_HAND", error: "默认对手持拍手无效。" }
   }
 
   let defaultRubbers
-  if (input.defaultRubbers !== undefined) {
+  if (hasRubbers) {
     defaultRubbers = normalizeRubbers(input.defaultRubbers)
     if (!defaultRubbers) {
       return { ok: false, code: "INVALID_RUBBERS", error: "默认胶皮配置无效。" }
@@ -349,11 +356,11 @@ export function validatePreferencesPayload(input, { requireRevision = false } = 
   return {
     ok: true,
     value: {
-      groups: [...input.groups],
+      ...(hasGroups ? { groups: [...input.groups] } : {}),
       ...(input.revision !== undefined ? { revision: input.revision } : {}),
       ...(input.account !== undefined ? { account: input.account } : {}),
-      ...(input.defaultMyHand !== undefined ? { defaultMyHand: input.defaultMyHand } : {}),
-      ...(input.defaultHand !== undefined ? { defaultHand: input.defaultHand } : {}),
+      ...(hasMyHand ? { defaultMyHand: input.defaultMyHand } : {}),
+      ...(hasHand ? { defaultHand: input.defaultHand } : {}),
       ...(defaultRubbers !== undefined ? { defaultRubbers } : {}),
     },
   }
