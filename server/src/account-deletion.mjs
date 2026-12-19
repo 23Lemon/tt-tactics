@@ -303,7 +303,9 @@ export function createAccountDeletionService({
       exportedAt: new Date(currentTime).toISOString(),
       account: {
         name: user.name ?? "",
+        username: user.username ?? "",
         email: user.email ?? "",
+        emailVerified: Boolean(user.emailVerified),
         createdAt: createdAtMs ? new Date(createdAtMs).toISOString() : null,
         deletion:
           authState.state === "pending"
@@ -437,7 +439,7 @@ export function createAccountDeletionService({
 
     recordSecurityEvent?.(user.id, "account_deletion_requested")
 
-    if (mailer && user.email) {
+    if (mailer && user.email && user.emailVerified) {
       await mailer.send({
         type: "security-alert",
         to: user.email,
@@ -521,7 +523,7 @@ export function createAccountDeletionService({
     )
 
     recordSecurityEvent?.(user.id, "account_deletion_canceled")
-    if (mailer && user.email) {
+    if (mailer && user.email && user.emailVerified) {
       await mailer.send({
         type: "security-alert",
         to: user.email,

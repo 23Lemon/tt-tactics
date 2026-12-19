@@ -458,9 +458,15 @@ export function validateAccountDeletionRequestPayload(input) {
   if (!currentPassword) {
     return { ok: false, code: "CURRENT_PASSWORD_REQUIRED", error: "申请注销账号前必须重新验证当前密码。" }
   }
-  const confirmEmail = typeof input.confirmEmail === "string" ? input.confirmEmail.trim().toLowerCase() : ""
-  if (!confirmEmail) {
-    return { ok: false, code: "CONFIRM_EMAIL_REQUIRED", error: "请输入当前账号邮箱以确认注销。" }
+  const rawConfirm =
+    typeof input.confirmIdentifier === "string" && input.confirmIdentifier.trim()
+      ? input.confirmIdentifier
+      : typeof input.confirmEmail === "string"
+        ? input.confirmEmail
+        : ""
+  const confirmIdentifier = rawConfirm.trim().toLowerCase()
+  if (!confirmIdentifier) {
+    return { ok: false, code: "CONFIRM_EMAIL_REQUIRED", error: "请输入当前账号邮箱或用户名以确认注销。" }
   }
   const reason = typeof input.reason === "string" ? input.reason.trim() : ""
   if (reason.length > 200) {
@@ -473,7 +479,8 @@ export function validateAccountDeletionRequestPayload(input) {
     ok: true,
     value: {
       currentPassword,
-      confirmEmail,
+      confirmEmail: confirmIdentifier,
+      confirmIdentifier,
       reason,
       ...(totpCode ? { totpCode } : {}),
       ...(recoveryCode ? { recoveryCode } : {}),

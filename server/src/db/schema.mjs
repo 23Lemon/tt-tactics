@@ -49,15 +49,22 @@ export const routineImports = sqliteTable(
   (table) => [primaryKey({ columns: [table.owner, table.importId] })],
 )
 
-export const user = sqliteTable("user", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  email: text("email").notNull().unique(),
-  emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
-  image: text("image"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
-})
+export const user = sqliteTable(
+  "user",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    username: text("username"),
+    usernameNormalized: text("username_normalized").unique(),
+    email: text("email").unique(),
+    pendingEmail: text("pending_email"),
+    emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
+    image: text("image"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("user_pending_email_idx").on(table.pendingEmail)],
+)
 
 export const session = sqliteTable(
   "session",

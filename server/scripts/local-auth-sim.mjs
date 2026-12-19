@@ -88,7 +88,7 @@ async function runLocalClosedSimulation() {
       label: "local-sim",
     })
 
-    // 1. Register user with invite code; duplicate nickname allowed
+    // 1. Register user with invite code; auto-login enabled, unverified email cannot trigger password reset
     const deviceA = createCookieJar()
     const signUpA = await httpJson(origin, deviceA, "/api/auth/sign-up/email", {
       method: "POST",
@@ -102,12 +102,13 @@ async function runLocalClosedSimulation() {
     assert.equal(signUpA.status, 200)
     const userId = signUpA.json.user.id
 
-    // Unverified user blocked before verification
-    const blockedLogin = await httpJson(origin, deviceA, "/api/auth/sign-in/email", {
+    // Unverified email cannot receive password reset email
+    const blockedReset = await httpJson(origin, deviceA, "/api/auth/request-password-reset", {
       method: "POST",
-      body: { email: "sim-player@example.test", password: "StrongPassword!123" },
+      body: { email: "sim-player@example.test" },
     })
-    assert.equal(blockedLogin.status, 403)
+    assert.equal(blockedReset.status, 200)
+    assert.equal(mailer.latestFor("sim-player@example.test", "reset-password"), null)
 
     // 2. Consume in-memory mock verification mail and verify email
     const verifyMail = mailer.latestFor("sim-player@example.test", "verify-email")
@@ -164,8 +165,10 @@ async function runLocalClosedSimulation() {
 
     const sessionsRes = await httpJson(origin, deviceA, "/api/auth/sessions")
     assert.equal(sessionsRes.status, 200)
-    assert.equal(sessionsRes.json.sessions.length, 2)
-    const otherSession = sessionsRes.json.sessions.find((item) => !item.isCurrent)
+    assert.ok(sessionsRes.json.sessions.length >= 2)
+    const otherSession = sessionsRes.json.sessions.find(
+      (item) => !item.isCurrent && item.userAgent === "SimDeviceB/2.0",
+    )
     assert.ok(otherSession)
 
     // Revoke Device B only

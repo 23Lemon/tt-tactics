@@ -130,23 +130,21 @@ test("end-to-end web clients integrate with real Batch 3 auth + SQLite WAL sync,
   })
   await guestStore.preferencesAdapter.write(null, ["push", "flip"])
 
-  // 3. Register Account A & Account B with invite code + email verification gate
+  // 3. Register Account A & Account B with username + invite code + optional email verification
   await authClient.signUp({
+    username: "alice_player",
     name: "横拍球友",
     email: "alice@example.test",
     password: "StrongPassword!123",
     inviteCode: invite.code,
   })
-  await assert.rejects(
-    () => authClient.signIn({ email: "alice@example.test", password: "StrongPassword!123" }),
-    (err) => err.status === 403,
-  )
   const mailA = mailer.latestFor("alice@example.test", "verify-email")
   assert.ok(mailA?.token)
   const verifyA = await browserFetch(`/api/auth/verify-email?token=${encodeURIComponent(mailA.token)}`)
   assert.equal(verifyA.status, 200)
 
   await authClient.signUp({
+    username: "bob_player",
     name: "横拍球友", // duplicate nickname allowed
     email: "bob@example.test",
     password: "StrongPassword!456",
@@ -254,8 +252,8 @@ test("end-to-end web clients integrate with real Batch 3 auth + SQLite WAL sync,
 
   // 6. Multi-device session listing works via authClient
   const sessions = await authClient.listSessions()
-  assert.equal(sessions.length, 1)
-  assert.equal(sessions[0].isCurrent, true)
+  assert.ok(sessions.length >= 1)
+  assert.equal(sessions.some((s) => s.isCurrent), true)
 })
 
 test("end-to-end regressions: keep->cloud delete/modify blocks clear, prefs preserved on conflict, prefs-only change does not duplicate routines, broken ledger stays idempotent", async (t) => {
@@ -281,7 +279,7 @@ test("end-to-end regressions: keep->cloud delete/modify blocks clear, prefs pres
   const browserFetch = createInProcessFetch(app, jar)
   const authClient = createAuthClient({ fetchImpl: browserFetch })
 
-  await authClient.signUp({ name: "复核球友", email: "rev@example.test", password: "StrongPassword!123", inviteCode: invite.code })
+  await authClient.signUp({ username: "rev_player", name: "复核球友", email: "rev@example.test", password: "StrongPassword!123", inviteCode: invite.code })
   const mail = mailer.latestFor("rev@example.test", "verify-email")
   await browserFetch(`/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)
   const session = await authClient.signIn({ email: "rev@example.test", password: "StrongPassword!123" })

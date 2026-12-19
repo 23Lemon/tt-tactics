@@ -814,7 +814,7 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
       headers: { Accept: "text/html", "Sec-Fetch-Site": "cross-site" },
     })
     assert.equal(verifyRes.status, 302)
-    assert.equal(verifyRes.headers.get("location"), `${PROD_ORIGIN}/?authAction=verify-email&status=success`)
+    assert.equal(verifyRes.headers.get("location"), `${PROD_ORIGIN}/?authAction=verify-email&status=success&session=established`)
 
     const replayVerify = await prodReq(`${verifyParsed.pathname}${verifyParsed.search}`, {
       headers: { Accept: "text/html" },

@@ -34,7 +34,7 @@ LABEL org.opencontainers.image.title="tt-tactics-server" \
 RUN test "${APP_UID}" -ne 0 && test "${APP_GID}" -ne 0 \
   && if [ "$(id -g node)" != "${APP_GID}" ]; then groupmod -g "${APP_GID}" node; fi \
   && if [ "$(id -u node)" != "${APP_UID}" ]; then usermod -u "${APP_UID}" -g "${APP_GID}" node; fi \
-  && mkdir -p /app/lib/table-tennis /app/server/data /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status \
+  && mkdir -p /app/lib/table-tennis /app/lib/auth /app/server/data /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status \
   && chown -R node:node /app /srv/tt-tactics \
   && chmod 0750 /srv/tt-tactics /srv/tt-tactics/data /srv/tt-tactics/backups /srv/tt-tactics/backup-status
 
@@ -44,6 +44,7 @@ COPY --chown=node:node server/package.json server/package-lock.json ./
 COPY --chown=node:node server/drizzle ./drizzle
 COPY --chown=node:node server/src ./src
 COPY --chown=node:node server/scripts ./scripts
+COPY --chown=node:node lib/auth/username.mjs /app/lib/auth/username.mjs
 COPY --chown=node:node lib/table-tennis/catalog.mjs /app/lib/table-tennis/catalog.mjs
 COPY --chown=node:node lib/table-tennis/contact-windows.mjs /app/lib/table-tennis/contact-windows.mjs
 COPY --chown=node:node lib/table-tennis/in-play-decision.mjs /app/lib/table-tennis/in-play-decision.mjs

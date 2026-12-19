@@ -42,7 +42,19 @@ export function openDatabase({
     const db = drizzle(sqlite, { schema })
 
     const runMigrate = () => {
-      migrate(db, { migrationsFolder })
+      // Disable foreign_keys outside the migration transaction so SQLite table rebuilds
+      // (e.g. 0005 making user.email nullable) never trigger ON DELETE CASCADE on child tables,
+      // then re-enable and run PRAGMA foreign_key_check immediately afterward.
+      sqlite.pragma("foreign_keys = OFF")
+      try {
+        migrate(db, { migrationsFolder })
+      } finally {
+        sqlite.pragma("foreign_keys = ON")
+      }
+      const fkViolations = sqlite.pragma("foreign_key_check")
+      if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+        throw new Error(`SQLite foreign_key_check failed after migration (${fkViolations.length} violations).`)
+      }
     }
 
     if (runMigrations) {

@@ -1,6 +1,47 @@
+const LOCALIZED_ERROR_BY_CODE = {
+  INVALID_CREDENTIALS: "用户名/邮箱或密码错误，请检查输入是否正确。",
+  INVALID_EMAIL_OR_PASSWORD: "用户名/邮箱或密码错误，请检查输入是否正确。",
+  INVALID_USERNAME_OR_PASSWORD: "用户名/邮箱或密码错误，请检查输入是否正确。",
+  EMAIL_NOT_VERIFIED: "邮箱尚未验证，请先验证邮箱后再执行此操作。",
+  USERNAME_TAKEN: "该用户名已被使用，请换一个用户名。",
+  USERNAME_RESERVED: "该用户名为系统保留名称，请换一个用户名。",
+  USERNAME_TOO_SHORT: "用户名至少需要 2 个字符。",
+  USERNAME_TOO_LONG: "用户名最多 24 个字符。",
+  USERNAME_INVALID_CHARS: "用户名仅支持中文、英文字母、数字、下划线（_）和短横线（-）。",
+  USERNAME_IMMUTABLE: "用户名设置后不可修改。",
+  EMAIL_ALREADY_IN_USE: "该邮箱已被其他账号绑定验证，请更换其他邮箱或直接登录。",
+  USER_ALREADY_EXISTS: "该账号已存在，请直接登录或更换用户名/邮箱。",
+  PASSWORD_MISMATCH: "两次输入的密码不一致，请重新确认。",
+  INVALID_PASSWORD: "密码格式不正确或当前密码错误（密码长度须为 8 至 128 位）。",
+  CURRENT_PASSWORD_REQUIRED: "请先输入当前登录密码。",
+  RATE_LIMITED: "操作过于频繁，请稍后再试。",
+  INVITE_RATE_LIMITED: "邀请码校验失败次数过多，请稍后再试。",
+  REGISTRATION_CLOSED: "当前暂停新用户注册。",
+  ACCOUNT_DISABLED: "该账号已被管理员停用，暂时无法登录。",
+  ACCOUNT_DELETED: "该账号已注销并彻底清理，无法登录。",
+  TOKEN_ALREADY_USED: "该链接或令牌已使用，请重新发起。",
+  TOKEN_EXPIRED: "该链接或令牌已过期，请重新发起。",
+  INVALID_TOKEN: "链接或重置令牌无效或已过期，请重新发起。",
+  EMAIL_NOT_BOUND: "当前账号尚未绑定已验证邮箱，请先在设置中绑定并验证邮箱。",
+}
+
 function parseErrorMessage(payload, fallback) {
+  const code = typeof payload?.code === "string" ? payload.code.trim() : ""
   if (typeof payload?.error === "string" && payload.error.trim()) return payload.error.trim()
-  if (typeof payload?.message === "string" && payload.message.trim()) return payload.message.trim()
+  if (typeof payload?.message === "string" && payload.message.trim() && /[\u4e00-\u9fff]/.test(payload.message)) {
+    return payload.message.trim()
+  }
+  if (code && LOCALIZED_ERROR_BY_CODE[code]) return LOCALIZED_ERROR_BY_CODE[code]
+  if (typeof payload?.message === "string" && payload.message.trim()) {
+    const raw = payload.message.trim()
+    if (/^invalid email or password$/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.INVALID_CREDENTIALS
+    if (/^email not verified$/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.EMAIL_NOT_VERIFIED
+    if (/^invalid password$/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.INVALID_PASSWORD
+    if (/^invalid token$/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.INVALID_TOKEN
+    if (/^token expired$/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.TOKEN_EXPIRED
+    if (/user already exists/i.test(raw)) return LOCALIZED_ERROR_BY_CODE.USER_ALREADY_EXISTS
+    return raw
+  }
   return fallback
 }
 
@@ -11,8 +52,27 @@ function makeAuthError(status, payload, fallback) {
   return error
 }
 
+function normalizeUserPayload(rawUser) {
+  if (!rawUser || typeof rawUser !== "object") return null
+  return {
+    id: rawUser.id,
+    name: rawUser.name ?? "",
+    username: typeof rawUser.username === "string" && rawUser.username.trim() ? rawUser.username.trim() : "",
+    email: typeof rawUser.email === "string" && rawUser.email.trim() ? rawUser.email.trim() : "",
+    pendingEmail:
+      typeof rawUser.pendingEmail === "string" && rawUser.pendingEmail.trim()
+        ? rawUser.pendingEmail.trim()
+        : "",
+    emailVerified: Boolean(rawUser.emailVerified),
+  }
+}
+
 export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
-  async function requestJson(path, { method = "GET", body, headers: extraHeaders } = {}, fallbackError = "请求失败，请稍后重试。") {
+  async function requestJson(
+    path,
+    { method = "GET", body, headers: extraHeaders } = {},
+    fallbackError = "请求失败，请稍后重试。",
+  ) {
     let response
     const headers = {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -95,17 +155,9 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     if (!data?.user?.id || !data?.session?.id) {
       return { status: "guest", user: null, session: null, accountDeletion: null }
     }
-    if (data.user.emailVerified !== true) {
-      return { status: "unverified", user: data.user, session: null, accountDeletion: null }
-    }
     return {
       status: "authenticated",
-      user: {
-        id: data.user.id,
-        name: data.user.name ?? "",
-        email: data.user.email ?? "",
-        emailVerified: true,
-      },
+      user: normalizeUserPayload(data.user),
       session: {
         id: data.session.id,
         expiresAt: data.session.expiresAt,
@@ -114,36 +166,100 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     }
   }
 
-  async function signIn({ email, password }) {
+  async function signIn({ identifier, email, password }) {
+    const rawIdentifier = typeof identifier === "string" ? identifier : typeof email === "string" ? email : ""
     await requestJson(
-      "/api/auth/sign-in/email",
-      { method: "POST", body: { email: email.trim(), password } },
-      "登录失败，请检查邮箱、密码或是否已完成邮箱验证。",
+      "/api/auth/sign-in/identifier",
+      { method: "POST", body: { identifier: rawIdentifier.trim(), password } },
+      "登录失败，请检查用户名/邮箱和密码是否正确。",
     )
     const state = await getSession()
     if (state.status !== "authenticated") {
-      const error = new Error("请先完成邮箱验证后再登录启用云端同步。")
-      error.status = 403
-      error.code = "EMAIL_NOT_VERIFIED"
+      const error = new Error("未能建立登录会话，请重试。")
+      error.status = 401
+      error.code = "SESSION_UNAVAILABLE"
       throw error
     }
     return state
   }
 
-  async function signUp({ name, email, password, inviteCode }) {
+  async function signUp({ username, password, confirmPassword, inviteCode, email, name }) {
+    const trimmedEmail = typeof email === "string" ? email.trim() : ""
+    const trimmedInvite = typeof inviteCode === "string" ? inviteCode.trim() : ""
+    const trimmedName = typeof name === "string" ? name.trim() : ""
     const body = {
-      name: name.trim(),
-      email: email.trim(),
+      username: typeof username === "string" ? username.trim() : "",
       password,
-      ...(inviteCode?.trim() ? { inviteCode: inviteCode.trim() } : {}),
+      ...(confirmPassword !== undefined ? { confirmPassword } : {}),
+      ...(trimmedEmail ? { email: trimmedEmail } : {}),
+      ...(trimmedInvite ? { inviteCode: trimmedInvite } : {}),
+      ...(trimmedName ? { name: trimmedName } : {}),
     }
-    return requestJson("/api/auth/sign-up/email", { method: "POST", body }, "注册失败，请检查表单信息与邀请码。")
+    const payload = await requestJson(
+      "/api/auth/sign-up/username",
+      { method: "POST", body },
+      "注册失败，请检查表单信息与邀请码。",
+    )
+    const sessionState = await getSession()
+    return {
+      ...payload,
+      sessionState,
+    }
   }
 
-  async function sendVerificationEmail(email) {
+  async function setUsername(username) {
+    return requestJson(
+      "/api/auth/set-username",
+      { method: "POST", body: { username: typeof username === "string" ? username.trim() : "" } },
+      "设置用户名失败，请检查用户名格式。",
+    )
+  }
+
+  async function bindEmail(input, passwordArg) {
+    const email = typeof input === "object" && input !== null ? input.email : input
+    const currentPassword =
+      typeof input === "object" && input !== null ? input.currentPassword : passwordArg
+    return requestJson(
+      "/api/auth/bind-email",
+      {
+        method: "POST",
+        body: {
+          email: typeof email === "string" ? email.trim() : "",
+          currentPassword: typeof currentPassword === "string" ? currentPassword : "",
+        },
+      },
+      "绑定邮箱失败，请检查当前密码与邮箱格式。",
+    )
+  }
+
+  async function updateProfile({ name }) {
+    return requestJson(
+      "/api/auth/update-user",
+      { method: "POST", body: { name: typeof name === "string" ? name.trim() : "" } },
+      "更新昵称失败，请重试。",
+    )
+  }
+
+  async function changeEmail({ currentPassword, newEmail }) {
+    return requestJson(
+      "/api/auth/change-email",
+      { method: "POST", body: { currentPassword, newEmail: typeof newEmail === "string" ? newEmail.trim() : "" } },
+      "发起换绑邮箱失败，请检查当前密码与新邮箱。",
+    )
+  }
+
+  async function changePassword({ currentPassword, newPassword, revokeOtherSessions = true }) {
+    return requestJson(
+      "/api/auth/change-password",
+      { method: "POST", body: { currentPassword, newPassword, revokeOtherSessions } },
+      "修改密码失败，请检查当前密码与新密码。",
+    )
+  }
+
+  async function sendVerificationEmail(email = "") {
     return requestJson(
       "/api/auth/send-verification-email",
-      { method: "POST", body: { email: email.trim() } },
+      { method: "POST", body: { email: typeof email === "string" ? email.trim() : "" } },
       "无法重发验证邮件，请稍后重试。",
     )
   }
@@ -151,7 +267,7 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
   async function requestPasswordReset(email) {
     return requestJson(
       "/api/auth/request-password-reset",
-      { method: "POST", body: { email: email.trim() } },
+      { method: "POST", body: { email: typeof email === "string" ? email.trim() : "" } },
       "无法发起密码重置，请稍后重试。",
     )
   }
@@ -189,6 +305,11 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     getSession,
     signIn,
     signUp,
+    setUsername,
+    bindEmail,
+    updateProfile,
+    changeEmail,
+    changePassword,
     sendVerificationEmail,
     requestPasswordReset,
     resetPassword,

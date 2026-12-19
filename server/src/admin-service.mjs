@@ -42,6 +42,7 @@ const SITE_SETTING_REGISTRATION_MODE = "registration_mode"
 
 export function maskEmailAddress(email) {
   const raw = String(email ?? "").trim()
+  if (!raw) return ""
   const at = raw.indexOf("@")
   if (at <= 0) return "***"
   const local = raw.slice(0, at)
@@ -255,6 +256,7 @@ export function createAdminService({
     return {
       id: userRow.id,
       name: userRow.name ?? "",
+      username: userRow.username ?? "",
       emailMasked: maskEmailAddress(userRow.email),
       emailVerified: Boolean(userRow.emailVerified),
       isAdmin: authService.adminAuth.isConfiguredAdmin(userRow.id),
@@ -279,7 +281,7 @@ export function createAdminService({
     const sqlite = db.$client
     const userRows = sqlite
       .prepare(
-        `SELECT id, name, email, email_verified AS emailVerified, created_at AS createdAt
+        `SELECT id, name, username, email, email_verified AS emailVerified, created_at AS createdAt
          FROM user
          ORDER BY created_at DESC, id DESC`,
       )
@@ -338,8 +340,9 @@ export function createAdminService({
       if (normalizedQuery) {
         const matchesId = row.id.toLowerCase().includes(normalizedQuery)
         const matchesName = String(row.name ?? "").toLowerCase().includes(normalizedQuery)
+        const matchesUsername = String(row.username ?? "").toLowerCase().includes(normalizedQuery)
         const matchesEmail = String(row.email ?? "").toLowerCase().includes(normalizedQuery)
-        if (!matchesId && !matchesName && !matchesEmail) continue
+        if (!matchesId && !matchesName && !matchesUsername && !matchesEmail) continue
       }
 
       if (normalizedFilter === "active" && sanitized.status !== "active") continue
@@ -484,7 +487,7 @@ export function createAdminService({
     )
 
     authService.recordSecurityEvent(normalizedTarget, "account_disabled")
-    if (authService.mailer && targetRow.email) {
+    if (authService.mailer && targetRow.email && targetRow.emailVerified) {
       await authService.mailer.send({
         type: "security-alert",
         to: targetRow.email,
@@ -519,6 +522,7 @@ export function createAdminService({
       .select({
         id: userTable.id,
         email: userTable.email,
+        emailVerified: userTable.emailVerified,
       })
       .from(userTable)
       .where(eq(userTable.id, normalizedTarget))
@@ -587,7 +591,7 @@ export function createAdminService({
     )
 
     authService.recordSecurityEvent(normalizedTarget, "account_enabled")
-    if (authService.mailer && targetRow.email) {
+    if (authService.mailer && targetRow.email && targetRow.emailVerified) {
       await authService.mailer.send({
         type: "security-alert",
         to: targetRow.email,

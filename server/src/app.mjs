@@ -39,6 +39,10 @@ const FORBIDDEN_AUTH_INPUT_FIELDS = new Set([
   "admin",
   "emailVerified",
   "email_verified",
+  "usernameNormalized",
+  "username_normalized",
+  "pendingEmail",
+  "pending_email",
   "owner",
   "ownerId",
   "owner_id",
@@ -487,18 +491,24 @@ function wrapBetterAuthResponse(response, extraCookies = []) {
 }
 
 function resolveAuthRateLimitRule(pathname, method) {
-  if (pathname === "/api/auth/sign-up/email" && method === "POST") return "signUp"
-  if (pathname === "/api/auth/sign-in/email" && method === "POST") return "signIn"
+  if ((pathname === "/api/auth/sign-up/email" || pathname === "/api/auth/sign-up/username") && method === "POST") {
+    return "signUp"
+  }
+  if ((pathname === "/api/auth/sign-in/email" || pathname === "/api/auth/sign-in/identifier") && method === "POST") {
+    return "signIn"
+  }
   if (pathname === "/api/auth/request-password-reset" && method === "POST") return "passwordResetRequest"
   if (pathname === "/api/auth/reset-password" && method === "POST") return "passwordReset"
   if (
-    (pathname === "/api/auth/send-verification-email" && method === "POST") ||
+    ((pathname === "/api/auth/send-verification-email" || pathname === "/api/auth/bind-email") && method === "POST") ||
     (pathname === "/api/auth/verify-email" && method === "GET")
   ) {
     return "emailVerification"
   }
   if (
-    (pathname === "/api/auth/change-email" || pathname === "/api/auth/change-password") &&
+    (pathname === "/api/auth/change-email" ||
+      pathname === "/api/auth/change-password" ||
+      pathname === "/api/auth/set-username") &&
     method === "POST"
   ) {
     return "accountSecurity"
@@ -760,14 +770,6 @@ export function createApp({
     if (!resolved.session || !resolved.user) {
       return { ok: false, status: 401, error: "请先登录后再访问此接口。" }
     }
-    if (resolved.user.emailVerified !== true) {
-      return {
-        ok: false,
-        status: 403,
-        code: "EMAIL_NOT_VERIFIED",
-        error: "请先完成邮箱验证后再使用云端同步。",
-      }
-    }
     return { ok: true, session: resolved.session, user: resolved.user }
   }
 
@@ -794,6 +796,22 @@ export function createApp({
       return c.json({ error: "请求过于频繁，请稍后再试。", code: "RATE_LIMITED" }, 429)
     }
     return null
+  }
+
+  function checkAccountScopedRateLimit(ruleName, accountKey) {
+    if (!authService || !ruleName || typeof accountKey !== "string" || !accountKey) return { ok: true }
+    const keyHash = sha256Hex(accountKey).slice(0, 16)
+    const result = authService.rateLimiter.consume(ruleName, `acct-scope:${keyHash}`)
+    if (!result.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        error: "请求过于频繁，请稍后再试。",
+        retryAfterSeconds: result.retryAfterSeconds,
+      }
+    }
+    return { ok: true }
   }
 
   function checkInviteGuessRateLimit(c) {
@@ -854,6 +872,98 @@ export function createApp({
     const rateLimited = applyRateLimit(c, rateRule)
     if (rateLimited) return rateLimited
 
+    // Sign-up with username + optional email, invite-code enforcement & auto-login
+    if (pathname === "/api/auth/sign-up/username" && method === "POST") {
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      if (hasForbiddenAuthField(body.data)) {
+        return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
+      }
+
+      const registrationMode = authService.getRegistrationMode()
+      if (registrationMode === "closed") {
+        return c.json({ error: "当前暂停新用户注册。", code: "REGISTRATION_CLOSED" }, 403)
+      }
+
+      const { inviteCode, ...forwardPayload } = body.data
+      if (typeof forwardPayload.email === "string" && forwardPayload.email.trim()) {
+        const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", forwardPayload.email)
+        if (targetEmailLimited) return targetEmailLimited
+      }
+      if (forwardPayload.callbackURL !== undefined) {
+        const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+        forwardPayload.callbackURL = cbCheck.value
+      }
+      if (registrationMode === "invite-only") {
+        const inviteLimited = checkInviteGuessRateLimit(c)
+        if (inviteLimited) return inviteLimited
+
+        const preCheck = authService.invites.canUseInvite(inviteCode)
+        if (!preCheck.ok) {
+          recordInviteGuessFailure(c, preCheck.reason)
+          return c.json(
+            {
+              error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
+              code: preCheck.reason,
+            },
+            403,
+          )
+        }
+      }
+
+      const signupCtx = {
+        inviteCode: typeof inviteCode === "string" ? inviteCode : "",
+        claimedInviteId: null,
+        committed: false,
+        inviteError: null,
+        storageError: null,
+      }
+
+      try {
+        const { response } = await runAuthHandlerWithMailGuard(c, () =>
+          authService.signupContextStorage.run(signupCtx, () =>
+            authService.auth.handler(
+              buildForwardedJsonRequest(c.req.raw, forwardPayload, {
+                expectedOrigin,
+                clientIp: getClientIp(c),
+              }),
+            ),
+          ),
+        )
+        if (signupCtx.storageError) {
+          return c.json(
+            {
+              error: signupCtx.storageError.message || "注册策略存储暂不可用，已安全拒绝注册。",
+              code: "AUTH_STORAGE_UNAVAILABLE",
+            },
+            503,
+          )
+        }
+        if (signupCtx.inviteError) {
+          recordInviteGuessFailure(c, signupCtx.inviteError)
+          return c.json(
+            {
+              error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
+              code: signupCtx.inviteError,
+            },
+            403,
+          )
+        }
+        return wrapBetterAuthResponse(response)
+      } finally {
+        if (signupCtx.claimedInviteId && !signupCtx.committed) {
+          authService.invites.releaseInvite(signupCtx.claimedInviteId)
+        }
+      }
+    }
+
     // Sign-up with invite-code enforcement and duplicate-nickname support
     if (pathname === "/api/auth/sign-up/email" && method === "POST") {
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
@@ -872,6 +982,10 @@ export function createApp({
       }
 
       const { inviteCode, ...forwardPayload } = body.data
+      if (typeof forwardPayload.email === "string" && forwardPayload.email.trim()) {
+        const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", forwardPayload.email)
+        if (targetEmailLimited) return targetEmailLimited
+      }
       if (forwardPayload.callbackURL !== undefined) {
         const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
         if (!cbCheck.ok) {
@@ -997,6 +1111,49 @@ export function createApp({
       )
     }
 
+    // Sign-in with username OR email + password (alias-proof per-account rate limiting)
+    if (pathname === "/api/auth/sign-in/identifier" && method === "POST") {
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      if (hasForbiddenAuthField(body.data)) {
+        return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
+      }
+
+      const signInCtx = {
+        retryAfterSeconds: null,
+        authenticatedUserId: null,
+        checkAccountRateLimit: (accountKey) => {
+          const check = checkAccountScopedRateLimit("signIn", accountKey)
+          if (!check.ok) {
+            signInCtx.retryAfterSeconds = check.retryAfterSeconds
+          }
+          return check
+        },
+      }
+
+      const response = await authService.signInContextStorage.run(signInCtx, () =>
+        authService.auth.handler(
+          buildForwardedJsonRequest(c.req.raw, body.data, {
+            expectedOrigin,
+            clientIp: getClientIp(c),
+          }),
+        ),
+      )
+      if (response.status === 429 && signInCtx.retryAfterSeconds) {
+        const wrapped = wrapBetterAuthResponse(response)
+        wrapped.headers.set("Retry-After", String(signInCtx.retryAfterSeconds))
+        return wrapped
+      }
+      if (response.ok && signInCtx.authenticatedUserId) {
+        safeRecordActiveUser(signInCtx.authenticatedUserId)
+      }
+      return wrapBetterAuthResponse(response)
+    }
+
     // Sign-in with ledger / deletion check & repeated-failure security alert tracking
     if (pathname === "/api/auth/sign-in/email" && method === "POST") {
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
@@ -1006,12 +1163,18 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
-      const emailLimited = applyEmailRateLimit(c, "signIn", body.data.email)
-      if (emailLimited) return emailLimited
-
       const allowed = await authService.checkAccountAllowedByEmail(body.data.email)
       if (!allowed.ok) {
         return c.json({ error: allowed.error, code: allowed.code }, allowed.status)
+      }
+
+      const acctKey = allowed.user?.id
+        ? `uid:${allowed.user.id}`
+        : `ident:${String(body.data.email ?? "").trim().toLowerCase()}`
+      const scopedLimit = checkAccountScopedRateLimit("signIn", acctKey)
+      if (!scopedLimit.ok) {
+        c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
+        return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
       }
 
       const response = await authService.auth.handler(
@@ -1029,6 +1192,93 @@ export function createApp({
         }
       }
       return wrapBetterAuthResponse(response)
+    }
+
+    // Set fixed username once for legacy email-only accounts
+    if (pathname === "/api/auth/set-username" && method === "POST") {
+      const authState = await resolveVerifiedAuthSession(c)
+      if (!authState.ok) {
+        return c.json(
+          { error: authState.error, ...(authState.code ? { code: authState.code } : {}) },
+          authState.status,
+        )
+      }
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      if (hasForbiddenAuthField(body.data)) {
+        return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
+      }
+
+      const result = authService.setUsernameOnce({
+        userId: authState.user.id,
+        rawUsername: body.data.username,
+      })
+      if (!result.ok) {
+        return c.json({ error: result.error, code: result.code }, result.status)
+      }
+      return c.json({ status: true, user: result.user }, 200)
+    }
+
+    // Bind or update pending email for accounts without a verified email
+    if (pathname === "/api/auth/bind-email" && method === "POST") {
+      const authState = await resolveVerifiedAuthSession(c)
+      if (!authState.ok) {
+        return c.json(
+          { error: authState.error, ...(authState.code ? { code: authState.code } : {}) },
+          authState.status,
+        )
+      }
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      if (hasForbiddenAuthField(body.data)) {
+        return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
+      }
+      if (body.data.callbackURL !== undefined) {
+        const cbCheck = validateSameOriginRedirect(body.data.callbackURL, expectedOrigin)
+        if (!cbCheck.ok) {
+          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
+        }
+      }
+
+      const { currentPassword } = body.data
+      if (typeof currentPassword !== "string" || !currentPassword) {
+        return c.json({ error: "绑定邮箱前须验证当前登录密码。", code: "CURRENT_PASSWORD_REQUIRED" }, 400)
+      }
+
+      const scopedLimit = checkAccountScopedRateLimit("emailVerification", `uid:${authState.user.id}`)
+      if (!scopedLimit.ok) {
+        c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
+        return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
+      }
+      const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", body.data.email)
+      if (targetEmailLimited) return targetEmailLimited
+
+      const validPassword = await authService.verifyUserPassword(authState.user.id, currentPassword)
+      if (!validPassword) {
+        authService.recordSecurityEvent(authState.user.id, "bind_email_password_failed")
+        return c.json({ error: "当前密码错误，无法发起绑定邮箱。", code: "INVALID_PASSWORD" }, 401)
+      }
+
+      const { response: result, mailError } = await runAuthHandlerWithMailGuard(c, () =>
+        authService.bindPendingEmail({
+          userId: authState.user.id,
+          email: body.data.email,
+          callbackURL: body.data.callbackURL,
+        }),
+      )
+      if (mailError) return buildMailErrorResponse(c, mailError)
+      if (!result.ok) {
+        return c.json({ error: result.error, code: result.code }, result.status)
+      }
+      return c.json({ status: true, pendingEmail: result.pendingEmail }, 200)
     }
 
     // Request password reset / resend verification: block tombstoned or expired-deletion accounts silently
@@ -1051,6 +1301,28 @@ export function createApp({
         return c.json({ error: redirectCheck.error, code: redirectCheck.code }, redirectCheck.status)
       }
 
+      if (pathname === "/api/auth/send-verification-email") {
+        const current = await authService.resolveSession(c.req.raw.headers)
+        if (current?.user && !current.user.emailVerified && current.user.pendingEmail) {
+          const scopedLimit = checkAccountScopedRateLimit("emailVerification", `uid:${current.user.id}`)
+          if (!scopedLimit.ok) {
+            c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
+            return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
+          }
+          const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", current.user.pendingEmail)
+          if (targetEmailLimited) return targetEmailLimited
+          const { mailError } = await runAuthHandlerWithMailGuard(c, () =>
+            authService.sendBindVerificationEmail({
+              user: current.user,
+              pendingEmail: current.user.pendingEmail,
+              callbackURL: redirectCheck.value,
+            }),
+          )
+          if (mailError) return buildMailErrorResponse(c, mailError)
+          return c.json({ status: true, pendingEmail: current.user.pendingEmail }, 200)
+        }
+      }
+
       const emailLimited = applyEmailRateLimit(
         c,
         pathname === "/api/auth/request-password-reset" ? "passwordResetRequest" : "emailVerification",
@@ -1058,9 +1330,16 @@ export function createApp({
       )
       if (emailLimited) return emailLimited
 
-      const check = await authService.checkUserAllowedByEmailForReset(body.data.email)
-      if (check.blocked) {
-        return c.json({ status: true }, 200)
+      if (pathname === "/api/auth/request-password-reset") {
+        const check = await authService.checkUserAllowedByEmailForReset(body.data.email)
+        if (check.blocked) {
+          return c.json({ status: true }, 200)
+        }
+      } else {
+        const check = await authService.checkAccountAllowedByEmail(body.data.email)
+        if (!check.ok) {
+          return c.json({ status: true }, 200)
+        }
       }
 
       const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
@@ -1166,10 +1445,90 @@ export function createApp({
         throw error
       }
 
+      const isBindVerification = jwtPayload?.requestType === "bind-email-verification"
       const isChangeComplete = jwtPayload?.requestType === "change-email-verification"
-      const currentSession = isChangeComplete
-        ? await authService.resolveSession(c.req.raw.headers)
-        : null
+      const isChangeConfirm = jwtPayload?.requestType === "change-email-confirmation"
+      const currentSession = await authService.resolveSession(c.req.raw.headers)
+
+      async function buildVerifySuccessResponse({ verifiedUserId, baseResponse = null, baseUser = null }) {
+        let sessionStatus = "active"
+        let extraCookies = []
+
+        if (!currentSession?.user?.id) {
+          // Cross-device or logged-out browser: establish a valid regular session for the verified user.
+          // Never issue an admin TOTP session; clear any stale admin cookie.
+          const established = await authService.establishSessionForVerifiedUser(
+            verifiedUserId,
+            c.req.raw.headers,
+          )
+          if (established.headers) {
+            extraCookies = [
+              ...getSetCookieHeaders(established.headers),
+              ...buildClearAdminCookies({ secure: secureCookies }),
+            ]
+          }
+          sessionStatus = "established"
+        } else if (currentSession.user.id === verifiedUserId) {
+          sessionStatus = "active"
+        } else {
+          // Different account is currently signed in in this browser:
+          // complete verification safely WITHOUT overwriting the active browser session!
+          sessionStatus = "different-account"
+        }
+
+        if (rawCallbackUrl && expectedOrigin) {
+          const target = new URL(rawCallbackUrl, expectedOrigin)
+          target.searchParams.set("authAction", "verify-email")
+          target.searchParams.set("status", "success")
+          target.searchParams.set("session", sessionStatus)
+          applyPrivateHeaders(c)
+          for (const cookie of extraCookies) {
+            c.header("Set-Cookie", cookie, { append: true })
+          }
+          return c.redirect(target.toString(), 302)
+        }
+
+        if (baseResponse) {
+          return wrapBetterAuthResponse(baseResponse, extraCookies)
+        }
+        applyPrivateHeaders(c)
+        for (const cookie of extraCookies) {
+          c.header("Set-Cookie", cookie, { append: true })
+        }
+        return c.json({ status: true, sessionStatus, user: baseUser }, 200)
+      }
+
+      if (isBindVerification) {
+        const expMs =
+          typeof jwtPayload?.exp === "number" ? jwtPayload.exp * 1000 : now() + 30 * 60 * 1000
+        let completed
+        try {
+          completed = authService.completeBindEmailVerification({
+            userId: String(jwtPayload?.userId ?? ""),
+            email: String(jwtPayload?.email ?? ""),
+            rawToken: token,
+            expiresAt: expMs,
+          })
+        } catch (error) {
+          if (error instanceof RevocationLedgerError) return ledgerUnavailableResponse(c)
+          throw error
+        }
+        if (!completed.ok) {
+          return respondVerifyError(completed.status, completed.code, completed.error)
+        }
+        return buildVerifySuccessResponse({
+          verifiedUserId: completed.user.id,
+          baseUser: completed.user,
+        })
+      }
+
+      if (!isBindVerification && !isChangeComplete && !isChangeConfirm && jwtPayload?.userId) {
+        // Legacy verify-email: if the account's email is already verified, reject stale verification links
+        // and NEVER establish a new session!
+        if (authService.isUserEmailAlreadyVerified(String(jwtPayload.userId))) {
+          return respondVerifyError(400, "TOKEN_ALREADY_USED", "该邮箱已完成验证，此旧验证链接已失效。")
+        }
+      }
 
       const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
         authService.auth.handler(
@@ -1234,6 +1593,12 @@ export function createApp({
             text: "该邮箱已成功绑定至您的账号，其他旧设备会话已自动下线。",
             meta: { event: "email_changed_new_address" },
           })
+        } else if (!isChangeConfirm && jwtPayload?.userId) {
+          // Legacy email verification: establish session safely in the opening browser
+          return buildVerifySuccessResponse({
+            verifiedUserId: String(jwtPayload.userId),
+            baseResponse: response,
+          })
         }
       } else if (isBrowserNav && (hasRedirectError || response.status >= 400)) {
         return respondVerifyError(400, "INVALID_TOKEN", "验证链接无效或已过期。")
@@ -1262,7 +1627,18 @@ export function createApp({
       })
       if (!body.ok) return c.json({ error: body.error }, body.status)
 
+      if (!authState.user.email || !authState.user.emailVerified) {
+        return c.json(
+          { error: "当前账号尚未绑定已验证邮箱，请先在设置中绑定并验证邮箱。", code: "EMAIL_NOT_BOUND" },
+          400,
+        )
+      }
+
       const { currentPassword, newEmail, callbackURL } = body.data
+      const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", newEmail)
+      if (targetEmailLimited) return targetEmailLimited
+      const oldEmailLimited = applyEmailRateLimit(c, "emailVerification", authState.user.email)
+      if (oldEmailLimited) return oldEmailLimited
       if (callbackURL !== undefined) {
         const cbCheck = validateSameOriginRedirect(callbackURL, expectedOrigin)
         if (!cbCheck.ok) {
@@ -1346,13 +1722,15 @@ export function createApp({
       if (response.ok) {
         authService.adminAuth.revokeAdminSessionsForUser(authState.user.id, { recordInLedger: false })
         authService.recordSecurityEvent(authState.user.id, "password_changed")
-        await authService.sendSecurityAlertSafe({
-          type: "security-alert",
-          to: authState.user.email,
-          subject: "安全提醒：登录密码已修改",
-          text: "您的账号密码刚刚被修改。如非本人操作请立即重置密码并撤销全部会话。",
-          meta: { event: "password_changed" },
-        })
+        if (authState.user.email && authState.user.emailVerified) {
+          await authService.sendSecurityAlertSafe({
+            type: "security-alert",
+            to: authState.user.email,
+            subject: "安全提醒：登录密码已修改",
+            text: "您的账号密码刚刚被修改。如非本人操作请立即重置密码并撤销全部会话。",
+            meta: { event: "password_changed" },
+          })
+        }
       }
       return wrapBetterAuthResponse(
         response,
@@ -1640,7 +2018,9 @@ export function createApp({
 
     const result = authService.adminAuth.setupTotp({
       userId: adminUser.user.id,
-      email: adminUser.user.email,
+      email: adminUser.user.email && adminUser.user.emailVerified
+        ? adminUser.user.email
+        : (adminUser.user.username || adminUser.user.id),
     })
     if (!result.ok) {
       return c.json({ error: result.error, code: result.code }, result.status)
@@ -1676,7 +2056,9 @@ export function createApp({
 
     const result = authService.adminAuth.confirmTotp({
       userId: adminUser.user.id,
-      email: adminUser.user.email,
+      email: adminUser.user.email && adminUser.user.emailVerified
+        ? adminUser.user.email
+        : (adminUser.user.username || adminUser.user.id),
       authSessionId: adminUser.session.id,
       totpCode: body.data.totpCode,
     })
@@ -1723,7 +2105,9 @@ export function createApp({
 
     const result = await authService.adminAuth.verifyAdminElevation({
       userId: adminUser.user.id,
-      email: adminUser.user.email,
+      email: adminUser.user.email && adminUser.user.emailVerified
+        ? adminUser.user.email
+        : (adminUser.user.username || adminUser.user.id),
       authSessionId: adminUser.session.id,
       totpCode: body.data.totpCode,
       recoveryCode: body.data.recoveryCode,
@@ -1986,12 +2370,6 @@ export function createApp({
         !identity.userId.trim()
       ) {
         return c.json({ error: "请先登录后再访问此接口。" }, 401)
-      }
-      if (identity.emailVerified === false) {
-        return c.json(
-          { error: "请先完成邮箱验证后再使用云端同步。", code: "EMAIL_NOT_VERIFIED" },
-          403,
-        )
       }
       if (!store) {
         return c.json({ error: "Internal Server Error" }, 500)
@@ -2351,8 +2729,20 @@ export function createApp({
     const validation = validateAccountDeletionRequestPayload(body.data)
     if (!validation.ok) return c.json({ error: validation.error, code: validation.code }, 400)
 
-    if (validation.value.confirmEmail !== String(authUser.email ?? "").trim().toLowerCase()) {
-      return c.json({ error: "输入的确认邮箱与当前账号邮箱不一致。", code: "CONFIRM_EMAIL_MISMATCH" }, 400)
+    const hasVerifiedEmail = Boolean(authUser.email && authUser.emailVerified)
+    const expectedConfirm = hasVerifiedEmail
+      ? String(authUser.email).trim().toLowerCase()
+      : String(authUser.username ?? authUser.email ?? "").trim().toLowerCase()
+    if (!expectedConfirm || validation.value.confirmIdentifier !== expectedConfirm) {
+      return c.json(
+        {
+          error: hasVerifiedEmail
+            ? "输入的确认邮箱与当前账号邮箱不一致。"
+            : "输入的确认用户名与当前账号用户名不一致。",
+          code: "CONFIRM_EMAIL_MISMATCH",
+        },
+        400,
+      )
     }
 
     const validPassword = await authService.verifyUserPassword(authUser.id, validation.value.currentPassword)
@@ -2366,7 +2756,9 @@ export function createApp({
     if (adminMfaStatus.isAdmin && adminMfaStatus.enabled) {
       const elevated = await authService.adminAuth.verifyAdminElevation({
         userId: authUser.id,
-        email: authUser.email,
+        email: authUser.email && authUser.emailVerified
+          ? authUser.email
+          : (authUser.username || authUser.id),
         authSessionId: authSession.id,
         totpCode: validation.value.totpCode,
         recoveryCode: validation.value.recoveryCode,

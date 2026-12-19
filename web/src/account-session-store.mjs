@@ -51,7 +51,10 @@ export function readLastAccount(storage = globalThis.localStorage) {
   return {
     accountId: data.accountId.trim(),
     name: typeof data.name === "string" ? data.name : "",
+    username: typeof data.username === "string" ? data.username : "",
     email: typeof data.email === "string" ? data.email : "",
+    pendingEmail: typeof data.pendingEmail === "string" ? data.pendingEmail : "",
+    emailVerified: Boolean(data.emailVerified),
     active: Boolean(data.active),
     expired: Boolean(data.expired),
     sessionExpiresAt: parseSessionExpiresAt(data.sessionExpiresAt),
@@ -97,7 +100,10 @@ export function writeActiveAccount(
   const record = {
     accountId: user.id.trim(),
     name: typeof user.name === "string" ? user.name : "",
+    username: typeof user.username === "string" ? user.username : "",
     email: typeof user.email === "string" ? user.email : "",
+    pendingEmail: typeof user.pendingEmail === "string" ? user.pendingEmail : "",
+    emailVerified: Boolean(user.emailVerified),
     active: true,
     expired: false,
     sessionExpiresAt,

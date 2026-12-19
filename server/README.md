@@ -23,12 +23,17 @@
 - **增量持久化迁移（兼容第 2 批既有库）**：
   - 在不改写 `drizzle/0000_initial_sync.sql` 的前提下新增增量迁移 `drizzle/0001_auth_and_security.sql`，补充 Better Auth 核心表（`user`、`session`、`account`、`verification`）及安全表（`invite_codes`、`invite_redemptions`、`consumed_tokens`、`admin_mfa`、`admin_recovery_codes`、`admin_sessions`、`security_events`）。
   - `session.token`、`verification.identifier`、`invite_codes.code_hash`、`admin_recovery_codes.code_hash`、`admin_sessions.token_hash`、`consumed_tokens.token_hash` 均以单向摘要/HMAC 落库；管理员 TOTP 密钥以 AES-256-GCM 加密存储（`admin_mfa.secret_enc`），数据库与日志均不保存明文敏感链接、验证码或令牌。
-- **邀请制注册、邮箱验证与账号安全**：
-  - 默认邀请制注册（`AUTH_REGISTRATION_MODE=invite-only`），支持限次、限时、即时停用与 SQLite `BEGIN IMMEDIATE` 原子并发扣减；允许不同邮箱使用重复昵称。
-  - 邮箱验证完成前禁止登录与全部云端业务读写（`/api/routines`、`/api/routines/import`、`/api/preferences` 均强制核验 `emailVerified === true`）；验证链接单次消费防重放。
-  - 密码重置采用短时单用令牌，重置成功后立即撤销该账号全部普通会话与管理员会话并发送安全提醒。
+- **用户名注册、选填邮箱与认证安全（B 批扩展）**：
+  - 通过 Better Auth 自定义扩展插件（`src/username-auth-plugin.mjs`）复用 Better Auth 密码哈希、会话 Cookie、数据库钩子与既有安全防护，提供 `POST /api/auth/sign-up/username`、`POST /api/auth/sign-in/identifier`、`POST /api/auth/set-username` 与 `POST /api/auth/bind-email`，零虚构邮箱。
+  - 前后端共用 `lib/auth/username.mjs` 校验与规范化规则：固定唯一用户名，支持中文、英文字母、数字、`_` 和 `-`，2–24 码点，首尾 `trim`，禁止内部空格/表情/`@` 及官方保留名（`admin`、`管理员`、`官方客服` 等）；英文登录与判重不区分大小写，并由 SQLite `UNIQUE` 索引（`user_username_normalized_unique`）保证并发唯一。显示昵称（`name`）独立可重复可修改，默认等于用户名。
+  - 无邮箱或选填邮箱注册均自动登录并立即可用云端同步；保留真实 `emailVerified` 状态，未验证邮箱存于 `pending_email`（防未验证邮箱抢绑/接管；已登录态在设置调用 `POST /api/auth/bind-email` 须验证当前密码并受按账号与目标邮箱双维度限流），仅已验证邮箱支持邮件自助找回密码。验证链接单用、限时并受停用/注销防护；完成验证后同账号其他旧验证链接立即失效且不签发新会话；点击有效验证链接后在打开链接浏览器安全建立会话（跨设备自动登录、同账号保持会话、不同在登账号不覆盖原会话且提示切换、绝不绕过管理员 TOTP）。
+  - 旧邮箱账号（含历史未验证邮箱账号）照常登录并在设置中一次性补填固定用户名，保留全部套路、笔记、实战与偏好关联；已有 `user.email` 属于受保护的既有登录标识，在注册选填、绑定与验证完成时均检出占用并返回 `409 EMAIL_ALREADY_IN_USE`（提示使用原账号登录，绝不清空、自动转移或合并其他账号的原有 `user.email` 或不同待验证地址）；新账号的 `pending_email` 仍不独占，保持防抢绑。旧 `POST /api/auth/sign-up/email` 仅保留作既有测试/脚本兼容边界（公开前端已统一改用 `POST /api/auth/sign-up/username`，生产默认 `invite-only` 受邀请码门禁保护）；登录限流按账号内部稳定 `user.id` 聚合，用户名/邮箱/大小写别名无法绕过限流；无邮箱账号支持通过用户名确认发起注销。
+  - 增量迁移 `drizzle/0005_username_and_optional_email.sql`（通过受控表重建使 `user.email` 可空并新增 `username`、`username_normalized`、`pending_email`；`src/db/client.mjs` 在迁移期间临时关闭外键级联并在迁移后立即执行 `PRAGMA foreign_key_check`）。升级前须先执行 `backup-cron.sh` 热备；如需回退至 `0005` 之前的版本，须停止服务并恢复升级前一致性热备（严禁覆盖独立撤销账本 `revocation-ledger.sqlite`）。
+- **邀请制注册与账号安全**：
+  - 默认邀请制注册（`AUTH_REGISTRATION_MODE=invite-only`），支持 6 位邀请码（不区分大小写）与旧码、限次、限时、即时停用与 SQLite `BEGIN IMMEDIATE` 原子并发扣减；允许不同账号使用重复昵称。
+  - 密码重置采用短时单用令牌（仅已验证邮箱可发起），重置成功后立即撤销该账号全部普通会话与管理员会话并发送安全提醒。
   - 换绑邮箱须先校验当前密码，再经「原邮箱确认 → 新邮箱验证」两步完成，完成后撤销其他设备与管理员会话并向新旧邮箱同时发送安全提醒。
-  - 异常安全提醒覆盖新设备/新环境登录、连续登录失败、密码修改/重置、换绑邮箱与管理员二次验证异常/恢复码消费；本地模拟邮件仅驻留内存供测试或封闭模拟读取，无任何公开取信 HTTP 端点。
+  - 异常安全提醒覆盖新设备/新环境登录、连续登录失败、密码修改/重置、换绑邮箱与管理员二次验证异常/恢复码消费（仅向已验证邮箱发送）；本地模拟邮件仅驻留内存供测试或封闭模拟读取，无任何公开取信 HTTP 端点。
 - **多设备 30 天滑动会话**：
   - 普通用户会话默认 30 天有效期、按 1 天滑动窗口续期，并在业务接口请求中同步回传刷新 Cookie。
   - 提供多设备会话列表（仅返回不透明摘要与元信息，不暴露原始会话 Cookie 令牌）、单设备撤销（`POST /api/auth/revoke-session`）、撤销其他设备（`POST /api/auth/revoke-other-sessions`）、全部撤销（`POST /api/auth/revoke-sessions`）与登出（`POST /api/auth/sign-out`），严格按当前账号隔离。

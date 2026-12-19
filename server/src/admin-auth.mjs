@@ -137,7 +137,7 @@ export function createAdminAuth(
       }
 
       const totpSecret = new OTPAuth.Secret({ size: 20 })
-      const totp = buildTotp(totpSecret.base32, email)
+      const totp = buildTotp(totpSecret.base32, email || userId)
       const secretEnc = encryptSecret(totpEncKey, totpSecret.base32)
 
       const recoveryCodes = []
@@ -218,7 +218,7 @@ export function createAdminAuth(
       }
 
       const secretBase32 = decryptSecret(totpEncKey, row.secretEnc)
-      const totp = buildTotp(secretBase32, email)
+      const totp = buildTotp(secretBase32, email || userId)
       const delta = totp.validate({ token: normalizedCode, window: TOTP_WINDOW, timestamp: currentTime })
       if (delta === null) {
         return { ok: false, status: 401, code: "INVALID_TOTP", error: "动态验证码无效或已过期。" }
@@ -273,7 +273,7 @@ export function createAdminAuth(
           .where(eq(adminMfa.userId, userId))
           .run()
         recordSecurityEvent?.(userId, "admin_mfa_failed")
-        if (nextLockUntil && mailer && email) {
+        if (nextLockUntil && mailer && email && String(email).includes("@")) {
           await mailer.send({
             type: "security-alert",
             to: email,
@@ -291,7 +291,7 @@ export function createAdminAuth(
           return { ok: false, status: 401, code: "INVALID_TOTP", error: "动态验证码无效或已过期。" }
         }
         const secretBase32 = decryptSecret(totpEncKey, row.secretEnc)
-        const totp = buildTotp(secretBase32, email)
+        const totp = buildTotp(secretBase32, email || userId)
         const delta = totp.validate({ token: normalizedCode, window: TOTP_WINDOW, timestamp: currentTime })
         if (delta === null) {
           await recordFailure()
@@ -421,7 +421,7 @@ export function createAdminAuth(
       }
 
       recordSecurityEvent?.(userId, "admin_recovery_code_used")
-      if (mailer && email) {
+      if (mailer && email && String(email).includes("@")) {
         await mailer.send({
           type: "security-alert",
           to: email,

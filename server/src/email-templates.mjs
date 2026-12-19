@@ -174,13 +174,15 @@ export function renderAuthEmail(
 
   if (type === "verify-email") {
     badgeText = "邮箱验证"
-    subjectTitle = "请验证您的邮箱以启用云端同步"
-    heading = "完成邮箱验证"
+    subjectTitle = "请验证您的邮箱（用于邮件找回密码与安全提醒）"
+    heading = "完成邮箱绑定验证"
     paragraphs = [
-      `欢迎使用「${safeBrand}」。请点击下方按钮完成邮箱验证，验证通过后即可启用套路与实战复盘云端同步。`,
+      `请点击下方按钮完成「${safeBrand}」账号的邮箱验证。验证通过后，该邮箱可用于邮箱登录、忘记密码自助找回及接收重要安全提醒。`,
+      "安全提示：请仅在确认是本人操作时点击此链接；在未登录的浏览器或设备上打开此链接验证成功后，该设备可能会自动登录您的账号。",
       `本验证链接仅单次有效，将在约 ${ttlMinutes} 分钟后失效。`,
     ]
     ctaLabel = "验证我的邮箱"
+    footerNote = "如非本人操作，请勿点击此链接并直接忽略，您的账号数据不会被更改。"
   } else if (type === "reset-password") {
     badgeText = "密码重置"
     subjectTitle = "重置您的登录密码（短时单次有效）"

@@ -142,7 +142,8 @@ function createSwitchableFetch(app, jar) {
 }
 
 async function registerAndVerify(authClient, fetchImpl, mailer, inviteCode, { name, email, password }) {
-  await authClient.signUp({ name, email, password, inviteCode })
+  const username = email.split("@")[0].replace(/[^a-zA-Z0-9_-]/g, "_")
+  await authClient.signUp({ username, name, email, password, inviteCode })
   const mail = mailer.latestFor(email, "verify-email")
   assert.ok(mail?.token)
   const verify = await fetchImpl(`/api/auth/verify-email?token=${encodeURIComponent(mail.token)}`)

@@ -277,12 +277,13 @@ export function createCloudStorage({
     return response.deletion ?? { status: "active" }
   }
 
-  async function requestAccountDeletion({ currentPassword, confirmEmail, totpCode, recoveryCode, reason = "" }) {
+  async function requestAccountDeletion({ currentPassword, confirmEmail, confirmIdentifier, totpCode, recoveryCode, reason = "" }) {
     const response = await requestJson(
       "POST",
       {
         currentPassword,
-        confirmEmail,
+        confirmEmail: confirmEmail ?? confirmIdentifier ?? "",
+        ...(confirmIdentifier ? { confirmIdentifier } : {}),
         ...(totpCode ? { totpCode } : {}),
         ...(recoveryCode ? { recoveryCode } : {}),
         ...(reason ? { reason } : {}),
