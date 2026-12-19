@@ -1,6 +1,6 @@
 # 独立后端部署架构与运维规范
 
-本文档定义乒乓球发接发技战术分析平台独立后端的部署架构、目录规范、安全要求、第 10 批运行契约与维护流程，供后续开发与 AI 工具协作遵循。长期产品与技术方案见 [BACKEND-PLAN.md](BACKEND-PLAN.md)，分批串行开发与验收标准见 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md)，人工上线/回滚清单见 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)，封闭容器实机复现指南见 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)。
+本文档定义乒乓球发接发技战术分析平台独立后端的部署架构、目录规范、安全要求、第 10 批运行契约与维护流程，供后续开发与 AI 工具协作遵循。长期产品与技术方案见 [BACKEND-PLAN.md](BACKEND-PLAN.md)，分批串行开发与验收标准见 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md)，人工上线/回滚清单见 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)，封闭容器实机复现指南见 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)，本机一键部署工具见 [deploy/LOCAL-DEPLOY.md](deploy/LOCAL-DEPLOY.md)。
 
 > **文档分层与安全红线**：本公开文档仅记录架构约定与操作规范，**严禁**写入服务器 IP、实例 ID、实际 SSH 用户名、私钥路径、密码、Token、运行时 `.env` 密钥或具体生产安全阈值等生产环境细节。实际连接信息由维护者通过本机 `~/.ssh/config` 与本机私有交接文档独立管理；生产环境变量仅存放于服务器本地受限目录，不进入 Git 仓库或容器镜像。
 

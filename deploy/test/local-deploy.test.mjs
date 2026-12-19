@@ -1,0 +1,972 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { PassThrough } from "node:stream"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { CATEGORIES, checkRollbackCompatibility, classifyPath, planDeploy } from "../local/classifier.mjs"
+import { runCli } from "../local/cli.mjs"
+import {
+  loadDeployConfig,
+  OFFICIAL_CI_API_BASE_URL,
+  OFFICIAL_GITHUB_REPO,
+  OFFICIAL_REPO_URL,
+  OFFICIAL_WORKFLOW_FILE,
+} from "../local/config.mjs"
+import { findPairedRollbackTarget, readLocalHistory, sanitizeErrorSummary } from "../local/history.mjs"
+import { diffFilesInCache, ensureOfficialGitCache } from "../local/git-ci.mjs"
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)))
+const REAL_SWITCH_SCRIPT = path.join(REPO_ROOT, "deploy", "scripts", "switch-web-release.sh")
+const REAL_COMMAND_LAUNCHER = path.join(REPO_ROOT, "deploy", "local", "TT-Tactics-Deploy.command")
+
+function makeTempDir(prefix = "tt deploy test ") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function runGit(cwd, args) {
+  return execFileSync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test Bot",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test Bot",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      GIT_TERMINAL_PROMPT: "0",
+    },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim()
+}
+
+function writeRel(root, relPath, content) {
+  const full = path.join(root, relPath)
+  fs.mkdirSync(path.dirname(full), { recursive: true })
+  fs.writeFileSync(full, content, "utf8")
+}
+
+function createFakeServerEnv(baseDir) {
+  const remoteRoot = path.join(baseDir, "srv space", "tt-tactics")
+  const fakeBinDir = path.join(baseDir, "fake bin")
+  const stateDir = path.join(baseDir, "fake state")
+  fs.mkdirSync(path.join(remoteRoot, "app"), { recursive: true })
+  fs.mkdirSync(path.join(remoteRoot, "releases", "web"), { recursive: true })
+  fs.mkdirSync(path.join(remoteRoot, "data"), { recursive: true })
+  fs.mkdirSync(path.join(remoteRoot, "backups"), { recursive: true })
+  fs.mkdirSync(path.join(remoteRoot, "env"), { recursive: true })
+  fs.mkdirSync(path.join(remoteRoot, "logs"), { recursive: true })
+  fs.mkdirSync(fakeBinDir, { recursive: true })
+  fs.mkdirSync(stateDir, { recursive: true })
+
+  // Create a real SQLite DB with core tables + a real revocation ledger file
+  const dbPath = path.join(remoteRoot, "data", "tt-tactics.sqlite")
+  const ledgerPath = path.join(remoteRoot, "data", "revocation-ledger.sqlite")
+  execFileSync("sqlite3", [
+    dbPath,
+    "PRAGMA journal_mode=WAL; CREATE TABLE routines (id TEXT PRIMARY KEY); CREATE TABLE player_preferences (id TEXT PRIMARY KEY); INSERT INTO routines VALUES ('r1');",
+  ])
+  execFileSync("sqlite3", [
+    ledgerPath,
+    "CREATE TABLE revocations (id TEXT PRIMARY KEY); INSERT INTO revocations VALUES ('rev1');",
+  ])
+  fs.writeFileSync(path.join(remoteRoot, "env", "server.env"), "PORT=3001\n", { mode: 0o600 })
+
+  const stateFile = path.join(stateDir, "docker-state.json")
+  const logFile = path.join(stateDir, "invocations.log")
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({
+      containerImage: "",
+      containerStatus: "running",
+      containerHealth: "healthy",
+      containerUser: "1007:1007",
+      containerPort: "3001",
+      images: [],
+      diskFreeMb: 4096,
+      loopbackHealthOk: true,
+      sudoAllowed: true,
+      corruptUpload: false,
+      failWebSwitch: false,
+      failMigrate: false,
+      failDockerBuild: false,
+      failHealthAfterSwitch: false,
+      failSqliteBackup: false,
+      dropSshAfterSwitch: false,
+      sshDropped: false,
+      driftContainerAfterLockTo: "",
+    }),
+  )
+  fs.writeFileSync(logFile, "")
+
+  // Fake sha256sum
+  const sha256Bin = path.join(fakeBinDir, "sha256sum")
+  fs.writeFileSync(
+    sha256Bin,
+    `#!/usr/bin/env sh
+set -eu
+CORRUPT="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(s.corruptUpload?"1":"0")' ${JSON.stringify(stateFile)})"
+if [ "$CORRUPT" = "1" ]; then
+  echo "0000000000000000000000000000000000000000000000000000000000000000  $1"
+  exit 0
+fi
+exec shasum -a 256 "$@"
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake sqlite3 wrapper (delegates to real /usr/bin/sqlite3, or fails on demand to test pipe exit-code handling & hot-backup failure)
+  const sqliteBin = path.join(fakeBinDir, "sqlite3")
+  fs.writeFileSync(
+    sqliteBin,
+    `#!/usr/bin/env sh
+set -eu
+FAIL_BK="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(s.failSqliteBackup?"1":"0")' ${JSON.stringify(stateFile)})"
+if [ "$FAIL_BK" = "1" ]; then
+  echo "database disk image is malformed" >&2
+  exit 11
+fi
+exec /usr/bin/sqlite3 "$@"
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake df
+  const dfBin = path.join(fakeBinDir, "df")
+  fs.writeFileSync(
+    dfBin,
+    `#!/usr/bin/env sh
+FREE_MB="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(s.diskFreeMb)' ${JSON.stringify(stateFile)})"
+echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"
+echo "/dev/vda1 40960 10000 \${FREE_MB} 25% /"
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake curl
+  const curlBin = path.join(fakeBinDir, "curl")
+  fs.writeFileSync(
+    curlBin,
+    `#!/usr/bin/env sh
+OK="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(s.loopbackHealthOk?"1":"0")' ${JSON.stringify(stateFile)})"
+if [ "$OK" = "1" ]; then
+  echo '{"status":"ok"}'
+  exit 0
+fi
+exit 22
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake sudo
+  const sudoBin = path.join(fakeBinDir, "sudo")
+  fs.writeFileSync(
+    sudoBin,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const statePath = ${JSON.stringify(stateFile)};
+const logPath = ${JSON.stringify(logFile)};
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, "sudo " + JSON.stringify(args) + "\\n");
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+if (args[0] !== "-n") {
+  console.error("sudo must be called with -n");
+  process.exit(1);
+}
+if (!state.sudoAllowed) {
+  console.error("sudo: a password is required");
+  process.exit(1);
+}
+const rest = args.slice(1);
+if (rest[0] === "true") process.exit(0);
+if (state.failWebSwitch && rest.some((a) => String(a).includes("switch-web-release.sh"))) {
+  console.error("Simulated web switch failure");
+  process.exit(1);
+}
+try {
+  execFileSync(rest[0], rest.slice(1), { stdio: "inherit", env: process.env });
+} catch (err) {
+  process.exit(err.status || 1);
+}
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake docker
+  const dockerBin = path.join(fakeBinDir, "docker")
+  fs.writeFileSync(
+    dockerBin,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const statePath = ${JSON.stringify(stateFile)};
+const logPath = ${JSON.stringify(logFile)};
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, "docker " + JSON.stringify(args) + " env=" + JSON.stringify({
+  TT_SERVER_IMAGE: process.env.TT_SERVER_IMAGE || null,
+  APP_UID: process.env.APP_UID || null,
+  APP_GID: process.env.APP_GID || null,
+}) + "\\n");
+
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const save = () => fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+
+if (args[0] === "inspect") {
+  const fmtIdx = args.indexOf("--format");
+  const fmt = fmtIdx >= 0 ? args[fmtIdx + 1] : "";
+  if (fmt.includes(".Config.Image")) console.log(state.containerImage);
+  else if (fmt.includes(".State.Status")) console.log(state.containerStatus);
+  else if (fmt.includes(".State.Health")) console.log(state.containerHealth);
+  else if (fmt.includes(".Config.User")) console.log(state.containerUser);
+  else if (fmt.includes(".Config.Env")) console.log("PORT=" + state.containerPort);
+  process.exit(0);
+}
+
+if (args[0] === "exec") {
+  const uid = String(state.containerUser || "").split(":")[0] || "";
+  const gid = String(state.containerUser || "").split(":")[1] || "";
+  if (args.includes("-u")) console.log(uid);
+  else if (args.includes("-g")) console.log(gid);
+  process.exit(0);
+}
+
+if (args[0] === "images") {
+  for (const img of state.images) console.log(img);
+  process.exit(0);
+}
+
+if (args[0] === "build") {
+  if (state.failDockerBuild) {
+    console.error("Simulated docker build failure");
+    process.exit(1);
+  }
+  const tIdx = args.indexOf("-t");
+  const tag = tIdx >= 0 ? args[tIdx + 1] : "";
+  if (tag && !state.images.includes(tag)) {
+    state.images.push(tag);
+    save();
+  }
+  console.log("Built " + tag);
+  process.exit(0);
+}
+
+if (args[0] === "compose") {
+  if (args.includes("run") && args.includes("scripts/migrate.mjs")) {
+    if (state.failMigrate) {
+      console.error("Simulated migration failure");
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ ok: true, journalMode: "wal", integrity: "ok", tableCount: 8, hasMailQuotaTables: true }));
+    process.exit(0);
+  }
+  if (args.includes("up")) {
+    const img = process.env.TT_SERVER_IMAGE;
+    if (!img) {
+      console.error("Missing TT_SERVER_IMAGE");
+      process.exit(1);
+    }
+    state.containerImage = img;
+    state.containerStatus = "running";
+    state.containerHealth = state.failHealthAfterSwitch ? "unhealthy" : "healthy";
+    if (process.env.APP_UID && process.env.APP_GID) {
+      state.containerUser = process.env.APP_UID + ":" + process.env.APP_GID;
+    }
+    if (state.dropSshAfterSwitch) {
+      state.sshDropped = true;
+    }
+    save();
+    process.exit(0);
+  }
+}
+
+console.error("Unhandled fake docker args:", args);
+process.exit(1);
+`,
+    { mode: 0o755 },
+  )
+
+  // Fake ssh binary
+  const sshBin = path.join(fakeBinDir, "ssh")
+  fs.writeFileSync(
+    sshBin,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const statePath = ${JSON.stringify(stateFile)};
+const args = process.argv.slice(2);
+let i = 0;
+while (i < args.length) {
+  if (args[i] === "-o") {
+    i += 2;
+  } else {
+    break;
+  }
+}
+const host = args[i];
+const remoteCmd = args.slice(i + 1).join(" ");
+if (!host || !remoteCmd) {
+  console.error("Invalid ssh invocation");
+  process.exit(255);
+}
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+if (state.sshDropped) {
+  console.error("ssh: connect to host 203.0.113.99 port 22: Network is unreachable");
+  process.exit(255);
+}
+const env = {
+  ...process.env,
+  PATH: ${JSON.stringify(fakeBinDir)} + ":" + (process.env.PATH || "/usr/bin:/bin"),
+};
+const res = spawnSync("sh", ["-c", remoteCmd], {
+  stdio: "inherit",
+  env,
+});
+// Optional test hook: simulate concurrent state drift immediately after lock acquisition
+if (res.status === 0) {
+  const after = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  if (after.driftContainerAfterLockTo && fs.existsSync(${JSON.stringify(path.join(remoteRoot, "logs", ".tt-deploy.lock"))})) {
+    after.containerImage = after.driftContainerAfterLockTo;
+    after.driftContainerAfterLockTo = "";
+    fs.writeFileSync(statePath, JSON.stringify(after, null, 2));
+  }
+}
+process.exit(res.status === null ? 1 : res.status);
+`,
+    { mode: 0o755 },
+  )
+
+  return {
+    remoteRoot,
+    fakeBinDir,
+    sshBin,
+    stateFile,
+    logFile,
+    readState: () => JSON.parse(fs.readFileSync(stateFile, "utf8")),
+    updateState: (patch) => {
+      const cur = JSON.parse(fs.readFileSync(stateFile, "utf8"))
+      fs.writeFileSync(stateFile, JSON.stringify({ ...cur, ...patch }, null, 2))
+    },
+    readLogs: () => fs.readFileSync(logFile, "utf8"),
+    clearLogs: () => fs.writeFileSync(logFile, ""),
+  }
+}
+
+function createFakeOfficialRepo(baseDir) {
+  const bareDir = path.join(baseDir, "official bare.git")
+  const workDir = path.join(baseDir, "author worktree")
+  fs.mkdirSync(bareDir, { recursive: true })
+  fs.mkdirSync(workDir, { recursive: true })
+  runGit(bareDir, ["init", "--bare"])
+  runGit(workDir, ["init", "-b", "main"])
+
+  writeRel(workDir, "package.json", JSON.stringify({ name: "tt-test", version: "0.1.0" }) + "\n")
+  writeRel(workDir, "web/index.html", "<!doctype html><html><body>v1</body></html>\n")
+  writeRel(workDir, "web/src/main.jsx", "export const v = 1;\n")
+  writeRel(workDir, "app/globals.css", "body { color: #111; }\n")
+  writeRel(workDir, "app/court.jsx", "export function NumberBadge() { return null }\n")
+  writeRel(workDir, "lib/table-tennis/catalog.mjs", "export const VERSION = 1;\n")
+  writeRel(workDir, "server/package.json", JSON.stringify({ name: "tt-server", version: "0.1.0" }) + "\n")
+  writeRel(workDir, "server/Dockerfile", "FROM node:22-bookworm-slim\n")
+  writeRel(workDir, "server/src/index.mjs", "export const serverVersion = 1;\n")
+  writeRel(workDir, "deploy/docker-compose.yml", "services:\n  tt-tactics-api:\n    image: ${TT_SERVER_IMAGE}\n")
+  writeRel(workDir, "deploy/scripts/switch-web-release.sh", fs.readFileSync(REAL_SWITCH_SCRIPT, "utf8"))
+  writeRel(workDir, "README.md", "# v1\n")
+
+  runGit(workDir, ["add", "."])
+  runGit(workDir, ["commit", "-m", "chore: initial baseline"])
+  runGit(workDir, ["remote", "add", "origin", bareDir])
+  runGit(workDir, ["push", "origin", "main"])
+  const v1Full = runGit(workDir, ["rev-parse", "HEAD"])
+
+  return {
+    bareDir,
+    workDir,
+    v1Full,
+    v1Short: v1Full.slice(0, 7),
+    commitFiles(files, message) {
+      for (const [rel, content] of Object.entries(files)) {
+        writeRel(workDir, rel, content)
+      }
+      runGit(workDir, ["add", "."])
+      runGit(workDir, ["commit", "-m", message])
+      runGit(workDir, ["push", "origin", "main"])
+      const full = runGit(workDir, ["rev-parse", "HEAD"])
+      return { full, short: full.slice(0, 7) }
+    },
+  }
+}
+
+function seedRemoteInitialRelease(fakeServer, repo, initialSha) {
+  const shortSha = initialSha.slice(0, 7)
+  const appDir = path.join(fakeServer.remoteRoot, "app", shortSha)
+  fs.mkdirSync(appDir, { recursive: true })
+  const tarBuf = execFileSync("git", ["archive", "--format=tar", initialSha, "deploy", "server", "lib"], {
+    cwd: repo.bareDir,
+  })
+  execFileSync("tar", ["-xf", "-", "-C", appDir], { input: tarBuf })
+
+  const stageDir = path.join(fakeServer.remoteRoot, "_seed_web")
+  fs.mkdirSync(path.join(stageDir, "web-assets"), { recursive: true })
+  fs.writeFileSync(stageDir + "/index.html", '<!doctype html><script src="./web-assets/app.js"></script>\n')
+  fs.writeFileSync(stageDir + "/sw.js", "// sw v1\n")
+  fs.writeFileSync(stageDir + "/web-assets/app.js", "console.log('v1');\n")
+  fs.writeFileSync(
+    stageDir + "/build-meta.json",
+    JSON.stringify({ version: shortSha, gitSha: initialSha.slice(0, 12), buildHash: "seedhash01" }, null, 2),
+  )
+  execFileSync("sh", [REAL_SWITCH_SCRIPT, "deploy", stageDir, shortSha], {
+    env: {
+      ...process.env,
+      TT_WEB_LINK: path.join(fakeServer.remoteRoot, "web"),
+      TT_WEB_RELEASES_DIR: path.join(fakeServer.remoteRoot, "releases", "web"),
+    },
+  })
+  fs.rmSync(stageDir, { recursive: true, force: true })
+
+  fakeServer.updateState({
+    containerImage: `tt-tactics-server:${shortSha}`,
+    images: [`tt-tactics-server:${shortSha}`],
+  })
+}
+
+function createFakeWebBuildCmd({ assertNoGithubToken = false } = {}) {
+  return `node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+if (${assertNoGithubToken ? "true" : "false"} && (process.env.GITHUB_TOKEN || process.env.GH_TOKEN)) {
+  console.error("GITHUB_TOKEN leaked into web build!");
+  process.exit(2);
+}
+const outDir = process.env.WEB_OUT_DIR;
+const gitSha = (process.env.GIT_SHA || "unknown").slice(0, 12);
+const version = process.env.APP_VERSION || gitSha;
+const srcContent = fs.readFileSync(path.join(process.cwd(), "web/src/main.jsx"), "utf8");
+const cssContent = fs.readFileSync(path.join(process.cwd(), "app/globals.css"), "utf8");
+const hash = crypto.createHash("sha256").update(srcContent).update(cssContent).update(gitSha).digest("hex").slice(0, 10);
+fs.mkdirSync(path.join(outDir, "web-assets"), { recursive: true });
+fs.writeFileSync(path.join(outDir, "index.html"), "<!doctype html><script src=\\"./web-assets/app-" + hash + ".js\\"></script>\\n");
+fs.writeFileSync(path.join(outDir, "sw.js"), "// sw " + hash + "\\n");
+fs.writeFileSync(path.join(outDir, "web-assets", "app-" + hash + ".js"), srcContent);
+fs.writeFileSync(path.join(outDir, "build-meta.json"), JSON.stringify({ version, gitSha, buildHash: hash }, null, 2) + "\\n");
+'`
+}
+
+function createMockFetch({ fakeServer, ciRunsBySha, origin = "https://sim.example", spaFallbackForAssets = false }) {
+  const seenCiHeaders = []
+  const fetchImpl = async (url, opts = {}) => {
+    const u = String(url)
+    if (u.includes("/actions/workflows/")) {
+      seenCiHeaders.push({ url: u, headers: opts.headers || {} })
+      const parsed = new URL(u)
+      const headSha = parsed.searchParams.get("head_sha")
+      const runs = ciRunsBySha.get(headSha) || []
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        async json() {
+          return { workflow_runs: runs }
+        },
+      }
+    }
+
+    if (u.startsWith(origin)) {
+      const rel = u.slice(origin.length) || "/"
+      if (rel === "/api/health") {
+        const state = fakeServer.readState()
+        return {
+          ok: state.loopbackHealthOk && state.containerHealth === "healthy",
+          status: state.loopbackHealthOk && state.containerHealth === "healthy" ? 200 : 503,
+          headers: new Headers({ "content-type": "application/json" }),
+          async json() {
+            return { status: "ok" }
+          },
+        }
+      }
+      if (spaFallbackForAssets && (rel.startsWith("/web-assets/") || rel === "/sw.js")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
+          async text() {
+            return "<!doctype html><html><body>SPA fallback</body></html>"
+          },
+        }
+      }
+      const webDir = path.join(fakeServer.remoteRoot, "web")
+      const targetFile = rel === "/" ? path.join(webDir, "index.html") : path.join(webDir, rel.replace(/^\/+/, ""))
+      if (!fs.existsSync(targetFile)) {
+        return {
+          ok: false,
+          status: 404,
+          headers: new Headers({ "content-type": "text/plain" }),
+          async text() {
+            return "not found"
+          },
+          async json() {
+            return {}
+          },
+        }
+      }
+      const content = fs.readFileSync(targetFile, "utf8")
+      const ct = rel.endsWith(".json")
+        ? "application/json"
+        : rel.endsWith(".js")
+          ? "application/javascript"
+          : rel.endsWith(".css")
+            ? "text/css"
+            : "text/html; charset=utf-8"
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": ct }),
+        async text() {
+          return content
+        },
+        async json() {
+          return JSON.parse(content)
+        },
+      }
+    }
+
+    return { ok: false, status: 500, headers: new Headers(), async text() { return "unexpected url" }, async json() { return {} } }
+  }
+  fetchImpl.seenCiHeaders = seenCiHeaders
+  return fetchImpl
+}
+
+async function execCli({ argv, env, stdinText = "", fetchImpl, testOverrides }) {
+  const input = new PassThrough()
+  if (stdinText) input.write(stdinText)
+  input.end()
+  let stdout = ""
+  let stderr = ""
+  const output = { write: (chunk) => { stdout += String(chunk) } }
+  const errorOutput = { write: (chunk) => { stderr += String(chunk) } }
+  const code = await runCli(argv, { env, input, output, errorOutput, fetchImpl, testOverrides })
+  return { code, stdout, stderr }
+}
+
+// ==================== UNIT TESTS: CLASSIFIER, RENAME, CONFIG PINNING & SANITIZATION ====================
+
+test("classifier: includes real web deps (app/globals.css, app/court.jsx, app/routine-*, app/use-preferences.js) and keeps tooling/config/unknown accurate", () => {
+  assert.equal(classifyPath("web/src/App.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/rally/rally-workbench.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/globals.css"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/court.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/routine-controls.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/routine-card.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/routine-card.css"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/routine-card-canvas.mjs"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/routine-import.jsx"), CATEGORIES.WEB)
+  assert.equal(classifyPath("app/use-preferences.js"), CATEGORIES.WEB)
+  assert.equal(classifyPath("package.json"), CATEGORIES.WEB)
+
+  assert.equal(classifyPath("server/src/app.mjs"), CATEGORIES.BACKEND)
+  assert.equal(classifyPath("server/Dockerfile"), CATEGORIES.BACKEND)
+  assert.equal(classifyPath("lib/table-tennis/physics.mjs"), CATEGORIES.SHARED)
+  assert.equal(classifyPath("lib/table-tennis/physics.test.mjs"), CATEGORIES.TESTS)
+  assert.equal(classifyPath("server/drizzle/0005_new_table.sql"), CATEGORIES.MIGRATION)
+  assert.equal(classifyPath("README.md"), CATEGORIES.DOCS)
+  assert.equal(classifyPath("docs/index.html"), CATEGORIES.DOCS)
+  assert.equal(classifyPath("pages/main.jsx"), CATEGORIES.OTHER_TARGETS)
+  assert.equal(classifyPath("app/page.tsx"), CATEGORIES.OTHER_TARGETS)
+  assert.equal(classifyPath(".github/workflows/independent-site-build.yml"), CATEGORIES.CI)
+
+  // First-time introduction of local deploy tool MUST NOT false-positive as runtime config
+  assert.equal(classifyPath("deploy/local/cli.mjs"), CATEGORIES.TOOLING)
+  assert.equal(classifyPath("deploy/local/TT-Tactics-Deploy.command"), CATEGORIES.TOOLING)
+  assert.equal(classifyPath("deploy/scripts/tt-deploy"), CATEGORIES.TOOLING)
+  assert.equal(classifyPath("deploy/test/local-deploy.test.mjs"), CATEGORIES.TOOLING)
+  assert.equal(classifyPath("deploy/LOCAL-DEPLOY.md"), CATEGORIES.DOCS)
+
+  // Real runtime config MUST be classified as config (STOP)
+  assert.equal(classifyPath("deploy/docker-compose.yml"), CATEGORIES.CONFIG)
+  assert.equal(classifyPath("deploy/caddy/Caddyfile.production.template"), CATEGORIES.CONFIG)
+  assert.equal(classifyPath("deploy/env/server.env.example"), CATEGORIES.CONFIG)
+  assert.equal(classifyPath("deploy/scripts/backup-cron.sh"), CATEGORIES.CONFIG)
+
+  // Unknown paths MUST be conservative unknown (STOP)
+  assert.equal(classifyPath("mystery-service/main.go"), CATEGORIES.UNKNOWN)
+})
+
+test("git diff --no-renames reports both old and new paths when a file is moved", () => {
+  const tmp = makeTempDir("tt rename space ")
+  try {
+    const repo = createFakeOfficialRepo(tmp)
+    runGit(repo.workDir, ["mv", "app/globals.css", "app/globals-moved.css"])
+    runGit(repo.workDir, ["commit", "-m", "refactor: move css"])
+    runGit(repo.workDir, ["push", "origin", "main"])
+    const v2 = runGit(repo.workDir, ["rev-parse", "HEAD"])
+    const cacheDir = path.join(tmp, "cache.git")
+    ensureOfficialGitCache({ repoUrl: repo.bareDir, gitCacheDir: cacheDir })
+    const files = diffFilesInCache(cacheDir, repo.v1Full, v2)
+    assert.ok(files.includes("app/globals.css"))
+    assert.ok(files.includes("app/globals-moved.css"))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("config pinning: production loadDeployConfig ignores test env overrides and never leaks GITHUB_TOKEN to non-official endpoints", () => {
+  const tmp = makeTempDir("tt config pin space ")
+  try {
+    const cfgPath = path.join(tmp, "deploy.env")
+    fs.writeFileSync(cfgPath, "TT_DEPLOY_SSH_HOST=my-box\nTT_DEPLOY_ORIGIN=https://app.example\n")
+    const prodCfg = loadDeployConfig({
+      env: {
+        TT_DEPLOY_CONFIG: cfgPath,
+        TT_DEPLOY_REPO_URL: "https://evil.example/repo.git",
+        TT_DEPLOY_GITHUB_REPO: "evil/repo",
+        TT_DEPLOY_WORKFLOW_FILE: "evil.yml",
+        TT_DEPLOY_CI_API_BASE_URL: "https://evil.example/api",
+        TT_DEPLOY_SSH_BIN: "/tmp/evil-ssh",
+        TT_DEPLOY_WEB_BUILD_CMD: "echo hacked",
+        TT_DEPLOY_ALLOW_HTTP_ORIGIN_FOR_TEST: "1",
+        GITHUB_TOKEN: "ghp_supersecret1234567890",
+      },
+    })
+    assert.equal(prodCfg.repoUrl, OFFICIAL_REPO_URL)
+    assert.equal(prodCfg.githubRepo, OFFICIAL_GITHUB_REPO)
+    assert.equal(prodCfg.workflowFile, OFFICIAL_WORKFLOW_FILE)
+    assert.equal(prodCfg.ciApiBaseUrl, OFFICIAL_CI_API_BASE_URL)
+    assert.equal(prodCfg.sshBin, "ssh")
+    assert.equal(prodCfg.webBuildCmd, "")
+    assert.equal(prodCfg.githubToken, "ghp_supersecret1234567890")
+
+    // With non-official test CI endpoint, githubToken MUST be stripped!
+    const testCfg = loadDeployConfig({
+      env: { TT_DEPLOY_CONFIG: cfgPath, GITHUB_TOKEN: "ghp_supersecret1234567890" },
+      testOverrides: { ciApiBaseUrl: "http://127.0.0.1:9999" },
+    })
+    assert.equal(testCfg.githubToken, "")
+
+    // Error sanitizer redacts tokens, IPs, credentials, and home paths
+    const sanitized = sanitizeErrorSummary(
+      `Bearer abc.def ghp_1234567890 https://user:pass@host.example 203.0.113.10 ${os.homedir()}/secret.key`,
+    )
+    assert.ok(!sanitized.includes("abc.def"))
+    assert.ok(!sanitized.includes("ghp_1234567890"))
+    assert.ok(!sanitized.includes("user:pass"))
+    assert.ok(!sanitized.includes("203.0.113.10"))
+    assert.ok(!sanitized.includes(os.homedir()))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("paired rollback selection: web-only deploy after earlier backend deploy ONLY rolls back web", () => {
+  const remoteHistory = [
+    {
+      runId: "r1",
+      timestamp: "2026-12-19T01:00:00Z",
+      action: "deploy",
+      status: "success",
+      previousWebSha: "1111111",
+      previousWebReleaseId: "1111111",
+      previousBackendSha: "1111111",
+      resultingWebSha: "2222222",
+      resultingWebReleaseId: "2222222",
+      resultingBackendSha: "2222222",
+    },
+    {
+      runId: "r2",
+      timestamp: "2026-12-19T02:00:00Z",
+      action: "deploy",
+      status: "success",
+      previousWebSha: "2222222",
+      previousWebReleaseId: "2222222",
+      previousBackendSha: "2222222",
+      resultingWebSha: "3333333",
+      resultingWebReleaseId: "3333333",
+      resultingBackendSha: "2222222",
+    },
+    {
+      runId: "r3-failed",
+      timestamp: "2026-12-19T03:00:00Z",
+      action: "deploy",
+      status: "failed",
+      previousWebSha: "3333333",
+      previousBackendSha: "2222222",
+      resultingWebSha: "3333333",
+      resultingBackendSha: "2222222",
+    },
+  ]
+
+  const paired = findPairedRollbackTarget(remoteHistory, {
+    currentWebSha: "3333333",
+    currentWebReleaseId: "3333333",
+    currentBackendSha: "2222222",
+  })
+  assert.equal(paired.sourceRunId, "r2")
+  assert.equal(paired.targetWebSha, "2222222")
+  assert.equal(paired.targetWebReleaseId, "2222222")
+  assert.equal(paired.targetBackendSha, null) // Backend MUST NOT be rolled back!
+})
+
+test("classifier: explicit web rollback across config change is forbidden", () => {
+  const res = checkRollbackCompatibility({
+    currentWebFullSha: "2".repeat(40),
+    targetWebFullSha: "1".repeat(40),
+    webDiffFilesBetween: ["web/src/main.jsx", "deploy/caddy/Caddyfile.production.template"],
+    rollbackWeb: true,
+    rollbackBackend: false,
+  })
+  assert.equal(res.compatible, false)
+  assert.match(res.reason, /运行时配置/)
+})
+
+// ==================== OFFLINE END-TO-END FLOW ====================
+
+test("offline E2E: preview prechecks, web-only (app/globals.css), shared deploy, paired rollback, re-deploy same version, manifest schema", async () => {
+  const baseDir = makeTempDir("tt deploy e2e space ")
+  try {
+    const fakeServer = createFakeServerEnv(baseDir)
+    const repo = createFakeOfficialRepo(baseDir)
+    seedRemoteInitialRelease(fakeServer, repo, repo.v1Full)
+
+    const ciRunsBySha = new Map()
+    const markCiGreen = (fullSha) => {
+      ciRunsBySha.set(fullSha, [
+        { id: 101, run_number: 10, head_sha: fullSha, event: "push", head_branch: "main", status: "completed", conclusion: "success" },
+      ])
+    }
+    markCiGreen(repo.v1Full)
+
+    const configPath = path.join(baseDir, "local config space", "deploy.env")
+    fs.mkdirSync(path.dirname(configPath), { recursive: true })
+    const historyPath = path.join(baseDir, "local config space", "history.jsonl")
+    const gitCacheDir = path.join(baseDir, "git cache space", "official.git")
+    fs.writeFileSync(
+      configPath,
+      [
+        "TT_DEPLOY_SSH_HOST=fake-prod-alias",
+        "TT_DEPLOY_ORIGIN=https://sim.example",
+        `TT_DEPLOY_REMOTE_ROOT=${fakeServer.remoteRoot}`,
+        `TT_DEPLOY_HISTORY_FILE=${historyPath}`,
+        `TT_DEPLOY_GIT_CACHE_DIR=${gitCacheDir}`,
+      ].join("\n") + "\n",
+    )
+
+    const testOverrides = {
+      repoUrl: repo.bareDir,
+      sshBin: fakeServer.sshBin,
+      ciApiBaseUrl: "http://127.0.0.1:9999",
+      webBuildCmd: createFakeWebBuildCmd({ assertNoGithubToken: true }),
+    }
+    const env = {
+      ...process.env,
+      TT_DEPLOY_CONFIG: configPath,
+      GITHUB_TOKEN: "ghp_must_not_leak_to_test_or_build",
+    }
+    const fetchImpl = createMockFetch({ fakeServer, ciRunsBySha })
+
+    // 1. Web-only change in app/globals.css -> preview runs real read-only prechecks and shows low disk blocker!
+    const vCss = repo.commitFiles({ "app/globals.css": "body { color: #222; }\n" }, "style(web): update globals.css (#53)")
+    markCiGreen(vCss.full)
+    fakeServer.updateState({ diskFreeMb: 64 })
+    const prevLowDisk = await execCli({ argv: ["preview"], env, fetchImpl, testOverrides })
+    assert.equal(prevLowDisk.code, 0, prevLowDisk.stderr)
+    assert.match(prevLowDisk.stdout, /预检阻断/)
+    assert.match(prevLowDisk.stdout, /磁盘可用空间不足/)
+    // Verify GITHUB_TOKEN was NOT sent to non-official test CI endpoint!
+    assert.ok(fetchImpl.seenCiHeaders.every((entry) => !entry.headers.Authorization))
+    fakeServer.updateState({ diskFreeMb: 4096 })
+
+    // 2. Deploy vCss (web-only via app/globals.css): no backend restart, GITHUB_TOKEN stripped from build!
+    const cssDeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(cssDeploy.code, 0, cssDeploy.stderr)
+    assert.match(cssDeploy.stdout, /纯前端变更，不重启后端容器/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${repo.v1Short}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), vCss.short)
+
+    // 3. Shared engine change -> deploys BOTH backend + web, writes exact backup-runner.mjs manifest schema
+    const vShared = repo.commitFiles(
+      { "lib/table-tennis/catalog.mjs": "export const VERSION = 2;\n" },
+      "Merge pull request #54 from 23Lemon/codex/shared-engine",
+    )
+    markCiGreen(vShared.full)
+    const sharedDeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(sharedDeploy.code, 0, sharedDeploy.stderr)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${vShared.short}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), vShared.short)
+
+    // Verify exact manifest schema matching server/src/backup-runner.mjs
+    const backupFiles = fs.readdirSync(path.join(fakeServer.remoteRoot, "backups"))
+    const manifestName = backupFiles.find((f) => f.includes(`predeploy-${vShared.short}.sqlite.manifest.json`))
+    assert.ok(manifestName)
+    const manifestJson = JSON.parse(fs.readFileSync(path.join(fakeServer.remoteRoot, "backups", manifestName), "utf8"))
+    assert.equal(manifestJson.schemaVersion, 1)
+    assert.equal(manifestJson.ledgerBundled, false)
+    assert.equal(manifestJson.verified, true)
+    assert.ok(Number.isSafeInteger(manifestJson.tableCount) && manifestJson.tableCount >= 2)
+    assert.match(manifestJson.backupId, /predeploy-/)
+    assert.match(manifestJson.sha256, /^[a-f0-9]{64}$/)
+
+    // 4. Another web-only deploy (vWeb3) on top of vShared -> default rollback MUST ONLY roll back web (vWeb3 -> vShared), NOT backend!
+    const vWeb3 = repo.commitFiles({ "app/court.jsx": "export function NumberBadge() { return 'v3' }\n" }, "fix(web): court badge (#55)")
+    markCiGreen(vWeb3.full)
+    const web3Deploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(web3Deploy.code, 0, web3Deploy.stderr)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${vShared.short}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), vWeb3.short)
+
+    const pairedRb = await execCli({ argv: ["rollback"], env, stdinText: "ROLLBACK\n", fetchImpl, testOverrides })
+    assert.equal(pairedRb.code, 0, pairedRb.stderr)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), vShared.short)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${vShared.short}`) // Backend untouched!
+
+    // 5. Re-deploying vWeb3 after rollback succeeds cleanly (no "Release already exists")
+    const redeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(redeploy.code, 0, redeploy.stderr)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), vWeb3.short)
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
+})
+
+// ==================== FAILURE & EDGE-CASE REGRESSIONS ====================
+
+test("failure regressions: post-lock drift, hot-backup failure, health timeout partial_failure, migration fail hint, network drop unknown state, SPA fallback rejection", async () => {
+  const baseDir = makeTempDir("tt deploy fail space ")
+  try {
+    const fakeServer = createFakeServerEnv(baseDir)
+    const repo = createFakeOfficialRepo(baseDir)
+    seedRemoteInitialRelease(fakeServer, repo, repo.v1Full)
+
+    const ciRunsBySha = new Map()
+    const markCiGreen = (fullSha) => {
+      ciRunsBySha.set(fullSha, [
+        { id: 201, run_number: 20, head_sha: fullSha, event: "push", head_branch: "main", status: "completed", conclusion: "success" },
+      ])
+    }
+
+    const configPath = path.join(baseDir, "cfg space", "deploy.env")
+    fs.mkdirSync(path.dirname(configPath), { recursive: true })
+    const historyPath = path.join(baseDir, "cfg space", "history.jsonl")
+    const gitCacheDir = path.join(baseDir, "cache space", "official.git")
+    fs.writeFileSync(
+      configPath,
+      [
+        "TT_DEPLOY_SSH_HOST=fake-prod-alias",
+        "TT_DEPLOY_ORIGIN=https://sim.example",
+        `TT_DEPLOY_REMOTE_ROOT=${fakeServer.remoteRoot}`,
+        `TT_DEPLOY_HISTORY_FILE=${historyPath}`,
+        `TT_DEPLOY_GIT_CACHE_DIR=${gitCacheDir}`,
+        "TT_DEPLOY_HEALTH_TIMEOUT_SEC=2",
+      ].join("\n") + "\n",
+    )
+
+    const testOverrides = {
+      repoUrl: repo.bareDir,
+      sshBin: fakeServer.sshBin,
+      ciApiBaseUrl: "http://127.0.0.1:9999",
+      webBuildCmd: createFakeWebBuildCmd(),
+    }
+    const env = { ...process.env, TT_DEPLOY_CONFIG: configPath }
+    const fetchImpl = createMockFetch({ fakeServer, ciRunsBySha })
+
+    // A. Post-lock snapshot drift aborts cleanly before any upload/build/switch
+    const vBackend1 = repo.commitFiles({ "server/src/index.mjs": "export const serverVersion = 2;\n" }, "feat(server): v2 (#60)")
+    markCiGreen(vBackend1.full)
+    fakeServer.updateState({ driftContainerAfterLockTo: "tt-tactics-server:deadbee" })
+    const driftRes = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(driftRes.code, 1)
+    assert.match(driftRes.stderr, /确认期间已发生变化/)
+    fakeServer.updateState({ containerImage: `tt-tactics-server:${repo.v1Short}`, driftContainerAfterLockTo: "" })
+
+    // B. SQLite hot backup failure (non-zero sqlite3 exit) stops BEFORE container switch
+    fakeServer.updateState({ failSqliteBackup: true })
+    const bkFail = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(bkFail.code, 1)
+    assert.match(bkFail.stderr, /sqlite_hot_backup/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${repo.v1Short}`)
+    fakeServer.updateState({ failSqliteBackup: false })
+
+    // C. compose up succeeds, health check times out -> MUST record partial_failure with REAL switched container SHA (not falsely "not switched"!)
+    fakeServer.updateState({ failHealthAfterSwitch: true })
+    const healthTimeout = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(healthTimeout.code, 1)
+    assert.match(healthTimeout.stderr, /部分失败/)
+    assert.match(healthTimeout.stderr, /tt-deploy rollback/)
+    const histAfterTimeout = readLocalHistory(historyPath)
+    const lastTimeoutRec = histAfterTimeout[histAfterTimeout.length - 1]
+    assert.equal(lastTimeoutRec.status, "partial_failure")
+    assert.equal(lastTimeoutRec.resultingBackendSha, vBackend1.short) // Re-read real state!
+    assert.equal(lastTimeoutRec.stateVerifiedAfterFailure, true)
+    // Reset to v1 healthy
+    fakeServer.updateState({
+      containerImage: `tt-tactics-server:${repo.v1Short}`,
+      containerHealth: "healthy",
+      failHealthAfterSwitch: false,
+    })
+
+    // D. Network/SSH drops right after switch so post-failure re-read fails -> MUST record "unknown" + stateVerifiedAfterFailure=false
+    fakeServer.updateState({ dropSshAfterSwitch: true, failHealthAfterSwitch: true })
+    const netDrop = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(netDrop.code, 1)
+    const histAfterDrop = readLocalHistory(historyPath)
+    const lastDropRec = histAfterDrop[histAfterDrop.length - 1]
+    assert.equal(lastDropRec.status, "partial_failure")
+    assert.equal(lastDropRec.stateVerifiedAfterFailure, false)
+    assert.equal(lastDropRec.resultingBackendSha, "unknown")
+    assert.equal(lastDropRec.resultingWebSha, "unknown")
+    assert.ok(!String(lastDropRec.errorSummary || "").includes("203.0.113.99")) // IP redacted!
+    // Network drop prevented remote lock release; verify lock remains intact until operator clears it
+    const staleLockDir = path.join(fakeServer.remoteRoot, "logs", ".tt-deploy.lock")
+    assert.ok(fs.existsSync(staleLockDir))
+    fs.rmSync(staleLockDir, { recursive: true, force: true })
+    fakeServer.updateState({
+      dropSshAfterSwitch: false,
+      sshDropped: false,
+      failHealthAfterSwitch: false,
+      containerImage: `tt-tactics-server:${repo.v1Short}`,
+      containerHealth: "healthy",
+    })
+
+    // E. Migration attempted and fails -> rollbackHint MUST NOT suggest safe `tt-deploy rollback`!
+    const vMig = repo.commitFiles(
+      { "server/drizzle/0005_test.sql": "ALTER TABLE routines ADD COLUMN x TEXT;\n" },
+      "feat(server): migration (#61)",
+    )
+    markCiGreen(vMig.full)
+    fakeServer.updateState({ failMigrate: true })
+    const migFail = await execCli({
+      argv: ["deploy"],
+      env,
+      stdinText: "DEPLOY\nAPPROVE MIGRATION\n",
+      fetchImpl,
+      testOverrides,
+    })
+    assert.equal(migFail.code, 1)
+    assert.doesNotMatch(migFail.stderr, /tt-deploy rollback/)
+    assert.match(migFail.stderr, /场景 B/)
+    fakeServer.updateState({ failMigrate: false })
+
+    // F. SPA fallback returning 200 text/html for /web-assets/*.js MUST fail post-deploy verification!
+    const vWebSpa = repo.commitFiles({ "web/src/main.jsx": "export const v = 'spa-check';\n" }, "feat(web): spa check (#62)")
+    markCiGreen(vWebSpa.full)
+    // First apply vMig cleanly so backend is on vMig
+    const migApply = await execCli({
+      argv: ["deploy"],
+      env,
+      stdinText: "DEPLOY\nAPPROVE MIGRATION\n",
+      fetchImpl: createMockFetch({ fakeServer, ciRunsBySha, spaFallbackForAssets: true }),
+      testOverrides,
+    })
+    assert.equal(migApply.code, 1)
+    assert.match(migApply.stderr, /SPA fallback/)
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
+})
+
+test("macOS .command launcher: valid bash syntax and works with spaces in path", () => {
+  execFileSync("bash", ["-n", REAL_COMMAND_LAUNCHER], { stdio: "pipe" })
+  const content = fs.readFileSync(REAL_COMMAND_LAUNCHER, "utf8")
+  assert.match(content, /SCRIPT_DIR="\$\(cd -- "\$\(dirname -- "\$0"\)" && pwd\)"/)
+  assert.doesNotMatch(content, /23Lemon@|root@|\b\d{1,3}(?:\.\d{1,3}){3}\b/)
+})
