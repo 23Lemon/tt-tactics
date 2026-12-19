@@ -73,8 +73,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 38px;
-  min-height: 38px;
+  min-width: 44px;
+  min-height: 44px;
   max-width: 148px;
   padding: 6px 10px;
   border: 1.5px solid var(--rally-control-border, #788f83);
@@ -707,8 +707,9 @@
   }
 
   .web-account-button {
-    padding: 0 6px;
-    min-width: 38px;
+    padding: 0 8px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .web-sync-strip {
@@ -719,23 +720,35 @@
 
 @media (max-width: 430px) {
   .web-shell .rally-topbar-inner {
-    padding: 6px 10px;
-    gap: 6px;
+    padding: 6px 8px;
+    gap: 4px;
   }
 
   .web-shell .rally-topbar-left,
   .web-shell .rally-topbar-right {
-    gap: 6px;
+    gap: 4px;
   }
 
   .web-shell .rally-mode-switch button {
-    padding: 4px 9px;
+    padding: 4px 8px;
     font-size: 13px;
   }
 
   .web-shell .rally-library-button {
-    padding: 6px 9px;
+    padding: 6px 8px;
     font-size: 13px;
+    gap: 4px;
+  }
+
+  .web-shell .rally-library-button svg {
+    display: none;
+  }
+
+  .web-shell .web-account-button {
+    padding: 0 6px;
+    min-width: 44px;
+    min-height: 44px;
+    gap: 3px;
   }
 
   .web-sync-strip {
@@ -752,6 +765,20 @@
   .web-inline-actions button,
   .web-actions button {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 360px) {
+  .web-shell .rally-brand-icon {
+    display: none;
+  }
+
+  .web-shell .rally-mode-switch button {
+    padding-inline: 7px;
+  }
+
+  .web-shell .rally-library-button {
+    padding-inline: 7px;
   }
 }
 

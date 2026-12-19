@@ -56,9 +56,10 @@
 .rally-topbar-inner {
   max-width: 1200px;
   margin: 0 auto;
-  min-height: 54px;
+  min-height: 56px;
   padding: 6px 14px;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -66,8 +67,13 @@
 .rally-topbar-left,
 .rally-topbar-right {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+.rally-topbar-right {
+  flex-shrink: 0;
 }
 .rally-brand-icon {
   border-radius: 6px;
@@ -75,18 +81,20 @@
 }
 .rally-mode-switch {
   display: inline-flex;
+  align-items: center;
   padding: 2px;
   border-radius: 8px;
   background: #e6ece7;
   gap: 2px;
+  flex-shrink: 0;
 }
 .rally-mode-switch button {
-  min-height: 36px;
+  min-height: 44px;
   padding: 4px 12px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--rally-muted);
+  color: #43584e;
   font-size: 14px;
   font-weight: 400;
   white-space: nowrap;
@@ -102,7 +110,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
   border: 1px solid var(--rally-line);
   border-radius: 8px;
@@ -120,13 +128,16 @@
 .rally-icon-button {
   display: inline-grid;
   place-items: center;
-  min-width: 38px;
-  min-height: 38px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   border: 1px solid var(--rally-line);
   border-radius: 8px;
   background: var(--rally-paper);
   color: var(--rally-ink);
+  flex-shrink: 0;
 }
 .rally-icon-button:hover {
   border-color: var(--rally-hard);
@@ -1512,16 +1523,53 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   }
 }
 
-@media (max-width: 370px) {
+@media (max-width: 430px) {
   .rally-topbar-inner {
     padding-inline: 10px;
+    gap: 6px;
+  }
+  .rally-topbar-left,
+  .rally-topbar-right {
+    gap: 6px;
   }
   .rally-mode-switch button {
     padding-inline: 9px;
+    font-size: 13px;
   }
   .rally-library-button {
-    padding-inline: 9px;
+    padding-inline: 10px;
     font-size: 13px;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 390px) {
+  .rally-topbar-inner {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .rally-topbar-left,
+  .rally-topbar-right {
+    gap: 4px;
+  }
+  .rally-mode-switch button {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  .rally-library-button {
+    padding-inline: 8px;
+    font-size: 13px;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 370px) {
+  .rally-brand-icon {
+    width: 20px;
+    height: 20px;
+  }
+  .rally-library-button svg {
+    display: none;
   }
   .rally-serve-picker {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1577,9 +1625,10 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 .rally-workspace { overflow-anchor: none; }
 .rally-step-pill { max-width: 100%; }
 .rally-step-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 350px) {
-  .rally-library-button svg { display: none; }
-  .rally-topbar-left, .rally-topbar-right { gap: 4px; }
+@media (max-width: 340px) {
+  .rally-brand-icon { display: none; }
+  .rally-mode-switch button { padding-inline: 7px; font-size: 12px; }
+  .rally-library-button { padding-inline: 7px; font-size: 12px; }
 }
 @media (max-width: 560px) {
   .rally-chip-zone {
@@ -1606,6 +1655,7 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 /* Completed lines opt into the external viewer. Keep court controls outside the frame. */
 .rally-display-switch {
   display: inline-flex;
+  align-items: center;
   gap: 3px;
   padding: 3px;
   border-radius: 10px;
@@ -1613,14 +1663,15 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   margin: 3px 0 8px;
 }
 .rally-display-switch button {
-  min-height: 34px;
-  padding: 0 12px;
+  min-height: 44px;
+  padding: 0 18px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--rally-muted);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .rally-display-switch button[aria-pressed="true"] {
   background: var(--rally-accent);
@@ -1641,8 +1692,8 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   align-items: center;
   justify-content: flex-end;
   gap: 14px;
-  min-height: 40px;
-  margin: -48px 0 8px 158px;
+  min-height: 50px;
+  margin: -58px 0 8px 206px;
 }
 .rally-replay-top-actions {display: inline-flex; align-items: center; gap: 12px}
 .rally-replay-top > a {text-decoration: none}
@@ -1694,12 +1745,15 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
 body:has(.rally-replay:modal) {overflow: hidden}
 @media (max-width: 899px) {
   .rally-replay-body {height: clamp(252px, 39dvh, 385px)}
-  .rally-replay-top {gap: 9px; margin-left: 138px}
-  .rally-display-switch button {padding-inline: 8px}
+  .rally-replay-top {gap: 9px; margin-left: 198px}
+  .rally-display-switch button {padding-inline: 16px}
   .rally-replay-top .rally-link-button {font-size: 12px; gap: 3px}
+}
+@media (max-width: 480px) {
+  .rally-replay-top {margin: 0 0 8px; min-height: 44px; justify-content: flex-start}
 }
 @media (max-width: 359px) {
   .rally-replay-top button svg {display: none}
-  .rally-replay-top {margin-left: 120px; gap: 6px}
-  .rally-display-switch button {padding-inline: 6px}
+  .rally-replay-top {gap: 8px}
+  .rally-display-switch button {padding-inline: 14px}
 }

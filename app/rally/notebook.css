@@ -598,7 +598,7 @@
   font-size: 13px;
 }
 .notebook-rate-clear {
-  min-height: 32px;
+  min-height: 44px;
   min-width: 44px;
   padding: 0;
   color: var(--book-action);
@@ -686,13 +686,14 @@
   padding: 2px 0 8px;
 }
 .notebook-rate-presets button {
-  min-height: 32px;
-  padding: 2px 10px;
-  border: 1px solid var(--book-rule);
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--rally-control-border, var(--book-rule));
   border-radius: 999px;
   background: var(--book-paper);
-  color: var(--book-muted);
-  font-size: 13px;
+  color: var(--book-ink);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 .notebook-rate-presets button[aria-pressed='true'] {
@@ -982,16 +983,16 @@
 .notebook-quicklog-note input {
   flex: 1;
   min-width: 0;
-  min-height: 42px;
+  min-height: 44px;
   padding: 8px 10px;
-  border: 1px solid var(--book-rule);
+  border: 1px solid var(--rally-control-border, var(--book-rule));
   border-radius: 8px;
   background: var(--book-paper);
   font-size: 14px;
 }
 .notebook-quicklog-note button {
   flex: none;
-  min-height: 42px;
+  min-height: 44px;
   padding-inline: 14px;
 }
 .notebook-quicklog-tap {
@@ -1005,42 +1006,59 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
-.notebook-quicklog-target select {
+.notebook-quicklog-target select,
+.notebook-practice select {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
-  padding: 4px 8px;
-  border: 1px solid var(--book-rule);
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--rally-control-border, var(--book-rule));
   border-radius: 7px;
   background: var(--book-paper);
   color: var(--book-ink);
-  font-size: 13px;
+  font-size: 14px;
+}
+@media (max-width: 799px) {
+  .notebook-quicklog-target select,
+  .notebook-practice select {
+    font-size: 16px;
+  }
 }
 .notebook-quicklog-tags {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  display: grid;
   gap: 8px;
 }
 .notebook-quicklog-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
 }
 .notebook-quicklog-pills button {
-  min-height: 38px;
-  padding: 4px 14px;
-  border: 1px solid var(--book-rule);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--rally-control-border, var(--book-rule));
+  border-radius: 10px;
   background: var(--book-paper);
   color: var(--book-ink);
-  font-size: 14px;
+  font-size: 16px;
+  font-weight: 500;
 }
 .notebook-quicklog-pills button[aria-pressed='true'] {
   border-color: var(--book-action);
   background: var(--book-selected);
   color: var(--book-action);
+  font-weight: 600;
+}
+.notebook-quicklog-tags > .routine-button {
+  width: 100%;
+  min-height: 48px;
+  font-size: 15px;
   font-weight: 600;
 }
 .notebook-quicklog-hint {

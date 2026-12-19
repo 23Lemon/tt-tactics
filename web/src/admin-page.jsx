@@ -10,18 +10,21 @@ import {
   LogOut,
   RefreshCw,
   Settings,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Ticket,
   Users,
 } from "lucide-react"
 import { createAdminClient } from "./admin-client.mjs"
+import { buildWechatInviteMessage, copyTextToClipboard } from "./admin-invite-share.mjs"
 import {
   computePagination,
   isResponseFresh,
   resolveRevalidationDecision,
   resolveVisibilityHideAction,
 } from "./admin-session-guard.mjs"
+import { buildLocalTotpQrSvgData } from "./admin-totp-qr.mjs"
 import { createAuthClient } from "./auth-client.mjs"
 import { publishAuthScopeChange, subscribeAuthScopeChanges } from "./scoped-drafts.mjs"
 import "./admin-page.css"
@@ -132,6 +135,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   // TOTP setup & verify state (strictly memory-only, cleared immediately after use/logout)
   const [setupPassword, setSetupPassword] = useState("")
   const [setupSecret, setSetupSecret] = useState(null)
+  const [setupCopyStatus, setSetupCopyStatus] = useState(null)
   const [totpCode, setTotpCode] = useState("")
   const [recoveryCode, setRecoveryCode] = useState("")
   const [useRecoveryMode, setUseRecoveryMode] = useState(false)
@@ -153,6 +157,8 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const [inviteMaxUses, setInviteMaxUses] = useState("5")
   const [inviteHours, setInviteHours] = useState("168")
   const [createdInvite, setCreatedInvite] = useState(null)
+  const [inviteCopyStatus, setInviteCopyStatus] = useState(null)
+  const [showManualShareFallback, setShowManualShareFallback] = useState(false)
 
   // User disable confirmation state
   const [pendingDisableUserId, setPendingDisableUserId] = useState("")
@@ -183,6 +189,8 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const clearDashboardMemoryState = useCallback(() => {
     abortAndBumpDataRequests()
     setCreatedInvite(null)
+    setInviteCopyStatus(null)
+    setShowManualShareFallback(false)
     setInviteCustomCode("")
     setOverview(null)
     setUsersData(null)
@@ -194,14 +202,37 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     setPanelNotice("")
   }, [abortAndBumpDataRequests])
 
+  const clearTotpSetupState = useCallback(() => {
+    setSetupSecret(null)
+    setSetupPassword("")
+    setSetupCopyStatus(null)
+    setTotpCode("")
+    setGateError("")
+  }, [])
+
   const clearSensitiveMemoryState = useCallback(() => {
     clearDashboardMemoryState()
     setSetupSecret(null)
     setSetupPassword("")
+    setSetupCopyStatus(null)
     setTotpCode("")
     setRecoveryCode("")
     setUseRecoveryMode(false)
   }, [clearDashboardMemoryState])
+
+  const totpQr = useMemo(
+    () => (setupSecret?.otpauthUri ? buildLocalTotpQrSvgData(setupSecret.otpauthUri) : null),
+    [setupSecret],
+  )
+
+  const wechatInviteMessage = useMemo(
+    () => (createdInvite?.code ? buildWechatInviteMessage({ code: createdInvite.code }) : ""),
+    [createdInvite],
+  )
+
+  useEffect(() => () => {
+    clearSensitiveMemoryState()
+  }, [clearSensitiveMemoryState])
 
   // Enforce private page title & noindex robots meta tag; never register SW on /admin.
   useEffect(() => {
@@ -276,6 +307,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       if (decision.wipeSetupSecret) {
         setSetupSecret(null)
         setSetupPassword("")
+        setSetupCopyStatus(null)
         setTotpCode("")
         setRecoveryCode("")
         setUseRecoveryMode(false)
@@ -556,6 +588,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       })
       if (seq !== checkSeqRef.current || parentUserIdRef.current !== expectedAccountId) return
       setSetupPassword("")
+      setSetupCopyStatus(null)
       setSetupSecret(result)
     } catch (problem) {
       if (seq === checkSeqRef.current) {
@@ -577,6 +610,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       await adminClient.confirmMfa({ totpCode, expectedAccountId })
       if (seq !== checkSeqRef.current || parentUserIdRef.current !== expectedAccountId) return
       setSetupSecret(null)
+      setSetupCopyStatus(null)
       setTotpCode("")
       await evaluateGate({ reason: "mfa-confirm" })
     } catch (problem) {
@@ -780,6 +814,8 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
         return
       }
       setCreatedInvite(res.invite)
+      setInviteCopyStatus(null)
+      setShowManualShareFallback(false)
       setInviteLabel("")
       setInviteCustomCode("")
       setInviteOffset(0)
@@ -911,12 +947,57 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     }
   }
 
-  async function copyText(text) {
-    try {
-      await navigator.clipboard?.writeText(text)
-      setPanelNotice("已复制到剪贴板。")
-    } catch {
-      setPanelError("浏览器未授予剪贴板权限，请手动选中复制。")
+  function dismissCreatedInvite() {
+    setCreatedInvite(null)
+    setInviteCopyStatus(null)
+    setShowManualShareFallback(false)
+  }
+
+  async function handleCopyTotpSecret() {
+    const manualSecret = totpQr?.parsed?.secret
+    if (!manualSecret) return
+    const result = await copyTextToClipboard(manualSecret)
+    if (result.ok) {
+      setSetupCopyStatus({ tone: "ok", text: "已复制手动密钥，请在验证器 App 中粘贴。" })
+    } else {
+      setSetupCopyStatus({
+        tone: "error",
+        text: "复制失败：当前浏览器未授予剪贴板权限，请手动选中上方密钥复制。",
+      })
+    }
+  }
+
+  async function handleCopyInviteCode() {
+    const code = createdInvite?.code
+    if (!code) return
+    const result = await copyTextToClipboard(code)
+    if (result.ok) {
+      const msg = "已复制邀请码。"
+      setInviteCopyStatus({ tone: "ok", text: msg })
+      setPanelNotice(msg)
+      setPanelError("")
+    } else {
+      const msg = "复制邀请码失败：当前浏览器未授予剪贴板权限，请手动选中上方邀请码复制。"
+      setInviteCopyStatus({ tone: "error", text: msg })
+      setPanelError(msg)
+      setPanelNotice("")
+    }
+  }
+
+  async function handleCopyWechatInvite() {
+    if (!wechatInviteMessage) return
+    const result = await copyTextToClipboard(wechatInviteMessage)
+    if (result.ok) {
+      const msg = "已复制微信邀请文案，可直接粘贴发送给球友。"
+      setInviteCopyStatus({ tone: "ok", text: msg })
+      setPanelNotice(msg)
+      setPanelError("")
+    } else {
+      const msg = "复制微信邀请文案失败：当前浏览器未授予剪贴板权限，请手动全选下方文案复制。"
+      setShowManualShareFallback(true)
+      setInviteCopyStatus({ tone: "error", text: msg })
+      setPanelError(msg)
+      setPanelNotice("")
     }
   }
 
@@ -1058,9 +1139,72 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
             </form>
           ) : (
             <form className="web-form" onSubmit={handleConfirmMfa}>
+              <div className="admin-totp-box">
+                <strong>1. 使用 Microsoft Authenticator 等验证器扫码（本机离线生成，仅展示一次）</strong>
+                {totpQr ? (
+                  <>
+                    <div className="admin-totp-qr-wrap">
+                      <svg
+                        className="admin-totp-qr"
+                        role="img"
+                        aria-label="管理员 TOTP 绑定二维码"
+                        viewBox={`0 0 ${totpQr.viewBoxSize} ${totpQr.viewBoxSize}`}
+                        width={220}
+                        height={220}
+                        shapeRendering="crispEdges"
+                      >
+                        <rect width={totpQr.viewBoxSize} height={totpQr.viewBoxSize} fill="#ffffff"/>
+                        <path d={totpQr.pathData} fill="#000000"/>
+                      </svg>
+                      <small className="admin-card-sub">
+                        打开 Microsoft Authenticator → 添加账户 → 其他账户 → 扫描此二维码（全程本机生成，不经过任何在线服务）。
+                      </small>
+                    </div>
+                    <div className="admin-totp-manual">
+                      <strong>无法扫码？手动输入密钥</strong>
+                      <code className="admin-totp-secret" data-totp-manual-secret="true">
+                        {totpQr.parsed.secret}
+                      </code>
+                      <div className="admin-meta-line">
+                        {totpQr.parsed.issuer && <span>发行方：{totpQr.parsed.issuer}</span>}
+                        {totpQr.parsed.account && <span>账号：{totpQr.parsed.account}</span>}
+                        <span>{totpQr.parsed.digits} 位 · {totpQr.parsed.period} 秒</span>
+                      </div>
+                      <div className="web-inline-actions">
+                        <button
+                          type="button"
+                          className="rally-button"
+                          data-action="copy-totp-secret"
+                          disabled={gateBusy}
+                          onClick={() => void handleCopyTotpSecret()}
+                        >
+                          <Copy size={14} aria-hidden="true"/>复制手动密钥
+                        </button>
+                      </div>
+                      {setupCopyStatus && (
+                        <p
+                          className={setupCopyStatus.tone === "error" ? "web-error" : "web-feedback"}
+                          role={setupCopyStatus.tone === "error" ? "alert" : "status"}
+                        >
+                          {setupCopyStatus.text}
+                        </p>
+                      )}
+                    </div>
+                    <details className="admin-totp-uri-details">
+                      <summary>查看完整 otpauth 链接（备用）</summary>
+                      <div className="admin-code-box">
+                        <code>{setupSecret.otpauthUri}</code>
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <div className="admin-code-box">
+                    <code>{setupSecret.otpauthUri}</code>
+                  </div>
+                )}
+              </div>
+
               <div className="admin-code-box">
-                <strong>1. 将以下 otpauth 链接导入验证器 App（仅展示一次）</strong>
-                <code>{setupSecret.otpauthUri}</code>
                 <strong>2. 妥善保存一次性恢复码（服务端仅存不可逆摘要）</strong>
                 <div className="admin-recovery-grid">
                   {(setupSecret.recoveryCodes ?? []).map((code) => (
@@ -1088,7 +1232,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   type="button"
                   className="rally-button"
                   disabled={gateBusy}
-                  onClick={() => setSetupSecret(null)}
+                  onClick={clearTotpSetupState}
                 >
                   取消
                 </button>
@@ -1632,17 +1776,49 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
               </form>
 
               {createdInvite && (
-                <div className="admin-code-box" role="status">
-                  <strong>新邀请码（仅展示一次，离开或刷新后不再可见）</strong>
+                <div className="admin-code-box" role="status" data-invite-once="true">
+                  <strong>新邀请码（仅展示一次，隐藏、离开或刷新后不可恢复明文）</strong>
                   <code>{createdInvite.code}</code>
                   <div className="web-inline-actions">
-                    <button type="button" className="rally-button" onClick={() => void copyText(createdInvite.code)}>
+                    <button
+                      type="button"
+                      className="rally-button"
+                      data-action="copy-invite-code"
+                      onClick={() => void handleCopyInviteCode()}
+                    >
                       <Copy size={14} aria-hidden="true"/>复制邀请码
                     </button>
-                    <button type="button" className="rally-link-button" onClick={() => setCreatedInvite(null)}>
+                    <button
+                      type="button"
+                      className="rally-button primary"
+                      data-action="copy-wechat-invite"
+                      onClick={() => void handleCopyWechatInvite()}
+                    >
+                      <Share2 size={14} aria-hidden="true"/>复制微信邀请文案
+                    </button>
+                    <button type="button" className="rally-link-button" onClick={dismissCreatedInvite}>
                       我已保存，隐藏明文
                     </button>
                   </div>
+                  {inviteCopyStatus && (
+                    <p
+                      className={inviteCopyStatus.tone === "error" ? "web-error" : "web-feedback"}
+                      role={inviteCopyStatus.tone === "error" ? "alert" : "status"}
+                    >
+                      {inviteCopyStatus.text}
+                    </p>
+                  )}
+                  {showManualShareFallback && wechatInviteMessage && (
+                    <label className="web-field admin-share-fallback">
+                      <span>手动复制微信邀请文案（关闭或离开后不可恢复）</span>
+                      <textarea
+                        readOnly
+                        rows={4}
+                        value={wechatInviteMessage}
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                    </label>
+                  )}
                 </div>
               )}
             </div>

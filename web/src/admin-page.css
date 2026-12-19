@@ -395,6 +395,82 @@
   user-select: all;
 }
 
+.admin-totp-box {
+  padding: 12px;
+  border: 1px solid #b7cec1;
+  border-radius: 10px;
+  background: var(--rally-selected, #e7f1ec);
+  display: grid;
+  gap: 12px;
+}
+
+.admin-totp-qr-wrap {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--rally-line, #d5dfd9);
+  border-radius: 10px;
+  background: #ffffff;
+  text-align: center;
+}
+
+.admin-totp-qr {
+  display: block;
+  width: min(220px, 100%);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  background: #ffffff;
+  border-radius: 6px;
+}
+
+.admin-totp-manual {
+  display: grid;
+  gap: 8px;
+}
+
+.admin-totp-secret {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1.5px solid var(--rally-control-border, #788f83);
+  color: var(--rally-ink, #1c2b24);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  word-break: break-all;
+  user-select: all;
+}
+
+.admin-totp-uri-details {
+  border-top: 1px solid #b7cec1;
+  padding-top: 8px;
+}
+
+.admin-totp-uri-details summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rally-accent, #2c5b49);
+}
+
+.admin-totp-uri-details .admin-code-box {
+  margin-top: 6px;
+  padding: 8px;
+}
+
+.admin-share-fallback textarea {
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  user-select: all;
+}
+
 .admin-recovery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -510,5 +586,10 @@
   .admin-shell .admin-nav-tabs {
     border: 1.5px solid ButtonBorder;
     forced-color-adjust: auto;
+  }
+
+  .admin-shell .admin-totp-qr,
+  .admin-shell .admin-totp-qr-wrap {
+    forced-color-adjust: none;
   }
 }
