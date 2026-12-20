@@ -157,9 +157,91 @@
   top: 0;
   bottom: 0;
   border-radius: 0;
-  z-index: 1;
+  z-index: 2;
   cursor: crosshair;
   touch-action: manipulation;
+}
+.tt-board .tt-aim-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  padding: 6px 8px;
+  border: 2px solid #ffd177cc;
+  background: #ffd1771c;
+  box-shadow: inset 0 0 0 1px #ffd17744;
+}
+.tt-board[data-receiver='opponent'] .tt-aim-guide {
+  padding-right: 36px;
+}
+.tt-board[data-receiver='me'] .tt-aim-guide {
+  padding-left: 36px;
+}
+.tt-board .tt-aim-guide[data-tone='adjust'] {
+  border-color: #f3a196cc;
+  background: #e25f521a;
+  box-shadow: inset 0 0 0 1px #f3a19644;
+}
+@keyframes tt-aim-breath {
+  0% {
+    background: #ffd17712;
+    box-shadow: inset 0 0 0 1px #ffd17736;
+  }
+  50% {
+    background: #ffd17730;
+    box-shadow: inset 0 0 14px #ffd17748;
+  }
+  100% {
+    background: #ffd1771c;
+    box-shadow: inset 0 0 0 1px #ffd17744;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tt-board .tt-aim-guide[data-tone='aim'] {
+    animation: tt-aim-breath 1.8s ease-in-out 2 forwards;
+  }
+}
+.tt-board .tt-aim-hint-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid #ffd17788;
+  background: #142a22d9;
+  color: #fff6df;
+  font: 600 11px/1.35 system-ui, sans-serif;
+  text-align: center;
+  text-wrap: balance;
+  box-shadow: 0 2px 10px #0c1d174d;
+  backdrop-filter: blur(2px);
+}
+.tt-board .tt-aim-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tt-active);
+}
+.rally-destination .tt-foot[data-prompt='aim'] {
+  color: var(--rally-amber, #85500d);
+}
+.rally-destination .tt-foot[data-prompt='aim'] strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--rally-amber-soft, #fdf5e6);
+  color: var(--rally-amber, #85500d);
+}
+.rally-destination .tt-foot[data-prompt='adjust'] {
+  color: var(--rally-danger, #a83b32);
 }
 .tt-board .tt-pin {
   width: 34px;

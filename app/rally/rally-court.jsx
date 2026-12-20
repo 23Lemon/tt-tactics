@@ -217,6 +217,7 @@ export function RallyCourt({
   sideControls,
   stance = false,
   overview = false,
+  aimHint = null,
 }) {
   const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
   const shot = shots[active]
@@ -445,6 +446,21 @@ export function RallyCourt({
             </div>
           ))}
           {sideControls}
+          {onAim && aimHint && (
+            <div
+              className="tt-aim-guide"
+              data-tone={aimHint.tone || 'aim'}
+              style={{ left: aimLeft, width: aimWidth }}
+              aria-hidden="true"
+            >
+              {aimHint.text && (
+                <span className="tt-aim-hint-pill">
+                  <i className="tt-aim-dot" />
+                  <span>{aimHint.text}</span>
+                </span>
+              )}
+            </div>
+          )}
           {onAim && (
             <button
               type="button"
@@ -470,7 +486,7 @@ export function RallyCourt({
       </div>
       {portrait && labelSides && <div className="tt-top tt-bottom">{sideLabel('me')}</div>}
       {label && (
-        <div className="tt-foot">
+        <div className="tt-foot" data-prompt={aimHint?.tone || undefined}>
           <strong aria-live="polite">{label}</strong>
           {footAction}
         </div>

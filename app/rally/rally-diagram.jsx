@@ -92,19 +92,31 @@ export function StartingCourt({ draft, onPick, header }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview, hasError = false }) {
   const shots = draftShots(draft).slice(0, index + 1)
   const shot = shots[index]
+  const actor = actorAt(draft, index)
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
   const canAim = ready && !showStance
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
-  const label = shot.zone
-    ? [preview ? '预览' : shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
-    : !draft.setup.family
-    ? '先选发球和旋转，再点落点'
-    : !draft.setup.spin
-    ? '选好旋转，再点落点'
-    : index === 0 ? `点${shot.receiver === 'opponent' ? '对手' : '我方'}半台选发球落点` : `第${index + 1}板 · 待选接法`
+  const halfName = shot.receiver === 'opponent' ? '右侧对手半台' : '左侧我方半台'
+  const needsLanding = Boolean(canAim && !shot.zone)
+  const aimHint = needsLanding
+    ? { tone: 'aim', text: index === 0 ? '点击此处选择发球落点' : '点击此处选择落点' }
+    : canAim && hasError
+      ? { tone: 'adjust' }
+      : null
+  const label = hasError && canAim
+    ? `当前落点不可行，点${halfName}重新选点`
+    : shot.zone
+      ? [preview ? '预览' : shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
+      : !draft.setup.family
+        ? '先在下方选发球手法，再选旋转和落点'
+        : !draft.setup.spin
+          ? `选好旋转后，点${halfName}选落点`
+          : index === 0
+            ? `点击${halfName}，选择发球落点`
+            : `在下方选择${actor === 'me' ? '我方' : '对手'}的第${index + 1}板技术`
   function aim(point) {
     const { u, v } = pointToHalf(point, shot.receiver, draft)
     onPoint(index, u, v)
@@ -128,6 +140,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, p
         overview={draft.active < 0}
         labelSides={false}
         label={label}
+        aimHint={aimHint}
         flightMargin
         onAim={canAim ? aim : undefined}
       />
