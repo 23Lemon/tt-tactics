@@ -2,7 +2,7 @@
 
 这个工具帮助球友拆解发球与第三板、接发与第四板，把打得出来的线路存成可回看、可分享的套路。推荐服务于实战预判和训练选择。规则排序是教学判断，尚无实战频率或得分率标定。
 
-新对话接手时，从本文件了解产品和代码入口，再读 [AGENTS.md](AGENTS.md) 的开发规则。涉及模型依据时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立自托管后端技术方案、八批路线图与部署环境时查 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)，涉及实际行为时以当前源码和对应入口为准。
+新对话接手时，从本文件了解产品和代码入口，再读 [AGENTS.md](AGENTS.md) 的开发规则。涉及模型依据时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立自托管后端技术方案、批次路线图与部署环境时查 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)，涉及实际行为时以当前源码和对应入口为准。
 
 ## 产品流程
 
@@ -13,7 +13,7 @@
 - **我发球（`serve`）**。我发球 → 对手接发 → 我的第三板。对手接发建议用于提前预判。
 - **我接发（`receive`）**。对手发球 → 我接发 → 对手第三板 → 我的第四板。
 - 顶栏为单行结构：左侧品牌图标与 `[我发球 | 我接发]` 分段切换，右侧常驻「套路笔记本」与「⋯」更多菜单（收纳推荐开局、球路详情、双方设置、新建套路、关于推荐，首页选边时隐藏当前不可用项）。双方持拍手与胶面作为球台左上/右上角的可点标签，点击打开「双方设置」。
-- 新建时从完整球台选发球方：左半台「我发球 · 练发球和第三板」进入一三板，右半台「我接发 · 练接发和第四板」进入二四板。球台下方在无已存记录时提供可直接试打的示例开局，有记录时展示最近套路快捷入口（可直达详情或记实战）。两站各自在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。推荐线路可先预览，再决定是否替换当前草稿。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板；手机底部实色操作栏在有操作时显示，提供推进、预览确认或取消、加一板与「保存套路（N 条线路）」。
+- 新建时从完整球台选发球方：左半台「我发球 · 练发球和第三板」进入一三板，右半台「我接发 · 练接发和第四板」进入二四板。球台下方在无已存记录时提供可直接试打的示例开局，有记录时展示最近套路快捷入口（可直达详情或记实战）。各入口分别在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。推荐线路可先预览，再决定是否替换当前草稿。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板；手机底部实色操作栏在有操作时显示，提供推进、预览确认或取消、加一板与「保存套路（N 条线路）」。
 - 工作台采用非覆盖共用布局：手机端（`< 900px`）为「完整球台在上 + 满宽当前板面板在下」上下结构，顶部显示单行板次进度条与线路切换条；台内外等比例绘制，工作台用箭头标出超出视野的延伸方向，球路详情按轨迹扩展视野，落点与区名自动避让，并在下滑长列表时按需吸顶、展开「发球设置」时缩小球台并保留吸顶，唤起软键盘时释放吸顶。桌面宽屏（`≥ 900px`，主体宽至 1200px）为左大球台（约 59%）与右当前板面板（约 41%）两栏并排，全轨迹与落点零遮挡。
 - 「对手常用解法」用于「我发球」模式的第二板自动建议（第 2 板标题栏提供快捷入口）。选项按对手正反手的实际胶面显示，默认全选，可一键清空或恢复全选。手动筛选后，所选手法先按实际来球与胶面校验，再求解落点。保存有同场景的第二板计数时，已记录次数影响预判排序。
 - 新草稿默认空白。我方沿用个人默认持拍手和胶皮，未设置时为右手双反。对手单独设置，新草稿为右手双反。我方始终在左，对手始终在右，正反手区和侧旋随持拍手换向。
@@ -38,9 +38,9 @@
 | --- | --- | --- |
 | GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好和个人默认存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
 | ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路、对手偏好和个人默认按账号进 D1。匿名数据保存在本机，个人默认与账号设置分别保留。访客从保存窗口登录，返回同一标签页后可继续保存。同模式已有账号草稿时，由用户选择保留账号草稿或采用访客线路。 | [app/page.tsx](app/page.tsx) → [app/site-workbench.jsx](app/site-workbench.jsx) → 同一工作台，通过 [Site 存储适配](app/site-routine-storage.mjs) 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
-| 独立自托管站（第 1–8 批已合并；第 9 批生产适配待合并） | 定位为未来主站（球友邀请内测后面向公众，核心永久免费），采用同源静态 Vite + `/api` 架构、浏览器计算与服务端校验。第 1–8 批（含第 8 批 #47 容器回环编排、Caddy 同源模板、在线热备与 7 天留存、30 天加密异地/去重告警接口、防复活恢复演练与人工发布/回滚清单）均已合并；第 9 批新增开发/封闭测试/生产三模式门禁与安全硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重与独立站邮件链接可用性）、版本化静态构建与原子切换脚本、受控迁移脚本及封闭容器联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)）；真实实机验证、正式域名、自动 HTTPS、真实 Resend 发信与生产上线归属第 10 批并须另行人工授权。 | [web/README.md](web/README.md)、[server/README.md](server/README.md) 与 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)（共享 `app/rally/` 工作台与 `lib/table-tennis/*.mjs` 校验引擎），方案、路线图与运维规范见 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)。 |
+| 独立自托管站 | [独立站](https://lemonlab.me/)已进入邀请内测。游客在本机使用，账号数据通过同源 `/api` 同步。 | [前端入口](web/src/main.jsx) → [工作台与账号界面](web/src/web-app.jsx) → [后端](server/README.md)。[部署规范与上线记录](DEPLOYMENT.md)。 |
 
-[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是两站的业务源码。Sites 托管仓库接收从已审查提交生成的源码，并保留现有项目的 `.openai/hosting.json`。两站使用各自的存储，跨站搬迁用 JSON。独立自托管后端上线后与现有两站保持隔离，不破坏既有入口。
+[23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是三端业务源码。三端独立存储，跨站搬迁套路用 JSON。Sites 托管仓库从已审查提交接收源码，保留现有项目的 `.openai/hosting.json`。各端发布版本可能不同，核对时分别记录实际版本。
 
 ## 文件地图
 
@@ -61,10 +61,10 @@
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |
 | [pages/build.mjs](pages/build.mjs) · [docs/](docs/) | Pages 构建入口、生成后的静态页面和资源，以及手写的模型说明。 |
 | [.githooks/](.githooks/) | 仓库共享的 Git 提交/推送前身份与隐私校验钩子（`pre-commit`、`commit-msg`、`pre-push`）。 |
-| [web/](web/) | 独立自托管站前端 Vite 入口（第 4–8 批已合并；第 9 批补齐邮件验证/重置/换绑落地链接处理与版本化 `build-meta.json` 构建；共享 `app/rally/` 工作台与 `lib/table-tennis/` 引擎，详见 [web/README.md](web/README.md)）。 |
-| [server/](server/) | 独立自托管后端服务（独立 `package.json` 与锁文件；第 1–8 批已合并；第 9 批新增开发/封闭测试/生产三模式门禁与安全硬化、Resend 免费套餐适配与持久日月保守配额、中文手机模板、受控迁移脚本与封闭容器真实 HTTP 联测工具，详见 [server/README.md](server/README.md)）。 |
-| [deploy/](deploy/) · [.github/workflows/independent-site-build.yml](.github/workflows/independent-site-build.yml) | 第 8 批已合并（#47）并经第 9 批加固的仅回环 `docker-compose.yml`、Caddy 本地与生产同源反代模板、无密钥 `.env` 示例、定时热备与静态原子切换脚本（`switch-web-release.sh`）、[RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)、[CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 及仅构建校验 CI 工作流。 |
-| [BACKEND-PLAN.md](BACKEND-PLAN.md) · [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) · [DEPLOYMENT.md](DEPLOYMENT.md) | 独立自托管后端长期技术方案、八批串行实施路线图与验收标准，以及服务器部署与运维规范。 |
+| [web/](web/) | 独立站前端、游客与账号存储、离线队列及管理页。见[前端联调与测试](web/README.md)。 |
+| [server/](server/) | 独立站 API、认证、SQLite 数据与迁移、邮件及备份。见[后端运行与测试](server/README.md)。 |
+| [deploy/](deploy/) · [CI 工作流](.github/workflows/independent-site-build.yml) | 容器与 Caddy 配置、热备和发布工具。CI 只构建和验证。见[封闭联测](deploy/CLOSED-VERIFICATION.md)、[本机部署工具](deploy/LOCAL-DEPLOY.md)和[发布与回滚清单](deploy/RELEASE-CHECKLIST.md)。 |
+| [BACKEND-PLAN.md](BACKEND-PLAN.md) · [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) · [DEPLOYMENT.md](DEPLOYMENT.md) | 独立自托管后端长期技术方案、串行实施路线图与验收标准，以及服务器部署与运维规范。 |
 
 ## 数据与模型约定
 
@@ -82,7 +82,7 @@
 
 **分享与同步。** 单条分享 JSON 形如 `{ format: "tt-tactics/routine", version: 1|2|3, routine: { … } }`（标准单线路用 v1、多线路用 v2、含续板用 v3），包含名称、模式、双方手别、状态、分类、笔记和完整步骤。默认分享省略笔记内容，用户可主动勾选。导入生成独立套路，分享不携带账号、记录 ID 或 revision。Site 的 D1 套路表和偏好表按服务器确认的 ChatGPT 用户 ID 隔离，写操作用 revision 处理跨设备并发。账号尚未设置对手偏好时可一次性导入该浏览器的旧接法偏好。个人默认在浏览器和账号间分别保留，既有套路格式保持兼容。Site D1 在发布此功能前应用增量迁移 `0005_player_profile_defaults.sql`，保留已有接法偏好和 revision。
 
-**全量备份。** 两站的「导出备份」按内容选择 v1–v7，下载 `{ format: "tt-tactics/routine-library", version, routines: […] }`，包含所有模式、分类、笔记及已有复盘。「导入套路」校验后在相应存储中事务追加新记录。「导入套路」支持选择文件或粘贴 JSON，自动识别单条套路与整库备份。再次导入同一份文件会再次追加。
+**全量备份。** 三端的「导出备份」按内容选择 v1–v7，下载 `{ format: "tt-tactics/routine-library", version, routines: […] }`，包含所有模式、分类、笔记及已有复盘。「导入套路」校验后在相应存储中事务追加新记录。「导入套路」支持选择文件或粘贴 JSON，自动识别单条套路与整库备份。再次导入同一份文件会再次追加。
 
 **现行推荐链路与已知局限。** 当前引擎先求实际飞行和落台，区分首落点与二跳台内、侧边出台、底线出台，再由 `readIncoming`、`assessStroke`、`optionsFor` 依次提取来球状态、筛查适用性、模拟回球并排序；「正确处理」的真实轨迹用于后续板次，误读旋转的对比供分析查看。现行开发分支（相对 `739d2cf` 基线完成 R01–R09 并经 R10 独立验收核验）存在以下边界与已知局限：
 
@@ -98,7 +98,7 @@
 
 ## 本地开发和发布
 
-每项任务先同步 `main`，从最新 `main` 新建工作分支。完成检查后通过 PR 合入 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。首次克隆或换机开发时，启用仓库身份校验钩子并按 [AGENTS.md](AGENTS.md) 配置 GitHub noreply 提交身份：
+先执行 `git fetch origin main`，从最新 `origin/main` 新建工作分支。每次 PR 获准并合入后，按 [AGENTS.md 的原目录同步步骤](AGENTS.md#每次-pr-合并后同步原目录)更新本机 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。首次克隆或换机开发时，启用仓库身份校验钩子并按 [AGENTS.md](AGENTS.md) 配置 GitHub noreply 提交身份：
 
 ```sh
 git config --local core.hooksPath .githooks
@@ -112,7 +112,7 @@ npm ci
 npm run dev:pages
 ```
 
-提交双端改动前检查：
+按改动范围检查：
 
 ```sh
 npm test
@@ -133,16 +133,15 @@ node scripts/prepare-site-release.mjs <完整-GitHub-SHA> <现有-Sites-checkout
 
 脚本从该提交选取 Worker 和共用源码，保留托管配置，并写入 `.openai/tt-tactics-release.json`。脚本发现托管源码有未经审查的改动会停止。首次发布使用第 44 版的托管源码作为迁移基线。核对生成的差异后，在 Sites checkout 用锁定依赖安装、运行 `npm test`，按 Sites 的现有构建、保存和发布流程更新同一项目。准备脚本只改本地 checkout。给未合并提交做隔离验证时，可对测试副本传 `--preview`，然后用 `npm run dev` 或 `npm run build` 检查。D1 预览初始化见 [README](README.md#local-d1-migrations)。
 
-**双端验收。** 共同工作台或规则变更发布两站。确认 Pages 部署的 SHA 与 Site 发布源码标记的 GitHub SHA 一致，并记录 Site 版本与发布结果。单端变更按涉及范围发布，文档通过 PR 合入。需要回退 Site 时使用上一已验证的 Site 版本，并核对数据库兼容性。
+**独立站开发与发布。** 仓库根目录和 `server/` 各有锁文件。根目录执行 `npm ci` 后执行 `npm --prefix server ci`。前端用 `npm run dev:web`，测试用 `npm run test:web` 和 `npm --prefix server test`，静态构建用 `npm run build:web`。联调见[前端说明](web/README.md)和[后端说明](server/README.md)。独立站生产发布须另行授权，按[部署规范](DEPLOYMENT.md)执行。
 
-## 已确立但尚未实现的演进方向
+**按入口验收。** 共同工作台或规则变更检查三端，按获批范围分别发布。Pages 与 Site 同批发布时核对部署 SHA 和托管源码标记，记录 Site 版本。回退 Site 时使用上一已验证版本，并核对数据库兼容性。独立站单独核对前后端版本。纯文档变更走 PR，无需重发应用。
 
-以下方向已确定为后续改造目标，**尚未在当前代码中实现**：
+## 后续方向
 
-- **独立自托管主站与串行后端演进**：定位为未来主站（球友邀请内测后面向公众，核心永久免费），保留现有品牌 UI、GitHub Pages 与 ChatGPT Site。当前已完成服务器第一阶段基础环境初始化，且第 1–8 批（含第 8 批 #47 容器回环编排、Caddy 同源模板、在线热备与 7 天留存、30 天加密异地/去重告警接口与防复活恢复演练）均已合并；第 9 批生产运行模式门禁与安全硬化、Resend 免费套餐服务端适配（含持久日月保守限额与中文手机模板）、版本化静态构建与原子切换、受控迁移与封闭容器联测工具已实现待合并（仅本机与模拟 `fetch` 验证；本机无 Docker/Caddy 未实跑容器）；第 10 批实机复测、正式域名、自动 HTTPS、真实 Resend 发信/异地/告警与生产上线均须另行人工核验与授权。
 - **界面信息透出与独立对手档案**：按需在工作台界面透出可选到位/站位追问、临场时间线、多线路质量对比、漏防代价排行与 `2×2` 备战分支；在数据模型层评估新增独立对手 ID 字段以替代仅按 `category` 分类区分。
 - **未标定技术与真实世界实验标定**：持续评估 `UNVERIFIED_TECHNIQUES`（挑拉、紧凑起板、扣杀、放高球、中远台救球）与防弧细化的标定需求；基于球馆实测与教练盲评校准碰撞/摩擦系数、挥拍净空包络、业余选手到位速度分布及临界球/高吊前冲的比赛选择边界。
-- **发球触球高度与三维扩展（待讨论）**：后续可考虑在「发球设置」开放球心距台面高度，以及三维球台呈现；现有二维落点、二跳出边和连续轨迹仍是当前工作流。
+- **发球触球高度与三维扩展（待讨论）**：后续可考虑在「发球设置」开放球心距台面高度，以及站内三维编辑（已可通过 PingGo 播放线路）；现有二维落点、二跳出边和连续轨迹仍是当前工作流。
 
 ## 待验证假设（未经真人或教练实测标定）
 
