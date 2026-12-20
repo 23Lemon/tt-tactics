@@ -42,26 +42,30 @@ TT_DEPLOY_ORIGIN=https://<你的正式域名>
 
 > 如需避免 GitHub API 匿名查询 CI 的速率限制，可按需在终端临时导出只读 `GITHUB_TOKEN`。
 
-### 2. 安装 `tt-deploy` 命令（任选其一）
+### 2. 从已合并的 main 独立安装或更新
 
-- **方式 A（推荐）：软链到本机用户目录**
-  ```sh
-  mkdir -p ~/.local/bin
-  ln -sf "$(pwd)/deploy/scripts/tt-deploy" ~/.local/bin/tt-deploy
-  ```
-  在仓库根目录执行上面的命令。确保 `~/.local/bin` 已在 `~/.zshrc` 的 `PATH` 中，之后可在任意目录直接运行 `tt-deploy`。
-- **方式 B：直接在仓库内运行**
-  ```sh
-  ./deploy/scripts/tt-deploy status
-  ```
-- **方式 C：macOS 双击图形启动**
-  在 Finder 中双击 `deploy/local/TT-Tactics-Deploy.command`（也可为它创建桌面替身），会在终端打开交互菜单并支持含空格路径。
+在可信的项目原目录按 [AGENTS.md](../AGENTS.md#每次-pr-合并后同步原目录) 同步并确认工作区干净，确保 `~/.local/bin` 在 `PATH` 中，再执行以下命令。已有配置的机器可跳过第 1 步。
 
----
+```sh
+node deploy/local/install.mjs
+tt-deploy help
+```
 
-### 3. 切换或清理工作目录前
+[安装脚本](local/install.mjs)核对本地 `main` 与已获取的 `origin/main` 一致，从该提交导出入口和配套模块到 `~/.local/share/tt-deploy/release-<完整 SHA>-<随机后缀>/`。离线试启动成功后切换 `current` 软链接，保留旧版本。安装不连接服务器，不改配置和部署历史。
 
-用 `ls -l ~/.local/bin/tt-deploy` 查看软链接目标，也要检查 Finder 替身指向的 `.command`。若目标在独立 worktree，更新原目录的 `main` 不会更新那里的工具代码，删除该 worktree 会使入口失效。先保留目标目录，需要迁移时再核对新目录的版本和配套脚本，重新关联入口并用 `tt-deploy status` 只读验证。
+- 终端仍用 `tt-deploy`。已有指向本仓库已登记工作树的部署脚本软链接会自动迁移。遇到其他同名文件或未知链接会停止。
+- macOS 双击 `~/Applications/TT-Tactics-Deploy.command`。可在 Finder 用 ⇧⌘G 输入 `~/Applications`。若曾给旧菜单创建替身或固定到程序坞，需改用这个新入口。
+- 只有工具代码变化时才需重新安装。安装版本决定本机运行的工具代码。实际发布仍从官方仓库获取最新 `main` 并核验该提交的 push CI，保留人工确认和迁移审批。
+
+### 3. 验证与清理工作树
+
+```sh
+command -v tt-deploy
+ls -l ~/.local/bin/tt-deploy ~/.local/share/tt-deploy/current
+tt-deploy status
+```
+
+确认命令指向 `~/.local/share/tt-deploy/current/deploy/scripts/tt-deploy`，且 `current` 指向独立版本目录。在项目外验证只读状态，macOS 可用新菜单的选项 1。再检查其他软链接和 Finder 替身。仍有依赖时保留工作树。
 
 ## 三、常用命令
 

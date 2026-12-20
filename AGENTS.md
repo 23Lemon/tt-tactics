@@ -16,7 +16,10 @@
 3. 在 `main` 上先用 `git merge-base --is-ancestor HEAD origin/main` 确认可以快进，再执行 `git merge --ff-only origin/main`。任一步失败即停止并说明原因，禁止为同步而自动丢弃、收起（`git stash`）、重置或改写本地工作。
 4. 用 `git rev-parse HEAD origin/main` 核对提交相同，用 `git status -sb` 确认工作区干净。交付时说明原目录的分支、短 SHA 与同步结果，便于 Gemini 等工具读取。同步不包含部署、删除分支或清理 worktree。
 
-另行清理 worktree 前，先检查未提交、未推送的工作及依赖该路径的命令、软链接和桌面替身，尤其是[本机部署工具](deploy/LOCAL-DEPLOY.md)。
+### 工具更新与工作树清理
+
+- **部署工具更新**。若本次合并变更了 `deploy/local/` 或 `deploy/scripts/tt-deploy`，同步后检查本机是否已安装。已采用独立安装的机器按[本机部署工具](deploy/LOCAL-DEPLOY.md)刷新并用 `tt-deploy help` 验证。未安装时无需自动安装。此步骤不执行生产部署。
+- **另行清理 worktree**。先检查未提交、未推送的工作及命令、软链接和 Finder 替身的实际目标。独立安装的 `tt-deploy` 与菜单不依赖 worktree。若发现旧入口仍指向待清理目录，先保留该目录，迁移并验证入口后再按授权清理。
 
 ## 1. 找准要改的入口
 
