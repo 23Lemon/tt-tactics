@@ -1,12 +1,10 @@
 import { serve } from "@hono/node-server"
-import { eq } from "drizzle-orm"
 import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 import { createApp } from "./app.mjs"
 import { createAuthService } from "./auth.mjs"
 import { resolveAuthConfig, resolveServerConfig, tightenProcessUmask } from "./config.mjs"
 import { openDatabase } from "./db/client.mjs"
-import { ledgerSyncState } from "./db/schema.mjs"
 import {
   RevocationLedgerError,
   deriveSiblingLedgerPath,

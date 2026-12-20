@@ -438,10 +438,11 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   const [twiddle, setTwiddle] = useState(startTwiddled || Boolean(existing?.face && existing.face !== strokeFace(existing.tech)))
   const actor = actorAt(draft, draft.active)
   const hasMixedRubbers = rubberFor(draft, actor, 'fh') !== rubberFor(draft, actor, 'bh')
-  const faceFor = id => twiddle && hasMixedRubbers ? (strokeFace(id) === 'fh' ? 'bh' : 'fh') : undefined
+  const faceFor = useCallback(id => twiddle && hasMixedRubbers
+    ? (strokeFace(id) === 'fh' ? 'bh' : 'fh') : undefined, [twiddle, hasMixedRubbers])
   const assessments = useMemo(() => Object.fromEntries(
     Object.keys(STROKES).map(key => [key, assessChoice(draft, draft.active, key, results, faceFor(key))]),
-  ), [results, draft, twiddle, hasMixedRubbers])
+  ), [results, draft, faceFor])
   return <Modal title="自选技术" close={close} wide>
     <div className="rally-custom-form"><input type="search" placeholder="搜索技术，如抢冲、快撕、侧兜" aria-label="搜索技术" value={query} onChange={event => setQuery(event.target.value)} />
       {hasMixedRubbers && <label className="rally-check"><input type="checkbox" checked={twiddle} onChange={event => setTwiddle(event.target.checked)} />倒板用另一面胶皮（正手 {RUBBERS[rubberFor(draft, actor, 'fh')].name} ／ 反手 {RUBBERS[rubberFor(draft, actor, 'bh')].name}）</label>}
@@ -584,29 +585,32 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
 }
 
 export default function RallyWorkbench({ routines, draftStore, signIn, topBarRight, storageCopy, preferencesAdapter }) {
-  const [mode, setMode] = useState('serve')
-  const [entry, setEntry] = useState(() => ({ draft: createDraft('serve') }))
+  // Pages and the standalone app mount in the browser. Site must first hydrate
+  // the server's blank view, then read account and pending sign-in drafts.
+  const [initial] = useState(() => signIn ? null : draftStore.restore())
+  const [mode, setMode] = useState(initial?.resume ?? 'serve')
+  const [entry, setEntry] = useState(() => initial?.resume ? null : { draft: createDraft('serve') })
   const [exampleSession, setExampleSession] = useState(null)
   const [replaceMode, setReplaceMode] = useState(null)
-  const [drafts, setDrafts] = useState(() => ({ serve: createDraft('serve'), receive: createDraft('receive') }))
-  const [draftStorageReady, setDraftStorageReady] = useState(false)
+  const [drafts, setDrafts] = useState(() => initial?.drafts ?? { serve: createDraft('serve'), receive: createDraft('receive') })
+  const [draftStorageReady, setDraftStorageReady] = useState(Boolean(initial))
   const [signInDraft, setSignInDraft] = useState(null)
   const previousDrafts = useRef(drafts)
-  const didRestoreDrafts = useRef(false)
+  const didRestoreDrafts = useRef(Boolean(initial))
   const manualPlayerEditRef = useRef({ entry: false, serve: false, receive: false })
   const [stancePreview, setStancePreview] = useState(null)
   const [serveSettingsOpen, setServeSettingsOpen] = useState(false)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [pendingFinal, setPendingFinal] = useState(null)
   const [undoSnapshot, setUndoSnapshot] = useState(null)
-  const [servePart, setServePart] = useState('family')
+  const [servePart, setServePart] = useState(initial?.resume ? null : 'family')
   const [dialog, setDialog] = useState(null)
   const [playersOpenRepertoire, setPlayersOpenRepertoire] = useState(false)
   const [manager, setManager] = useState(null)
   const [managerTarget, setManagerTarget] = useState(null)
   const [toast, setToast] = useState(null)
   const [records, setRecords] = useState([])
-  const fromNotebook = useRef({ serve: false, receive: false })
+  const fromNotebook = useRef({ serve: Boolean(drafts.serve.saved), receive: Boolean(drafts.receive.saved) })
   const replayRef = useRef(null)
   const [replayReset, setReplayReset] = useState(0)
   const workspaceRef = useRef(null)
@@ -744,6 +748,9 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     fromNotebook.current = { serve: Boolean(restored.serve.saved), receive: Boolean(restored.receive.saved) }
     setDrafts(restored)
     if (resume) {
+      // The server cannot read localStorage. Restore both modes and the active
+      // selection together before paint, without writing the blank SSR state.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMode(resume)
       setEntry(null)
       setServePart(null)

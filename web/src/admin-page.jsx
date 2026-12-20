@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowLeft,
@@ -257,76 +257,79 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     }
   }, [])
 
-  const evaluateGate = useCallback(
-    async ({ reason = "init" } = {}) => {
+  const checkGate = useCallback(
+    () => {
       const seq = ++checkSeqRef.current
       const prevGateStatus = gateStatusRef.current
       const prevUserId = parentUserIdRef.current
-      if (reason !== "focus") {
-        setGateError("")
-      }
 
-      const session = await authClient.getSession()
-      if (seq !== checkSeqRef.current) return
+      return authClient.getSession().then(async session => {
+        if (seq !== checkSeqRef.current) return
 
-      if (session.status === "unavailable") {
-        isLockedRef.current = true
-        clearSensitiveMemoryState()
-        parentUserIdRef.current = ""
-        setParentUser(null)
-        gateStatusRef.current = "unavailable"
-        setGate({ status: "unavailable", error: "当前无法连接本地后端服务，请稍后重试。" })
-        return
-      }
-      if (session.status === "disabled") {
-        isLockedRef.current = true
-        clearSensitiveMemoryState()
-        parentUserIdRef.current = ""
-        setParentUser(null)
-        gateStatusRef.current = "disabled"
-        setGate({ status: "disabled", error: "服务端认证未配置，默认拒绝访问管理页面。" })
-        return
-      }
-      if (session.status !== "authenticated" || !session.user) {
-        isLockedRef.current = true
-        clearSensitiveMemoryState()
-        parentUserIdRef.current = ""
-        setParentUser(null)
-        gateStatusRef.current = "unauthenticated"
-        setGate({ status: "unauthenticated" })
-        return
-      }
+        if (session.status === "unavailable") {
+          isLockedRef.current = true
+          clearSensitiveMemoryState()
+          parentUserIdRef.current = ""
+          setParentUser(null)
+          gateStatusRef.current = "unavailable"
+          setGate({ status: "unavailable", error: "当前无法连接本地后端服务，请稍后重试。" })
+          return
+        }
+        if (session.status === "disabled") {
+          isLockedRef.current = true
+          clearSensitiveMemoryState()
+          parentUserIdRef.current = ""
+          setParentUser(null)
+          gateStatusRef.current = "disabled"
+          setGate({ status: "disabled", error: "服务端认证未配置，默认拒绝访问管理页面。" })
+          return
+        }
+        if (session.status !== "authenticated" || !session.user) {
+          isLockedRef.current = true
+          clearSensitiveMemoryState()
+          parentUserIdRef.current = ""
+          setParentUser(null)
+          gateStatusRef.current = "unauthenticated"
+          setGate({ status: "unauthenticated" })
+          return
+        }
 
-      const adminCheck = await adminClient.getAdminSession({ expectedAccountId: session.user.id })
-      if (seq !== checkSeqRef.current) return
+        const adminCheck = await adminClient.getAdminSession({ expectedAccountId: session.user.id })
+        if (seq !== checkSeqRef.current) return
 
-      const decision = resolveRevalidationDecision({
-        prevGateStatus,
-        prevUserId,
-        nextSession: session,
-        nextAdminCheck: adminCheck,
+        const decision = resolveRevalidationDecision({
+          prevGateStatus,
+          prevUserId,
+          nextSession: session,
+          nextAdminCheck: adminCheck,
+        })
+
+        if (decision.wipeSetupSecret) {
+          setSetupSecret(null)
+          setSetupPassword("")
+          setSetupCopyStatus(null)
+          setTotpCode("")
+          setRecoveryCode("")
+          setUseRecoveryMode(false)
+        }
+        if (decision.wipeDashboard || (prevUserId && prevUserId !== session.user.id)) {
+          clearDashboardMemoryState()
+        }
+
+        parentUserIdRef.current = session.user.id
+        setParentUser(session.user)
+        isLockedRef.current = adminCheck.status !== "authenticated"
+        gateStatusRef.current = adminCheck.status
+        setGate(adminCheck)
       })
-
-      if (decision.wipeSetupSecret) {
-        setSetupSecret(null)
-        setSetupPassword("")
-        setSetupCopyStatus(null)
-        setTotpCode("")
-        setRecoveryCode("")
-        setUseRecoveryMode(false)
-      }
-      if (decision.wipeDashboard || (prevUserId && prevUserId !== session.user.id)) {
-        clearDashboardMemoryState()
-      }
-
-      parentUserIdRef.current = session.user.id
-      setParentUser(session.user)
-      isLockedRef.current = adminCheck.status !== "authenticated"
-      gateStatusRef.current = adminCheck.status
-      setGate(adminCheck)
     },
     [authClient, adminClient, clearSensitiveMemoryState, clearDashboardMemoryState],
   )
+
+  const evaluateGate = useCallback(({ reason } = {}) => {
+    if (reason !== "focus") setGateError("")
+    return checkGate()
+  }, [checkGate])
 
   const lockAndWipeForLeave = useCallback(
     (eventType) => {
@@ -350,7 +353,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   )
 
   useEffect(() => {
-    void evaluateGate({ reason: "init" })
+    void checkGate()
     const unsubscribe = subscribeAuthScopeChanges(() => {
       isLockedRef.current = true
       checkSeqRef.current += 1
@@ -387,6 +390,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     window.addEventListener("pageshow", onPageShow)
     window.addEventListener("focus", onFocus)
     return () => {
+      checkSeqRef.current += 1
       unsubscribe()
       document.removeEventListener("visibilitychange", onVisibilityChange)
       window.removeEventListener("pagehide", onPageHide)
@@ -394,7 +398,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       window.removeEventListener("focus", onFocus)
       abortAndBumpDataRequests()
     }
-  }, [evaluateGate, clearSensitiveMemoryState, lockAndWipeForLeave, abortAndBumpDataRequests])
+  }, [checkGate, evaluateGate, clearSensitiveMemoryState, lockAndWipeForLeave, abortAndBumpDataRequests])
 
   const handleApiError = useCallback(
     (problem, fallback) => {
@@ -510,33 +514,33 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     ],
   )
 
+  // Entering a session loads the current filters. Typing in search must not submit it.
+  const loadDashboard = useEffectEvent(() => { void refreshAll() })
   useEffect(() => {
-    if (gate.status === "authenticated" && parentUser?.id) {
-      void refreshAll()
-    }
+    if (gate.status === "authenticated" && parentUser?.id) loadDashboard()
   }, [gate.status, parentUser?.id])
 
-  // Auto-recheck gate when short admin session expires in browser
+  const expireSession = useEffectEvent(() => {
+    isLockedRef.current = true
+    clearSensitiveMemoryState()
+    gateStatusRef.current = "revalidating"
+    setGate({ status: "revalidating" })
+    void evaluateGate({ reason: "expired" })
+  })
+
   useEffect(() => {
     if (gate.status !== "authenticated" || !Number.isFinite(gate.expiresAt)) return
     const remaining = gate.expiresAt - Date.now()
     if (remaining <= 0) {
-      isLockedRef.current = true
-      clearSensitiveMemoryState()
-      gateStatusRef.current = "revalidating"
-      setGate({ status: "revalidating" })
-      void evaluateGate({ reason: "expired" })
+      // A session can expire between the response and commit. Wipe immediately,
+      // before an expired dashboard can remain interactive for another tick.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      expireSession()
       return
     }
-    const timer = setTimeout(() => {
-      isLockedRef.current = true
-      clearSensitiveMemoryState()
-      gateStatusRef.current = "revalidating"
-      setGate({ status: "revalidating" })
-      void evaluateGate({ reason: "expired" })
-    }, Math.min(remaining + 250, 60 * 60 * 1000))
+    const timer = setTimeout(() => expireSession(), Math.min(remaining + 250, 60 * 60 * 1000))
     return () => clearTimeout(timer)
-  }, [gate.status, gate.expiresAt, clearSensitiveMemoryState, evaluateGate])
+  }, [gate.status, gate.expiresAt])
 
   async function handleParentSignIn(event) {
     event.preventDefault()

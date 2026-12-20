@@ -298,14 +298,14 @@ async function runBrowserWalkthrough() {
 
     // Sign in through real UI form!
     await client.eval(`document.querySelector('.web-account-button').click()`)
-    await waitFor(() => client.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal" })
+    await waitFor(() => client.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal" })
     await client.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
         setter.call(el, val);
         el.dispatchEvent(new Event('input', { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), ${JSON.stringify(email)});
+      setVal(document.querySelector('input[autocomplete="username"]'), ${JSON.stringify(email)});
       setVal(document.querySelector('input[type="password"]'), ${JSON.stringify(password)});
     })()`)
     await clickButtonByText(client, "登录云端")
@@ -319,6 +319,18 @@ async function runBrowserWalkthrough() {
     await client.eval(`document.querySelector('.web-account-button').click()`)
     await waitFor(() => client.eval(`document.body.textContent.includes('打开 30 天回收站')`), { label: "account modal" })
     await checkNoHorizontalOverflow(client, "account-modal-390px")
+    const nickname = 'input[autocomplete="nickname"]'
+    assert.equal(await client.eval(`document.querySelector('${nickname}').value`), "窄屏实测球友")
+    await client.eval(`(() => {
+      const input = document.querySelector('${nickname}')
+      input.closest('details').open = true
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '回归测试球友')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await clickButtonByText(client, "保存昵称")
+    await waitFor(() => client.eval(`document.body.textContent.includes('显示昵称已更新')`), { label: "nickname saved" })
+    assert.equal(await client.eval(`document.querySelector('${nickname}').value`), "回归测试球友")
+
 
     await clickButtonByText(client, "打开 30 天回收站")
     await waitFor(() => client.eval(`document.body.textContent.includes('回收站实测勾手发抢')`), { label: "trash item rendered" })
@@ -398,6 +410,7 @@ async function runBrowserWalkthrough() {
         viewport: "390x844",
         checkedFlows: [
           "sign-in",
+          "nickname-save-and-session-refresh",
           "30d-trash-list-and-restore",
           "full-json-export",
           "reauth-wrong-password-rejected",

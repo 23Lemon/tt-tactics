@@ -10,7 +10,6 @@ import {
   featureUsageDaily,
   playerPreferences,
   routineImports,
-  routines,
   session as sessionTable,
   siteSettings,
   user as userTable,

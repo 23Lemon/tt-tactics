@@ -6,6 +6,8 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   globalIgnores([
+    "docs/pages-assets/**",
+    ".next/**",
     "dist/**",
     "web/dist/**",
     ".vinext/**",
@@ -14,6 +16,11 @@ const eslintConfig = defineConfig([
     "outputs/**",
     "work/**",
   ]),
+  {
+    // Both Vite clients use native navigation. Site still uses the Next router.
+    files: ["pages/**", "web/**"],
+    rules: { "@next/next/no-html-link-for-pages": "off" },
+  },
   {
     files: ["components/ui/**/*.{ts,tsx}", "hooks/use-mobile.ts"],
     rules: {

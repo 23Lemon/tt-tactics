@@ -4,12 +4,13 @@ import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { startServer } from "../../server/src/index.mjs"
 import { createLocalMockMailer } from "../../server/src/mailer.mjs"
 import { startWebPreviewServer } from "../preview.mjs"
 
-const REPO_ROOT = path.resolve(new URL("../..", import.meta.url).pathname)
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url))
 
 test("web/build.mjs emits non-sensitive versioned build-meta.json and preview server serves it with no-cache alongside live email-link redirects", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-web-b9-"))

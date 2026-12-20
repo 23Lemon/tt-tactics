@@ -789,7 +789,7 @@ test("admin gate enforces server-configured stable userId, mandatory TOTP, singl
     password: "AdminPassword!1",
     inviteCode: invite.code,
   })
-  const { user: regularUser } = await seed.registerAndVerify({
+  await seed.registerAndVerify({
     name: "普通球友",
     email: "player@example.test",
     password: "PlayerPassword!1",

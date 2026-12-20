@@ -1001,36 +1001,40 @@ function TrashModal({
 }) {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
+  const [reload, setReload] = useState(0)
   const [busyKey, setBusyKey] = useState("")
   const [error, setError] = useState("")
   const [feedback, setFeedback] = useState("")
   const [confirmDeleteId, setConfirmDeleteId] = useState("")
   const [confirmEmpty, setConfirmEmpty] = useState(false)
 
-  const loadTrash = useCallback(async () => {
-    if (isOffline) {
-      setLoading(false)
-      return
-    }
+  function loadTrash() {
     setLoading(true)
     setError("")
-    try {
-      const result = await offlineStorage.listTrashedRoutines()
-      setItems(result.items ?? [])
-    } catch (problem) {
-      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
-        onAuthMismatch?.(problem)
-        return
-      }
-      setError(problem instanceof Error ? problem.message : "无法加载回收站，请稍后重试。")
-    } finally {
-      setLoading(false)
-    }
-  }, [offlineStorage, isOffline, onAuthMismatch])
+    setReload(count => count + 1)
+  }
 
   useEffect(() => {
-    void loadTrash()
-  }, [loadTrash])
+    if (isOffline) return
+    let active = true
+    async function readTrash() {
+      try {
+        const result = await offlineStorage.listTrashedRoutines()
+        if (active) setItems(result.items ?? [])
+      } catch (problem) {
+        if (!active) return
+        if (problem?.code === "ACCOUNT_MISMATCH" || problem?.code === "ACCOUNT_DELETED" || problem?.status === 401) {
+          onAuthMismatch?.(problem)
+          return
+        }
+        setError(problem instanceof Error ? problem.message : "无法加载回收站，请稍后重试。")
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void readTrash()
+    return () => { active = false }
+  }, [offlineStorage, isOffline, onAuthMismatch, reload])
 
   async function handleRestore(item) {
     if (busyKey || isOffline) return
@@ -1050,7 +1054,7 @@ function TrashModal({
       }
       setError(problem instanceof Error ? problem.message : "恢复套路失败，请刷新后重试。")
       if (problem?.status === 410 || problem?.status === 404) {
-        void loadTrash()
+        loadTrash()
       }
     } finally {
       setBusyKey("")
@@ -1126,7 +1130,7 @@ function TrashModal({
                   type="button"
                   className="rally-button"
                   disabled={loading || Boolean(busyKey)}
-                  onClick={() => void loadTrash()}
+                  onClick={() => loadTrash()}
                 >
                   <RefreshCw size={14} aria-hidden="true"/>刷新
                 </button>
@@ -1250,7 +1254,9 @@ function AccountDeletionModal({
   onAuthMismatch,
 }) {
   const [status, setStatus] = useState(deletionStatus ?? { status: "active" })
-  const [loadingStatus, setLoadingStatus] = useState(!isOffline)
+  const [checkedStorage, setCheckedStorage] = useState(null)
+  const loadingStatus = !isOffline && checkedStorage !== offlineStorage
+  if (isOffline && checkedStorage) setCheckedStorage(null)
   const [busyKey, setBusyKey] = useState("")
   const [error, setError] = useState("")
   const [feedback, setFeedback] = useState("")
@@ -1270,12 +1276,8 @@ function AccountDeletionModal({
   }, [onStatusChanged, onAuthMismatch])
 
   useEffect(() => {
-    if (isOffline) {
-      setLoadingStatus(false)
-      return
-    }
+    if (isOffline) return
     let active = true
-    setLoadingStatus(true)
     void offlineStorage
       .getAccountDeletionStatus()
       .then((live) => {
@@ -1292,7 +1294,7 @@ function AccountDeletionModal({
         setError(problem instanceof Error ? problem.message : "无法读取账号注销状态。")
       })
       .finally(() => {
-        if (active) setLoadingStatus(false)
+        if (active) setCheckedStorage(offlineStorage)
       })
     return () => {
       active = false
@@ -1594,27 +1596,22 @@ function AccountDeletionModal({
 
 function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
   const preferences = usePreferences(true, false, preferencesAdapter)
-  const [myHand, setMyHand] = useState("right")
-  const [fhRubber, setFhRubber] = useState("inverted")
-  const [bhRubber, setBhRubber] = useState("inverted")
-  const [dirty, setDirty] = useState(false)
+  const [edits, setEdits] = useState(null)
   const [feedback, setFeedback] = useState(null)
 
   const snapshot = preferences.snapshot
   const activeConflict = preferences.conflict || snapshot?.conflict || null
 
-  useEffect(() => {
-    if (!snapshot || dirty) return
-    const defaults = extractMyDefaults(snapshot)
-    setMyHand(defaults.myHand)
-    setFhRubber(defaults.rubbers.me?.fh ?? "inverted")
-    setBhRubber(defaults.rubbers.me?.bh ?? "inverted")
-  }, [snapshot, dirty])
+  const draftProfile = edits ?? extractMyDefaults(snapshot)
+  const { myHand, rubbers } = draftProfile
+  const fhRubber = rubbers.me?.fh ?? "inverted"
+  const bhRubber = rubbers.me?.bh ?? "inverted"
 
-  const draftProfile = {
-    myHand,
-    rubbers: { me: { fh: fhRubber, bh: bhRubber } },
+  function editProfile(hand, fh, bh) {
+    setEdits({ myHand: hand, rubbers: { me: { fh, bh } } })
+    setFeedback(null)
   }
+
   const matchesSaved = Boolean(snapshot) && sameMyDefaults(draftProfile, snapshot)
   const statusTone = activeConflict ? "danger" : (snapshot?.pendingSync || isOffline) ? "warm" : undefined
   const statusText = activeConflict
@@ -1634,7 +1631,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
       defaultRubbers: draftProfile.rubbers,
     })
     if (saved) {
-      setDirty(false)
+      setEdits(null)
       setFeedback(
         saved.pendingSync
           ? { tone: "warm", text: "当前离线，已保存在本机并立即生效，联网后自动同步到云端。" }
@@ -1647,11 +1644,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
     setFeedback(null)
     const resolved = await preferences.resolveConflict(strategy)
     if (resolved) {
-      setDirty(false)
-      const defaults = extractMyDefaults(resolved)
-      setMyHand(defaults.myHand)
-      setFhRubber(defaults.rubbers.me?.fh ?? "inverted")
-      setBhRubber(defaults.rubbers.me?.bh ?? "inverted")
+      setEdits(null)
       setFeedback({
         tone: "ok",
         text: strategy === "keep_remote" ? "已采用云端最新球员设置。" : "已用本地修改覆盖云端球员设置。",
@@ -1678,7 +1671,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
               type="button"
               aria-pressed={myHand === "right"}
               disabled={!snapshot || preferences.busy}
-              onClick={() => { setMyHand("right"); setDirty(true); setFeedback(null) }}
+              onClick={() => { editProfile("right", fhRubber, bhRubber) }}
             >
               右手
             </button>
@@ -1686,7 +1679,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
               type="button"
               aria-pressed={myHand === "left"}
               disabled={!snapshot || preferences.busy}
-              onClick={() => { setMyHand("left"); setDirty(true); setFeedback(null) }}
+              onClick={() => { editProfile("left", fhRubber, bhRubber) }}
             >
               左手
             </button>
@@ -1699,7 +1692,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
               aria-label="我的默认正手胶皮"
               disabled={!snapshot || preferences.busy}
               value={fhRubber}
-              onChange={(event) => { setFhRubber(event.target.value); setDirty(true); setFeedback(null) }}
+              onChange={(event) => { editProfile(myHand, event.target.value, bhRubber) }}
             >
               {Object.entries(RUBBERS).map(([id, info]) => (
                 <option key={id} value={id}>{info.name}</option>
@@ -1712,7 +1705,7 @@ function AccountPlayerProfileCard({ preferencesAdapter, isOffline }) {
               aria-label="我的默认反手胶皮"
               disabled={!snapshot || preferences.busy}
               value={bhRubber}
-              onChange={(event) => { setBhRubber(event.target.value); setDirty(true); setFeedback(null) }}
+              onChange={(event) => { editProfile(myHand, fhRubber, event.target.value) }}
             >
               {Object.entries(RUBBERS).map(([id, info]) => (
                 <option key={id} value={id}>{info.name}</option>
@@ -1815,7 +1808,7 @@ function AccountModal({
 
   // Settings fields for signed-in users
   const [fillUsername, setFillUsername] = useState("")
-  const [editNickname, setEditNickname] = useState("")
+  const [nicknameEdit, setNicknameEdit] = useState(null)
   const [bindEmailInput, setBindEmailInput] = useState("")
   const [bindEmailPassword, setBindEmailPassword] = useState("")
   const [changeEmailPassword, setChangeEmailPassword] = useState("")
@@ -1834,11 +1827,11 @@ function AccountModal({
   const guestSummaryText = summarizeGuestData(guestSnapshot)
   const authDisabled = authState.status === "disabled" || authState.status === "unavailable"
 
-  useEffect(() => {
-    if (user) {
-      setEditNickname(user.name || "")
-    }
-  }, [user?.id, user?.name])
+  const nickname = user?.name || ""
+  if (nicknameEdit && (nicknameEdit.id !== user?.id || nicknameEdit.base !== nickname)) {
+    setNicknameEdit(null)
+  }
+  const editNickname = nicknameEdit?.value ?? nickname
 
   // Live validation (shared rules with backend)
   const signUpUsernameValidation = useMemo(
@@ -2367,7 +2360,7 @@ function AccountModal({
                       enterKeyHint="done"
                       disabled={busy}
                       value={editNickname}
-                      onChange={(event) => setEditNickname(event.target.value)}
+                      onChange={(event) => setNicknameEdit({ id: user.id, base: nickname, value: event.target.value })}
                       placeholder="输入显示昵称"
                     />
                   </label>
@@ -3864,6 +3857,7 @@ export default function WebApp() {
 
       {trashModalOpen && user && offlineAccountStorage && (
         <TrashModal
+          key={JSON.stringify([user.id, Boolean(isOfflineAccount)])}
           user={user}
           offlineStorage={offlineAccountStorage}
           isOffline={isOfflineAccount}
@@ -3875,6 +3869,7 @@ export default function WebApp() {
 
       {deletionModalOpen && user && offlineAccountStorage && (
         <AccountDeletionModal
+          key={user.id}
           user={user}
           deletionStatus={activeAccountDeletion}
           offlineStorage={offlineAccountStorage}

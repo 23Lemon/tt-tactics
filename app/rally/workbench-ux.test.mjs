@@ -196,7 +196,7 @@ test('对手回球率使用中性色（非低分红），每百球反馈提供�
   const oppHigh = rateColor(90, false)
   // Extract RGB channels to verify opponent low rate is neutral (R ≈ G ≈ B), NOT inverted red.
   const channels = rgb => rgb.match(/\d+/g).map(Number)
-  const [mr, mg, mb] = channels(myLow)
+  const [mr, mg] = channels(myLow)
   const [or, og, ob] = channels(oppLow)
   assert.ok(mr - mg > 60, `my low rate should be warm/reddish, got ${myLow}`)
   assert.ok(Math.abs(or - og) < 20 && Math.abs(og - ob) < 20, `opponent low rate must be neutral, got ${oppLow}`)
