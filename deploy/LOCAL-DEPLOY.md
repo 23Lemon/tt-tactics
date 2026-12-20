@@ -14,7 +14,7 @@
 
 - **本机（macOS / Linux）**：Node.js `>= 22.13.0`、`git`、`tar`、`ssh`（已在 `~/.ssh/config` 配好目标服务器别名与公钥认证）。
 - **目标服务器（通用布局）**：
-  - Ubuntu amd64，**无需宿主机 Node.js**，已安装 `sqlite3`、`docker`、`docker compose`（项目名 `-p tt-tactics`）、`sha256sum`、`curl`。
+  - Ubuntu amd64，**本工具使用 sqlite3 直接热备，无需宿主机 Node.js**（若另用 `backup-cron.sh` 定时热备，仍需按[部署规范](../DEPLOYMENT.md)安装 Node.js），已安装 `sqlite3`、`docker`、`docker compose`（项目名 `-p tt-tactics`）、`sha256sum`、`curl`。
   - `deploy` 用户登录，具备 `docker` 权限及切换 `/srv/tt-tactics/web` 所需的 `sudo -n` 权限。
   - 目录布局：
     - `/srv/tt-tactics/app/<7位SHA>/{deploy,server,lib}`
@@ -49,7 +49,7 @@ TT_DEPLOY_ORIGIN=https://<你的正式域名>
   mkdir -p ~/.local/bin
   ln -sf "$(pwd)/deploy/scripts/tt-deploy" ~/.local/bin/tt-deploy
   ```
-  确保 `~/.local/bin` 已在 `~/.zshrc` 的 `PATH` 中，之后可在任意目录直接运行 `tt-deploy`。
+  在仓库根目录执行上面的命令。确保 `~/.local/bin` 已在 `~/.zshrc` 的 `PATH` 中，之后可在任意目录直接运行 `tt-deploy`。
 - **方式 B：直接在仓库内运行**
   ```sh
   ./deploy/scripts/tt-deploy status
@@ -58,6 +58,10 @@ TT_DEPLOY_ORIGIN=https://<你的正式域名>
   在 Finder 中双击 `deploy/local/TT-Tactics-Deploy.command`（也可为它创建桌面替身），会在终端打开交互菜单并支持含空格路径。
 
 ---
+
+### 3. 切换或清理工作目录前
+
+用 `ls -l ~/.local/bin/tt-deploy` 查看软链接目标，也要检查 Finder 替身指向的 `.command`。若目标在独立 worktree，更新原目录的 `main` 不会更新那里的工具代码，删除该 worktree 会使入口失效。先保留目标目录，需要迁移时再核对新目录的版本和配套脚本，重新关联入口并用 `tt-deploy status` 只读验证。
 
 ## 三、常用命令
 

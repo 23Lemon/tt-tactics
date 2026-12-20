@@ -1,19 +1,29 @@
 # 乒乓球技战术平台开发规则
 
-本文件适用于本仓库。先读 [PROJECT.md](PROJECT.md)，再读与任务相关的源码和测试。涉及球路模型时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立自托管后端方案、八批路线图与部署环境时查 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 和 [DEPLOYMENT.md](DEPLOYMENT.md)。如果旧 README 的页面说明和当前入口不同，以源码和现有部署为准。
+本文件适用于本仓库。先读 [PROJECT.md](PROJECT.md)，再读与任务相关的源码和测试。涉及球路模型时查 [docs/model-and-design.md](docs/model-and-design.md)，涉及独立自托管后端方案、批次路线图与部署环境时查 [BACKEND-PLAN.md](BACKEND-PLAN.md)、[BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 和 [DEPLOYMENT.md](DEPLOYMENT.md)。如果旧 README 的页面说明和当前入口不同，以源码和现有部署为准。
 
 ## 变更流程
 
 - 本项目的所有更新都必须通过 Pull Request（PR）合入 `main`，包括代码、测试、配置、依赖、文档（含本文件）、数据库迁移和构建产物。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
-- 新任务从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。协作双方在当次授权范围内均可执行开发、审查、测试、本地提交、推送同名 `codex/` 分支与创建/更新以 `main` 为目标的草稿 PR，并进行交叉复核；模型选择由用户按任务指定，不在文档中写死。交付时提供 PR 链接。合并与发布须由用户另行明确授权。
-- GitHub Pages、ChatGPT Site 与独立自托管后端（按八批串行路线图推进）的仓库内更新均适用此流程。独立后端严格串行，每批经审查合入 `main` 后再开下一批；涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 或 [DEPLOYMENT.md](DEPLOYMENT.md) 发布。
+- 新任务先执行 `git fetch origin main`，从最新 `origin/main` 建立独立的 `codex/` 工作分支，保留用户已有改动。协作双方在当次授权范围内均可执行开发、审查、测试、本地提交、推送同名 `codex/` 分支与创建/更新以 `main` 为目标的草稿 PR，并进行交叉复核；模型选择由用户按任务指定，不在文档中写死。交付时提供 PR 链接。合并与发布须由用户另行明确授权。
+- GitHub Pages、ChatGPT Site 与独立自托管后端的仓库内更新均适用此流程。独立后端严格串行，每批经审查合入 `main` 后再开下一批；涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 或 [DEPLOYMENT.md](DEPLOYMENT.md) 发布。
 - 本仓库提交须使用公开 GitHub 身份与 noreply 邮箱（维护者统一使用 `23Lemon` 与 `30022861+23Lemon@users.noreply.github.com`），禁止使用本机系统实名、`*.local` 本机邮箱或私人邮箱，也禁止在提交说明、PR 内容或受控文件中写入个人敏感信息、服务器真实 IP、密码、私钥、Token 或运行时 `.env` 密钥（实际连接信息通过本机 SSH 配置管理）。提交前须通过 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验实际生效身份，并保持仓库钩子 `.githooks` 启用，不得使用 `--no-verify` 跳过检查。
+
+### 每次 PR 合并后同步原目录
+
+1. 确认 PR 已合入 GitHub `main`，包括纯文档 PR。即使任务在其他 worktree 完成，也要用 `git worktree list --porcelain` 找到本机原项目目录（主工作树，通常为 `tt-tactics app`）。以下操作在原目录执行。若无法确定目录，先报告，避免改错工作树。
+2. 运行 `git fetch origin main`，获取失败立即停止并报告。检查 `git status --untracked-files=all`。确认没有未完成的 Git 操作、暂存、未提交或未跟踪的文件。若仍在本次已合并的任务分支，确认没有额外提交且无人使用后执行 `git switch main`。若任务分支还有额外提交或仍在使用、当前在其他分支或分离 HEAD、`main` 被别处占用或存在本地改动，保留现场并报告。
+3. 在 `main` 上先用 `git merge-base --is-ancestor HEAD origin/main` 确认可以快进，再执行 `git merge --ff-only origin/main`。任一步失败即停止并说明原因，禁止为同步而自动丢弃、收起（`git stash`）、重置或改写本地工作。
+4. 用 `git rev-parse HEAD origin/main` 核对提交相同，用 `git status -sb` 确认工作区干净。交付时说明原目录的分支、短 SHA 与同步结果，便于 Gemini 等工具读取。同步不包含部署、删除分支或清理 worktree。
+
+另行清理 worktree 前，先检查未提交、未推送的工作及依赖该路径的命令、软链接和桌面替身，尤其是[本机部署工具](deploy/LOCAL-DEPLOY.md)。
 
 ## 1. 找准要改的入口
 
-- GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动。两站共用 `app/rally/` 的工作台、笔记本和交互。
-- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。独立自托管站后端位于独立的 `server/` 目录（独立 `package.json`、锁文件与 `.gitignore`，不污染根目录依赖），前端独立 Vite 入口位于 `web/` 目录（共享 `app/rally/` 工作台与 `lib/table-tennis/` 引擎，产物 `web/dist/` 已忽略），作为未来主站按 [BACKEND-PLAN.md](BACKEND-PLAN.md) 与 [BACKEND-ROADMAP.md](BACKEND-ROADMAP.md) 串行建设（Caddy 同源静态 Vite + `/api` 反代至仅绑定 `127.0.0.1` 的 Docker 容器，Node.js ESM + Hono + `better-sqlite3` WAL + Drizzle ORM + Better Auth + Resend 免费套餐适配 + IndexedDB/PWA）。第 1–8 批（含第 8 批 #47 生产级 `server/Dockerfile`、仅回环 `deploy/docker-compose.yml`、Caddy 本地/生产同源反代模板、SQLite 在线热备与 7 天留存、30 天加密异地与六类去重告警接口、防复活恢复演练、仅构建 CI 与人工上线/回滚清单）均已合并；第 9 批完成开发/封闭测试/生产三模式门禁与 Host/Origin/代理防伪/安全 Cookie/安全头/异常脱敏硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重与独立站邮件链接可用性）、版本化静态构建与原子切换脚本、受控迁移脚本及封闭容器真实 HTTP 联测工具（`deploy/CLOSED-VERIFICATION.md`）；在绑定正式域名、完成实机封闭验证与真实 Resend 发信配置、启用 HTTPS 且获第 10 批人工批准前不对外提供真实线上服务，也不影响现有 GitHub Pages 与 ChatGPT Site，详见 [DEPLOYMENT.md](DEPLOYMENT.md)、[deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md)、[web/README.md](web/README.md) 与 [server/README.md](server/README.md)。
-- 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。两站通过各自的适配连接浏览器或账号存储。
+- GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动，独立站从 `web/src/main.jsx` 启动。三端共用 `app/rally/` 的工作台、笔记本和交互。
+- GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。
+- 独立站已进入邀请内测，生产环境有真实用户数据。[前端](web/README.md)使用 Vite，产物 `web/dist/` 不入库。[后端](server/README.md)使用独立依赖与锁文件，Caddy 将同源 `/api` 请求反代至仅监听回环的服务。验证使用隔离环境，发布和回滚按 [部署规范](DEPLOYMENT.md) 与[人工清单](deploy/RELEASE-CHECKLIST.md)执行。
+- 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。三端通过各自的适配连接浏览器或账号存储。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 
 ## 2. 技战术与物理
@@ -52,4 +62,4 @@
 | 击球点较高的强侧旋，或只有跨区拧拉等有条件方案 | 强侧旋不推荐作为反手弹击机会球。只有有条件的方案时省略无条件优先标签。 |
 | 换手、修改上游落点或加载旧套路 | 接球区和侧旋镜像正确，后续线路按需重选，旧记录可读且储存字段含义一致。 |
 
-构建与发布按 [PROJECT.md](PROJECT.md) 执行。Pages 变更提交构建产物，共用功能核对两个线上版本，纯文档不触发应用重发。交付说明用中文，讲清具体用户影响、经过的检查、发布状态和已知限制。更新会失效的说明，避免只在聊天里留交接信息。
+构建与发布按 [PROJECT.md](PROJECT.md) 执行。Pages 变更提交构建产物，共用功能核对三个入口，并在获准发布后检查对应线上版本，纯文档不触发应用重发。交付说明用中文，讲清具体用户影响、经过的检查、发布状态和已知限制。更新会失效的说明，避免只在聊天里留交接信息。

@@ -2,15 +2,13 @@
 
 本目录承载独立自托管站的 Node.js（ESM）后端服务，采用独立依赖与锁文件，与仓库根目录依赖、GitHub Pages 与 ChatGPT Site 保持隔离。
 
-完整技术方案与八批串行演进计划见：
+技术方案、分批验收记录与运维规范见：
 
 - [../BACKEND-PLAN.md](../BACKEND-PLAN.md)
 - [../BACKEND-ROADMAP.md](../BACKEND-ROADMAP.md)
 - [../DEPLOYMENT.md](../DEPLOYMENT.md)
 
-## 当前范围（第 1–8 批已合并 + 第 9 批：生产适配、Resend 免费套餐与封闭容器联测，待合并）
-
-在第 1–8 批（均已合并，第 8 批 #47）的基础上，本批完成独立站生产运行适配与安全硬化：
+## 服务功能与运行约束
 
 - **运行模式与配置安全边界（第 9 批硬化）**：
   - 仅允许绑定本机回环地址（默认 `127.0.0.1:3001`，生产模式同样强制回环）。
@@ -47,7 +45,7 @@
 - **第 6 批 30 天回收站、7 天注销冷静期与独立持久撤销账本**：
   - 增量迁移 `drizzle/0002_trash_and_account_deletion.sql` 在不改写 `0000`/`0001` 的前提下为 `routines` 增加 `deleted_at`/`purge_after` 与索引，并新增 `account_deletions` 与 `ledger_sync_state` 表。
   - `DELETE /api/routines`（保持双版本校验与返回形态）将套路软删除至 30 天回收站；新增 `GET /api/routines/trash`、`POST /api/routines/trash/restore`、`DELETE /api/routines/trash`（双版本彻底删除）、`POST /api/routines/trash/empty`，严格按账号隔离且绝不影响在用套路；满 30 天即精确拒绝恢复（`410 TRASH_ITEM_EXPIRED`）并由启动与定时维护任务自动清理。
-  - 新增 `GET /api/account/export`（导出含标准 v1–v7 `routineLibrary`、回收站、偏好与非敏感账号信息的完整 JSON）、`GET /api/account/deletion`、`POST /api/account/deletion/request`（须验证当前密码 + 确认邮箱，已启用 TOTP 的管理员同时校验动态码/恢复码，立即撤销其他设备与管理员会话并进入 7 天冷静期）与 `POST /api/account/deletion/cancel`（7 天内可撤销；满 7 天即时阻断访问并彻底清除全表数据）。
+  - 新增 `GET /api/account/export`（导出含标准 v1–v7 `routineLibrary`、回收站、偏好与非敏感账号信息的完整 JSON）、`GET /api/account/deletion`、`POST /api/account/deletion/request`（须验证当前密码并确认账号标识（有已验证邮箱时填邮箱，否则填用户名，旧账号无用户名时回退到原邮箱），已启用 TOTP 的管理员同时校验动态码/恢复码，立即撤销其他设备与管理员会话并进入 7 天冷静期）与 `POST /api/account/deletion/cancel`（7 天内可撤销；满 7 天即时阻断访问并彻底清除全表数据）。
   - 独立持久撤销账本（`src/revocation-ledger.mjs`，默认独立于 `DB_PATH` 的 SQLite 文件，WAL + `synchronous=FULL` + HMAC 链与元数据封印）仅存储不可逆 HMAC 摘要，覆盖已注销账号墓碑、注销申请（保留原 7 天截止日）与冷静期撤销状态（彻删优先），以及存活账号的旧密码、单/多/全设备会话、管理员短会话、一次性恢复码、消费令牌与旧邮箱撤销；遵循「先持久化独立账本再变更主库」跨库失败关闭顺序，`startServer` 与 `createAuthService` 在开放访问前强制校验账本并按最新状态幂等重放，缺失/损坏/篡改/截断/错密钥均拒绝启动。
 - **第 8 批在线热备、加密异地/去重告警接口与恢复演练**：
   - `src/backup-runner.mjs` 与 `scripts/run-backup.mjs`（`npm run backup:run`）基于 SQLite 在线 `.backup()` API 生成一致性热备，自动执行 `PRAGMA integrity_check` / `foreign_key_check` / 核心表核验并生成 SHA-256 清单，默认本机保留 7 天，且严禁将独立持久撤销账本打包进主库热备。
@@ -61,16 +59,17 @@
 
 ## 本地运行、封闭模拟与测试
 
-要求 Node.js `>= 22.13.0`。在 `server/` 目录内独立安装与运行，不触碰仓库根目录依赖：
+要求 Node.js `>= 22.13.0`。从仓库根目录开始，在 `server/` 内安装独立依赖。以下示例使用 POSIX shell 和临时样例库：
 
 ```sh
 cd server
 npm ci
 npm test
-npm run migrate -- --db-path /tmp/sample-mig.sqlite
+sample_dir="$(mktemp -d)" || exit 1
+npm run migrate -- --db-path "$sample_dir/sample.sqlite"
 npm run sim:auth
 npm run verify:closed
-npm run backup:run -- --db-path /tmp/sample.sqlite --backup-dir /tmp/sample-backups
+npm run backup:run -- --db-path "$sample_dir/sample.sqlite" --backup-dir "$sample_dir/backups"
 npm run verify:restore
 ```
 
@@ -120,15 +119,16 @@ npm run verify:restore
 | `BACKUP_STATUS_PATH` | 空（未配置） | 可选：热备状态 JSON 文件路径；未配置或文件不存在时管理页如实显示 `unknown` |
 | `BACKUP_DIR` | 空（未配置） | 可选：热备文件目录路径；未配置或无备份文件时管理页如实显示 `unknown`，且不向前端暴露绝对路径 |
 
-## 本批未验证边界
+若测试读取仓库文件时报告 `ENOENT`，且路径里的空格显示为 `%20`，可在路径不含空格的临时副本中复测。保留原项目目录和本地配置。
 
-- 本机研发环境未安装 Docker Engine，尚未在本机实跑 `docker build` / `docker run` / `docker compose up`（已在 CI 工作流中配置镜像构建与容器内 `closed-e2e-verify.mjs` 校验，实机操作见 [../deploy/CLOSED-VERIFICATION.md](../deploy/CLOSED-VERIFICATION.md)）。
-- 尚未向真实 Resend 服务发送真实外部邮件，也未接触生产服务器、正式域名、公网自动 HTTPS、真实异地存储或真实告警通道（均留待第 10 批人工实机核验并明确授权）。
+## 验证与发布边界
+
+本地测试使用隔离数据与模拟邮件。Docker 复测见[封闭联测指南](../deploy/CLOSED-VERIFICATION.md)，生产状态核对见[部署规范](../DEPLOYMENT.md)。线上操作须另行授权。
 
 ## 目录结构
 
 - `Dockerfile` / `Dockerfile.dockerignore`：非 root（禁止 `APP_UID/GID=0`）、仅回环默认、OCI 版本标签、`STOPSIGNAL SIGTERM` 与带超时内置健康检查的生产级容器构建定义。
-- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批）、`0004_mail_delivery_and_quotas.sql`（第 9 批邮件配额与幂等日志增量迁移）与 `_journal.json`。
+- `drizzle/`：`0000_initial_sync.sql`（第 2 批）、`0001_auth_and_security.sql`（第 3 批）、`0002_trash_and_account_deletion.sql`（第 6 批）、`0003_admin_panel_and_metrics.sql`（第 7 批）、`0004_mail_delivery_and_quotas.sql`（第 9 批邮件配额与幂等日志增量迁移）、`0005_username_and_optional_email.sql`（用户名与选填邮箱）与 `meta/_journal.json`。
 - `src/config.mjs`：开发/封闭测试/生产三模式门禁、回环监听、代理信任、Resend 发信配置、数据库、回收站/注销周期、独立撤销账本与备份状态路径校验。
 - `src/email-templates.mjs` / `src/resend-mailer.mjs` / `src/mailer.mjs`：中文手机响应式转义模板、Resend 免费套餐适配（超时有限重试、`Idempotency-Key` 去重、SQLite 持久日月保守配额）与非生产内存模拟邮件通道。
 - `src/crypto-utils.mjs`：HKDF 子密钥派生、HMAC-SHA256 摘要与 AES-256-GCM 密钥加解密。

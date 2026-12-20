@@ -1,43 +1,47 @@
 # 乒乓球发接发技战术分析平台
 
-源码维护在 GitHub `main`。ChatGPT Site 随账号同步套路和对手接发偏好。GitHub Pages 版打开即用，套路和偏好保存在访问者的浏览器里，可用 JSON 导入导出套路。
+在球台上选择发球方，逐板预演旋转、动作和落点。将线路保存到套路笔记本，记录实战结果，再对照计划复盘。
 
-项目当前入口、本地开发命令和发布流程详见 [PROJECT.md](PROJECT.md)。
+| 入口 | 数据保存位置 |
+| --- | --- |
+| [独立站](https://lemonlab.me/)（邀请内测） | 游客保存在本机，登录后可用独立站账号同步。 |
+| [GitHub Pages](https://23lemon.github.io/tt-tactics/) | 无需账号，保存在当前浏览器。 |
+| [ChatGPT Site](https://tt-serve-receive-lab.lemonade23.chatgpt.site) | 登录后按 ChatGPT 账号同步。 |
 
-## 使用与结构
+三个入口共用球路引擎，数据彼此独立。跨站搬迁套路可导出、导入 JSON 备份，重复导入会追加记录。
 
-从球台选择谁先发球，逐板选择旋转、动作和落点。完整套路可保存到笔记本，也可记录实战和导出备份。
+## 开发导航
 
-- `app/rally/` 维护两站共用的逐板工作台、球台、套路笔记本和实战回看。
-- `lib/table-tennis/` 维护技术目录、物理、推荐、实战和分享规则。
-- `pages/` 提供 Pages 入口、IndexedDB 适配与静态构建。
-- `app/site-workbench.jsx` 与 `app/api/` 提供 Site 登录、账号存储和 D1 冲突检查。
+- [产品流程与代码地图](PROJECT.md) · [球路模型与依据](docs/model-and-design.md)
+- [协作、PR 与合并后同步](AGENTS.md) · [分端构建和发布](PROJECT.md#本地开发和发布)
+- 独立站的[前端](web/README.md)、[后端](server/README.md)、[架构方案](BACKEND-PLAN.md)与[验收记录](BACKEND-ROADMAP.md)
+- [部署规范](DEPLOYMENT.md) · [本机部署工具](deploy/LOCAL-DEPLOY.md) · [发布与回滚清单](deploy/RELEASE-CHECKLIST.md)
 
-从 GitHub checkout 运行：
+## 快速预览 GitHub Pages
+
+使用 Node.js 22.13 或更高版本，在仓库根目录执行以下命令。
 
 ```sh
 npm ci
-npm test
 npm run dev:pages
-npm run build:pages
 ```
 
-Pages 预览默认使用 `127.0.0.1:18796`，可用 `npm run dev:pages -- --port 5174` 改端口。两站发布从同一已审查的 GitHub 提交取源码，详见 [项目发布说明](PROJECT.md#本地开发和发布)。模型与资料见 [模型说明](docs/model-and-design.md)。
+打开 `http://127.0.0.1:18796`，按 Ctrl+C 停止。端口占用时可用 `npm run dev:pages -- --port 5174`。提交共享逻辑改动前运行 `npm test`。本地预览无需重建 `docs/`。
 
 ---
 
-# vinext-starter
+## ChatGPT Site 开发参考
 
-A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
+以下 vinext、身份和 D1 配置仅用于 ChatGPT Site。独立站使用 [server/](server/) 下的 SQLite 迁移，两套数据库的同号迁移不能互换。
 
-## Prerequisites
+### Prerequisites
 
 - Node.js `>=22.13.0`
 - Portable: Windows, macOS, or Linux; no Bash required
 - Managed Linux: managed Linux runtime with Bash, `flock`, `curl`, `sha256sum`, and GNU `timeout`
 - Git and `tar` (including Windows `tar.exe`) are required for publishing; portable publication does not require Bash
 
-## Sites Lifecycle
+### Sites Lifecycle
 
 The Sites initializer copies the shared starter and selects managed-linux only when `SITES_MANAGED_LINUX_CONTAINER=1`; otherwise it selects portable. It saves the selection only in ignored `.sites-runtime/execution-profile.json`. Both profiles copy/configure first, then use the plugin's separate `install-dependencies.mjs` step to measure installation independently. Edit source under `app/` and follow the Sites skill for installation, preview, builds, and publishing.
 
@@ -66,7 +70,7 @@ Local previews use Miniflare's placeholder `Request.cf` metadata without a netwo
 
 Local tool usage metrics are disabled by default. Set `WRANGLER_SEND_METRICS=true` to opt in.
 
-## Included Shape
+### Included Shape
 
 - edit site code under `app/`
 - `app/chatgpt-auth.ts` provides optional dispatch-owned ChatGPT sign-in helpers
@@ -78,12 +82,12 @@ Local tool usage metrics are disabled by default. Set `WRANGLER_SEND_METRICS=tru
 - the remaining `scripts/` files select execution profiles and run installation, development, and builds; the plugin's helpers orchestrate the Sites lifecycle
 - `dist/` contains generated deployment output; `.vinext/`, `.wrangler/`, and `.sites-runtime/` contain ignored local tool state
 - `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` starts intentionally empty
+- `db/schema.ts` defines the Site tables for routines and preferences
 - `@cloudflare/workers-types` provides Worker types; `cloudflare-env.d.ts` declares optional `DB`/`BUCKET` bindings—update these declarations if binding names change
 - `examples/d1/` contains an optional D1 example surface
 - `drizzle.config.ts` supports local migration generation when needed
 
-## Workspace Auth Headers
+### Workspace Auth Headers
 
 Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
 
@@ -113,7 +117,7 @@ export default async function Home() {
 }
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+### Optional Dispatch-Owned ChatGPT Sign-In
 
 Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs optional or required ChatGPT sign-in:
 
@@ -133,17 +137,17 @@ SIWC establishes identity only; it does not prove workspace membership. Use the 
 
 Use SIWC for account pages, user-specific dashboards, saved records, and write actions tied to the current ChatGPT user. Leave public content anonymous.
 
-## Local D1 migrations
+### Local D1 migrations
 
-For a D1-backed local preview, generate SQL with `npm run db:generate`. Build once through the Sites skill's build entrypoint (or `npm run build` for standalone use) to generate `dist/server/wrangler.json`, rebuilding if bindings change. From the project root, apply each pending migration in order:
+For a new local preview, use the committed migrations in [drizzle/](drizzle/). Run `npm run db:generate` only when authoring a schema change. Run `npm run build` to generate `dist/server/wrangler.json`, rebuilding if bindings change. Apply pending files in order from the repository root. For example, on an empty local database:
 
 ```sh
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_example.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_yellow_vengeance.sql
 ```
 
 Replace the filename with the pending migration and `DB` with your D1 binding name if different. Use `.wrangler/state`, not `.wrangler/state/v3`; Wrangler adds the versioned directories. Do not replay migrations already applied locally. This updates only the preview database; publishing applies production migrations separately.
 
-## Diagnostic Commands
+### Diagnostic Commands
 
 - `npm run install:ci`: perform the one locked dependency install
 - `npm run dev`: start the Vite/Vinext development server
@@ -155,7 +159,7 @@ When using the Sites plugin, follow its skill instructions for installation, bui
 
 The portable build runs Vinext directly without a host `timeout` command. The managed-linux build uses `scripts/build-verified.sh` and its existing `SITES_BUILD_TIMEOUT` setting.
 
-## Learn More
+### Learn More
 
 - [vinext Documentation](https://github.com/cloudflare/vinext)
 - [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)

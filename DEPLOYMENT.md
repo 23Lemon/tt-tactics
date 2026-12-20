@@ -10,8 +10,8 @@
 
 - **独立定位与隔离**：独立自托管后端用于提供账号体系、云端存储与跨设备同步，与现有 **GitHub Pages** 和 **ChatGPT Site** 保持完全隔离，不破坏既有入口。
 - **单机轻量架构**：采用单台轻量云服务器，保持环境精简，不安装无关管理面板或冗余后台服务。
-- **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，规划为同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机回环后端容器（传递 `X-Real-IP {remote_host}` 并剥离客户端伪造的 `X-Forwarded-Host`），减少不必要的跨域（CORS）配置。
-- **应用与数据层**：后端采用 **Node.js（ESM / Hono）+ SQLite（`better-sqlite3` WAL 模式）+ Drizzle ORM + Better Auth + Resend 免费套餐适配**，以 **Docker / Docker Compose** 仅回环容器化运行（第 1–8 批已全部合并，其中第 8 批 #47；第 9 批完成运行模式门禁、安全硬化、Resend 免费套餐适配、版本化构建、静态原子切换与封闭容器联测工具，待评审合并）。
+- **同域名前后端与反向代理**：使用 **Caddy** 统一处理公网入口与自动 HTTPS，采用同域名前后端架构——前端页面挂载于根路径，`/api/*` 反向代理至本机回环后端容器（传递 `X-Real-IP {remote_host}` 并剥离客户端伪造的 `X-Forwarded-Host`），减少不必要的跨域（CORS）配置。
+- **应用与数据层**：后端采用 Node.js（ESM / Hono）、SQLite（`better-sqlite3` WAL 模式）、Drizzle ORM、Better Auth 和 Resend。Docker Compose 服务仅监听宿主机回环地址。
 
 ---
 
@@ -36,8 +36,8 @@
 - **容器安全约束**：非 root `node`（`APP_UID`/`APP_GID` 严禁为 `0`）、`init: true`、`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`、`tmpfs /tmp`（`noexec,nosuid,size=64m`）、`cpus: "1.0"`、`mem_limit: 512m`、`pids_limit: 128`、`stop_grace_period: 15s`、`network_mode: host` + `HOST=127.0.0.1`。
 - **备份与告警扩展接口**：
   - **本机在线热备**：`deploy/scripts/backup-cron.sh` → `server/scripts/run-backup.mjs` → `server/src/backup-runner.mjs`（SQLite 在线 `.backup()` + `integrity_check` + `foreign_key_check` + 7 天留存 + 独立状态文件更新）。
-  - **30 天加密异地备份接口**：`server/src/backup-offsite.mjs`（AES-256-GCM 认证加密、防篡改与 30 天到期淘汰，默认禁用，第 10 批按需接入真实对象存储适配器并离线保管加密密钥）。
-  - **六类去重告警接口**：`server/src/alerts.mjs`（覆盖 `downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`，支持冷却去重、严重度升级穿透、恢复通知与敏感路径/密钥清洗；可通过 `ALERT_LOG_PATH` / `ALERT_STATE_PATH` 落盘 JSONL 或在第 10 批注入真实通知适配器）。
+  - **30 天加密异地备份接口**：`server/src/backup-offsite.mjs`（AES-256-GCM 认证加密、防篡改与 30 天到期淘汰，默认禁用，经授权按需接入真实对象存储适配器并离线保管加密密钥）。
+  - **六类去重告警接口**：`server/src/alerts.mjs`（覆盖 `downtime`、`tls_cert`、`resource_traffic`、`service_error`、`deploy_failed`、`backup_failed`，支持冷却去重、严重度升级穿透、恢复通知与敏感路径/密钥清洗；可通过 `ALERT_LOG_PATH` / `ALERT_STATE_PATH` 落盘 JSONL 或经授权注入真实通知适配器）。
   - **Resend 免费套餐发信接口**：`server/src/resend-mailer.mjs` + `server/src/email-templates.mjs`（非生产仅允许 `mock` 禁止外发；生产必须显式 `MAIL_PROVIDER=resend`、持久 SQLite 日/月保守配额默认 `90/2700` 且硬上限锁定 `100/3000`、任何不确定网络错误保守计入额度、不截短长 `Retry-After`、并发串行限频、禁止跟随重定向；重置密码链接采用 `/#resetToken=...` 片段防日志与 `Referer` 泄露）。
   - **主库回退后的邮件额度对账**：`mail_quota_counters` 与 `mail_delivery_log` 随主库 `tt-tactics.sqlite` 持久保存；若主库从较早热备回退，本地当日/当月已发计数会随之回退，恢复上线前**必须核对 Resend 控制台当日/当月实际已发量**，按需临时调低 `MAIL_DAILY_LIMIT` / `MAIL_MONTHLY_LIMIT` 或校准计数，防止突破免费套餐 100/日、3000/月上限。
 
@@ -76,8 +76,10 @@
 
 - 所有涉及后端代码、容器编排、数据库迁移与部署文档的仓库变更，均遵循 [AGENTS.md](AGENTS.md) 的 PR 流程，从最新 `origin/main` 建立 `codex/` 分支，经审阅并合入 `main` 后再执行线上部署。
 - 低内存服务器优先在本地或 CI 完成镜像构建与静态资源编译，避免在生产机上同时运行重型构建任务与线上服务。
+- 后续更新可按[本机部署工具说明](deploy/LOCAL-DEPLOY.md)先用 `tt-deploy status` 和 `tt-deploy preview` 只读核对线上前后端版本、目标提交与待发布范围。合并 PR、同步本机目录和发布生产是三个独立操作。生产发布、回滚及实际写库迁移须分别获得明确批准。
+- 独立站使用 [server/drizzle/](server/drizzle/)（如 `0005_username_and_optional_email.sql`）。仓库根目录 [drizzle/](drizzle/) 下的 `0005_player_profile_defaults.sql` 属于 ChatGPT Site D1，勿在独立站执行。
 
-### 4.2 正式域名与业务上线流程（第 10 批人工批准执行）
+### 4.2 正式域名与业务上线流程（须人工批准）
 
 1. **域名与 HTTPS 就绪**：完成正式域名 DNS 解析后，基于 `/srv/tt-tactics/caddy/` 中的模板更新 `/etc/caddy/Caddyfile`，以 `caddy` 服务用户校验配置并平滑重载，由 Caddy 自动申请并续期 TLS 证书。
 2. **准备运行环境**：在宿主机 `/srv/tt-tactics/env/server.env` 中维护生产环境变量文件（权限 `0600`），完成 Resend 正式域名验证与管理员 ID 核对。
@@ -93,12 +95,10 @@
 
 ---
 
-## 5. 当前状态与待办事项
+## 5. 邀请内测上线记录
 
-当前已完成第一阶段服务器基础环境初始化，且仓库内 **第 1–8 批已全部合并至 `main`**（第 8 批 #47 已合并）；**第 9 批**已完成生产运行模式门禁（开发/封闭测试/生产）、Host/Origin/代理信任/限流防伪/安全 Cookie/响应头/异常脱敏硬化、Resend 免费套餐服务端适配（中文手机模板、持久日月保守限额、超时重试幂等去重与独立站邮件链接可用性）、Dockerfile/Compose/Caddy/版本化构建/静态原子切换脚本、受控迁移脚本与封闭容器真实 HTTP 联测工具（[deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md)），待评审合并。本机无 Docker Engine，且未接触生产服务器、公网 HTTPS 或真实 Resend 发信。
+2026-12-18，第 9 批生产适配已通过 [PR #48](https://github.com/23Lemon/tt-tactics/pull/48) 合入。第 10 批以该提交（`c3de49a`）完成独立站首次邀请内测上线。以下记录仅描述首次上线，后续版本以实际部署核验为准。
 
-后续待完成事项（真实上线须维护者实机验证并另行授权）：
-
-- [x] 第 1–8 批：核心同步、Better Auth 认证、独立站前端与离线补传、回收站与注销防复活、私有管理页、Docker 回环编排、热备/异地/告警与恢复演练（均已合并，第 8 批 #47）
-- [x] 第 9 批：生产运行模式门禁与安全硬化、Resend 免费套餐适配与模板、版本化构建与静态原子切换、封闭容器联测工具与第 10 批运行契约文档（本批待合并，仅本地与模拟 fetch 核验）
-- [ ] 第 10 批（实机验证与正式上线，须人工批准）：按 [deploy/CLOSED-VERIFICATION.md](deploy/CLOSED-VERIFICATION.md) 在实机完成 Docker 封闭联测与恢复演练，并按 [deploy/RELEASE-CHECKLIST.md](deploy/RELEASE-CHECKLIST.md) 完成正式域名解析、Caddy 自动 HTTPS、真实 Resend 发信域名配置、可选异地备份/告警通道接入与生产上线
+- 首次上线已核验 HTTPS、健康检查、真实注册邮件、登录后数据持久化、账号隔离、管理员 TOTP 和首份热备。封闭联测与恢复演练使用隔离环境。
+- 异地备份接入、告警策略保存及实际通知送达需分别核实，不能从仓库中已有接口推断已启用。
+- 复测见[封闭联测指南](deploy/CLOSED-VERIFICATION.md)。后续发布与回滚使用[人工核验清单](deploy/RELEASE-CHECKLIST.md)，不得沿用首次上线的授权或验收结果。

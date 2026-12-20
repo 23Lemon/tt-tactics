@@ -8,6 +8,8 @@
 
 ## 1. 版本化镜像构建与静态前端构建
 
+在独立测试主机上从仓库根目录执行，先用 `npm ci` 安装前端依赖。下文沿用同一终端的 `APP_VERSION`。Compose 配置固定了容器名且使用宿主机网络，禁止在已有生产实例的主机上照搬启停命令。
+
 ```sh
 APP_VERSION="v0.9.0-rc1"
 GIT_SHA="$(git rev-parse --short=12 HEAD)"
@@ -85,7 +87,8 @@ docker run --rm \
    rm -rf "${TMP_WEB}"
    ```
 2. **回环容器启动与监听核验（`APP_RUNTIME_MODE=closed-test`）**：
-   - 使用临时 `closed-test.env`（`HOST=127.0.0.1`、`APP_RUNTIME_MODE=closed-test`、`ENABLE_PRODUCTION_RUNTIME=false`、`APP_ORIGIN=http://127.0.0.1:18799`、`AUTH_SECRET=$(openssl rand -hex 32)`、`MAIL_PROVIDER=mock`），按 `deploy/docker-compose.yml` 覆盖 `TT_ENV_FILE` / `TT_DATA_DIR` / `TT_BACKUPS_DIR` / `TT_BACKUP_STATUS_DIR` 启动容器。
+   - 将 `TT_SERVER_IMAGE` 设为 `tt-tactics-server:${APP_VERSION}`，使用第 1 步构建的镜像。为 `deploy/docker-compose.yml` 设置临时路径 `TT_ENV_FILE`、`TT_DATA_DIR`、`TT_BACKUPS_DIR` 和 `TT_BACKUP_STATUS_DIR`，确认目录权限与容器用户匹配。
+   - 在临时 `closed-test.env` 中设置 `HOST=127.0.0.1`、`APP_RUNTIME_MODE=closed-test`、`ENABLE_PRODUCTION_RUNTIME=false`、`APP_ORIGIN=http://127.0.0.1:18799`、`MAIL_PROVIDER=mock`。`AUTH_SECRET` 使用本地 `openssl rand -hex 32` 生成的随机值，勿将命令文本写入配置。确认路径均指向临时环境后启动容器。
    - 执行 `ss -tlnp | grep 3001` 确认仅监听 `127.0.0.1:3001`，绝无 `0.0.0.0:3001`。
    - 启动 `caddy run --config deploy/caddy/Caddyfile.local --adapter caddyfile`，核验：
      - `curl -fsS http://127.0.0.1:18799/api/health` 返回 `{"status":"ok"}`
