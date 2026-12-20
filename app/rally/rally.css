@@ -1927,16 +1927,23 @@ body:has(.rally-replay:modal) {overflow: hidden}
   color: var(--rally-muted);
 }
 
+.rally-step-short { display: none; }
 @media (max-width: 560px) {
+  .rally-history-strip { gap: 3px; }
+  .rally-step-sep, .rally-step-detail { display: none; }
+  .rally-step-short { display: inline; }
   .rally-step-pill {
     min-height: 38px;
-    padding: 3px 8px 3px 5px;
-    font-size: 12.5px;
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 2px;
+    gap: 2px;
+    font-size: 12px;
   }
-  .rally-step-sep {
-    width: 11px;
-    height: 11px;
-  }
+  .rally-step-pill .rally-number { width: 16px; height: 16px; font-size: 11px; }
+}
+@media (max-width: 359px) {
+  .rally-step-pill { flex-direction: column; min-height: 44px; }
 }
 
 /* Dynamic next-step prompt inside panel */
@@ -2328,4 +2335,3 @@ body:has(.rally-replay:modal) {overflow: hidden}
   min-height: 38px;
   font-size: 13.5px;
 }
-

@@ -204,7 +204,7 @@ export function ExamplesModal({ draft, close, onLoadExample }) {
       return {
         example,
         built,
-        boards: summarizeExampleBoards(built),
+        boards: built ? summarizeExampleBoards(built) : [],
       }
     }),
     [draft],
@@ -233,6 +233,7 @@ export function ExamplesModal({ draft, close, onLoadExample }) {
                       <strong>{example.title}</strong>
                       <span>{example.subtitle}</span>
                     </div>
+                    {!built && <p>当前器材下暂无完整示例，请调整双方设置。</p>}
                     <ol className="rally-example-boards">
                       {boards.map(board => (
                         <li key={board.index}>
@@ -244,6 +245,7 @@ export function ExamplesModal({ draft, close, onLoadExample }) {
                     <button
                       type="button"
                       className="rally-button primary"
+                      disabled={!built}
                       onClick={() => {
                         onLoadExample(example, built)
                         close()

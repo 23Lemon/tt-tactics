@@ -217,7 +217,7 @@ function IdeasDialog({ draft, ideas, close, onPick, onTechnique }) {
   </Modal>
 }
 
-function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, onSettingsToggle, activeStep }) {
+function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, settingsOpen, onSettingsToggle, activeStep }) {
   const setup = draft.setup
   const expanded = part || (!setup.family ? 'family' : !setup.spin ? 'spin' : null)
   const changedSettings = [
@@ -240,7 +240,7 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, onSe
     {setup.family && group('spin', '旋转', SERVES[setup.family].spins.map(spin => [spin, serveSpinName({ ...setup, spin }, actorAt(draft, 0), draft)]))}
     {setup.family === 'topspin' && outcome?.valid && outcome.short &&
       <p className="rally-inline-message">当前发球二跳台内。练奔球可把落点移向端线，保持球速。</p>}
-    {setup.family && <details className="rally-disclosure rally-serve-settings" onToggle={event => onSettingsToggle?.(event.currentTarget.open)}><summary>
+    {setup.family && <details open={settingsOpen} className="rally-disclosure rally-serve-settings" onToggle={event => onSettingsToggle?.(event.currentTarget.open)}><summary>
       <Settings2 size={15} aria-hidden="true"/>
       <span><strong>发球设置</strong>{changedSettings && <small>{changedSettings}</small>}</span>
       <ChevronDown size={15} className="rally-serve-settings-chevron" aria-hidden="true"/>
@@ -614,6 +614,8 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   const focusActiveStep = useRef(false)
   const strip = useRef(null)
   const footer = useRef(null)
+  const inExample = Boolean(exampleSession)
+  const atEntry = Boolean(entry)
   useLayoutEffect(() => {
     const bar = footer.current
     if (!bar) return
@@ -623,7 +625,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     observer.observe(bar)
     measure()
     return () => observer.disconnect()
-  }, [entry, Boolean(exampleSession)])
+  }, [atEntry, inExample])
 
   useLayoutEffect(() => {
     const root = workspaceRef.current
@@ -640,7 +642,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     const observer = new ResizeObserver(syncCourtOffset)
     observer.observe(stage)
     return () => observer.disconnect()
-  }, [Boolean(entry), Boolean(exampleSession)])
+  }, [atEntry, inExample])
 
   const draft = entry?.draft ?? exampleSession?.draft ?? drafts[mode]
   const results = useMemo(() => getAnalysis(draft), [draft])
@@ -750,13 +752,23 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     if (!signIn?.signedIn) return
     try {
       const pending = signIn.readDraft(restored)
-      if (pending?.conflict) setSignInDraft(pending.draft)
+      if (pending?.example) {
+        setExampleSession({
+          title: '示例套路',
+          origin: { mode: resume || 'serve', entry: resume ? null : entry },
+          draft: pending.draft,
+        })
+        setMode(pending.draft.mode)
+        setEntry(null)
+        if (getStatus(pending.draft).complete) setManager('save')
+        signIn.clearDraft()
+      } else if (pending?.conflict) setSignInDraft(pending.draft)
       else if (pending) {
         openSignInDraft(pending.draft)
         signIn.clearDraft()
       }
     } catch { /* Account drafts remain usable when session storage is unavailable. */ }
-  }, [draftStore, signIn, openSignInDraft])
+  }, [draftStore, signIn, openSignInDraft, entry])
 
   useLayoutEffect(() => {
     if (!draftStorageReady) return
@@ -1062,34 +1074,29 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   }
 
   function startExample(example, exampleDraft) {
-    const returnToEntry = exampleSession ? exampleSession.returnToEntry : Boolean(entry)
-    const previousMode = exampleSession ? exampleSession.previousMode : mode
-    setExampleSession({
-      id: example.id,
-      title: example.title,
-      returnToEntry,
-      previousMode,
-      draft: exampleDraft,
-    })
+    if (!exampleDraft) {
+      showToast('当前器材下无法生成完整示例，请调整双方设置后重试。')
+      return
+    }
+    const origin = exampleSession?.origin ?? { entry, mode, pendingFinal, undoSnapshot, servePart, serveSettingsOpen }
+    setExampleSession({ title: example.title, origin, draft: exampleDraft })
     setReplayReset(n => n + 1)
     focusActiveStep.current = true
     activateMode(exampleDraft.mode)
   }
 
   function exitExample() {
-    const shouldReturnEntry = Boolean(exampleSession?.returnToEntry)
-    const previousMode = exampleSession?.previousMode ?? mode
+    const origin = exampleSession.origin
     setExampleSession(null)
-    setPendingFinal(null)
-    setUndoSnapshot(null)
-    setServeSettingsOpen(false)
+    setPendingFinal(origin.pendingFinal ?? null)
+    setUndoSnapshot(origin.undoSnapshot ?? null)
+    setServeSettingsOpen(Boolean(origin.serveSettingsOpen))
+    setServePart(origin.servePart ?? null)
     setStancePreview(null)
     setToast(null)
     setReplayReset(n => n + 1)
-    setMode(previousMode)
-    if (shouldReturnEntry) {
-      setEntry({ draft: createBlankDraft(previousMode) })
-    }
+    setMode(origin.mode)
+    setEntry(origin.entry)
   }
 
   function chooseStarter(value) {
@@ -1112,15 +1119,14 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     const empty = createBlankDraft(item.mode)
     const openedFromNotebook = !wasExample && fromNotebook.current[item.mode]
     if (wasExample) {
-      setExampleSession(null)
-      if (exampleSession.returnToEntry) setEntry({ draft: empty })
+      exitExample()
     } else {
       manualPlayerEditRef.current[item.mode] = false
       manualPlayerEditRef.current.entry = false
       setDrafts(old => ({ ...old, [item.mode]: empty }))
       setEntry({ draft: empty })
     }
-    setServePart('family')
+    if (!wasExample) setServePart('family')
     refreshRecords()
     if (openedFromNotebook) {
       setManager('library')
@@ -1207,15 +1213,15 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
       if (!draft.setup.spin) {
         return { step: 'spin', text: '第 2 步：选择这板发球的旋转。' }
       }
-      if (!draft.steps[0]) {
+      if (!draft.steps[0] && !stancePreview) {
         const targetSide = receiverAt(draft, 0) === 'me' ? '我方' : '对手'
-        return { step: 'landing', text: `第 3 步：点击上方高亮的${targetSide}半台，确定发球落点。`, highlightCourt: true }
+        return { step: 'landing', text: `第 3 步：点击高亮的${targetSide}半台，确定发球落点。`, highlightCourt: true }
       }
       return null
     }
     if (finalBoard) {
       if (aiming) {
-        return { step: 'preview', text: '正在预览球路，可在球台微调落点，满意后点底部「＋加入此线路」。' }
+        return { step: 'preview', text: `正在预览球路，可在球台微调落点，满意后点「${pendingFinal.replacing ? '应用修改' : '＋加入此线路'}」。` }
       }
       if (!finalRoutes?.length) {
         return { step: 'decision', text: '点选下方推荐技术预览球路，确认后加入套路。' }
@@ -1223,7 +1229,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
       return null
     }
     if (!draft.steps[draft.active]) {
-      return { step: 'decision', text: `选择${roleName(actorAt(draft, draft.active))}的${titleAt(draft, draft.active)}技术，或点「自选技术」。` }
+      return { step: 'decision', text: `为「${titleAt(draft, draft.active)}」选择技术，或点「自选技术」。` }
     }
     return null
   })()
@@ -1324,6 +1330,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
               {index > 0 && <ChevronRight size={13} className="rally-step-sep" aria-hidden="true"/>}
               <button type="button" className="rally-step-pill"
                 aria-current={current ? 'step' : undefined}
+                aria-label={`${titleAt(editingDraft, index)}，${{ error: '异常', active: '当前', done: '已完成', pending: '待选' }[state]}`}
                 data-state={state}
                 data-error={hasError ? 'true' : undefined}
                 data-filled={filled || undefined}
@@ -1332,7 +1339,8 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
                 <span className="rally-number">
                   {state === 'done' ? <Check size={12} aria-hidden="true"/> : index + 1}
                 </span>
-                <span>{boardChipLabel(index)}</span>
+                <span className="rally-step-short">{titleAt(editingDraft, index).replace('我的', '我')}</span>
+                <span className="rally-step-detail">{boardChipLabel(index)}</span>
               </button>
             </Fragment>
           })}
@@ -1403,6 +1411,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
                   part={servePart}
                   setPart={setServePart}
                   setPreview={setStancePreview}
+                  settingsOpen={serveSettingsOpen}
                   onSettingsToggle={setServeSettingsOpen}
                   activeStep={stepGuidance?.step}
                 />
@@ -1484,7 +1493,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
         initialTarget={managerTarget}
         signIn={signIn}
         storageCopy={storageCopy}
-        onBeforeSignIn={() => signIn.rememberDraft(saveDraft)}
+        onBeforeSignIn={() => signIn.rememberDraft({ ...saveDraft, example: Boolean(exampleSession) })}
         onClose={() => { setManager(null); setManagerTarget(null) }}
         draftToSave={saveDraft}
         savedRoute={draft.routeIndex}

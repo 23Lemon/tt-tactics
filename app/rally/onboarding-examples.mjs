@@ -16,8 +16,8 @@ export const ONBOARDING_EXAMPLES = [
     id: 'serve-hook-under',
     mode: 'serve',
     featured: true,
-    title: '勾手侧下发正手短 · 发抢衔接',
-    subtitle: '我发短球限制对手，预判搓长后第三板主动拉起。',
+    title: '勾手侧下发正手短 · 第三板衔接',
+    subtitle: '发正手短球，观察对手回球后如何衔接第三板。',
     serve: { family: 'hook', spin: 'sideUnder', zone: 'fh-short' },
   },
   {
@@ -80,10 +80,7 @@ export function buildVerifiedExampleDraft(example, baseDraft) {
   }
   const status = getStatus(next)
   const validSteps = status.complete ? validateSteps(next.mode, buildRoutineSteps(next)) : null
-  return {
-    ...next,
-    active: validSteps ? -1 : Math.max(0, next.steps.length - 1),
-  }
+  return validSteps ? { ...next, active: -1 } : null
 }
 
 export function summarizeExampleBoards(draft) {
