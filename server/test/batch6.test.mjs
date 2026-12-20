@@ -729,7 +729,7 @@ test("independent revocation ledger prevents resurrection of deleted accounts AN
 
   const deletedUser = await createVerified("被删用户", "gone@example.test", "GonePass!123")
   const survivingUser = await createVerified("存活管理员", "survive@example.test", "SurviveOld!123")
-  const emailChangeUser = await createVerified("换绑用户", "oldmail@example.test", "EmailPass!123")
+  await createVerified("换绑用户", "oldmail@example.test", "EmailPass!123")
 
   // Re-open auth1 with survivingUser configured as admin.
   auth1.close()
@@ -1470,7 +1470,6 @@ test("deletion lifecycle hot-backup rollbacks: cancel survives grace-period back
 
   // === ROLLBACK TEST 1B: Restore PRE-REQUEST backup with Day-3 ledger -> uPending MUST keep EXACT original deadline T0 + 7d! ===
   currentTime = t0 + 3 * DAY_MS
-  const ledgerForPreReqPath = path.join(dir, "ledger-for-prereq.sqlite")
   // Copy a fresh Day-3 ledger before appGrace wrote uPending's purge into ledgerAtDay3Path!
   // Wait: ledgerAtDay3Path already got uPending's purge above — let's use a separate copy captured before appGrace!
   authGrace.close()

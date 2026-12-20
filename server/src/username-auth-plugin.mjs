@@ -1,7 +1,7 @@
 import { APIError } from "better-auth"
 import { createAuthEndpoint } from "better-auth/api"
 import { setSessionCookie } from "better-auth/cookies"
-import { and, eq } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,

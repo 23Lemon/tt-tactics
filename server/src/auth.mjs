@@ -19,7 +19,6 @@ import {
   accountControls,
   adminSessions,
   consumedTokens,
-  ledgerSyncState,
   schema,
   securityEvents,
   session as sessionTable,

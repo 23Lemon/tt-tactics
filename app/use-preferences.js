@@ -1,5 +1,5 @@
 "use client"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { loadPreferences, normalizePreferenceSnapshot, writePreferences } from "../lib/table-tennis/preferences.mjs"
 
 function storage() {
@@ -14,7 +14,25 @@ export function usePreferences(editing, localOnly = false, adapter = null) {
   const [conflict, setConflict] = useState(null)
   const sequence = useRef(0), writing = useRef(false)
   const activeAdapterRef = useRef(adapter)
-  activeAdapterRef.current = adapter
+  const source = adapter ?? send
+  const [previousSource, setPreviousSource] = useState(() => source)
+  if (source !== previousSource) {
+    setPreviousSource(() => source)
+    setSnapshot(null)
+    setConflict(null)
+    setError("")
+    setBusy(false)
+  }
+
+  // Invalidate outstanding reads and writes only once the new source commits.
+  useLayoutEffect(() => {
+    activeAdapterRef.current = adapter
+    return () => {
+      sequence.current += 1
+      writing.current = false
+      activeAdapterRef.current = null
+    }
+  }, [adapter, source])
 
   const applySnapshot = useCallback((raw) => {
     const normalized = raw ? (normalizePreferenceSnapshot(raw) ?? raw) : null
@@ -22,28 +40,20 @@ export function usePreferences(editing, localOnly = false, adapter = null) {
     setConflict(normalized?.conflict ?? null)
   }, [])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(() => {
     if (writing.current) return
-    const targetAdapter = adapter
     const token = ++sequence.current
-    try {
-      const current = targetAdapter ? await targetAdapter.load() : await loadPreferences(send, storage())
-      if (token === sequence.current && activeAdapterRef.current === targetAdapter) {
-        applySnapshot(current)
-        setError("")
-      }
-    } catch (e) {
-      if (token === sequence.current && activeAdapterRef.current === targetAdapter) {
-        setError(e.message)
-      }
-    }
+    const request = adapter ? adapter.load() : loadPreferences(send, storage())
+    return request.then(current => {
+      if (token !== sequence.current || activeAdapterRef.current !== adapter) return
+      applySnapshot(current)
+      setError("")
+    }).catch(e => {
+      if (token === sequence.current && activeAdapterRef.current === adapter) setError(e.message)
+    })
   }, [adapter, send, applySnapshot])
 
   useEffect(() => {
-    sequence.current += 1
-    setSnapshot(null)
-    setConflict(null)
-    setError("")
     void refresh()
   }, [refresh])
 
@@ -83,7 +93,7 @@ export function usePreferences(editing, localOnly = false, adapter = null) {
       setError("")
       return current?.conflict ? null : current
     } catch (e) {
-      if (activeAdapterRef.current !== targetAdapter) return null
+      if (token !== sequence.current || activeAdapterRef.current !== targetAdapter) return null
       if (e.current) {
         applySnapshot(e.current)
         if (e.status === 409 && !e.current.conflict) {
@@ -100,7 +110,12 @@ export function usePreferences(editing, localOnly = false, adapter = null) {
       }
       setError(!targetAdapter && localOnly ? "当前浏览器无法保存设置。" : e.message)
       return null
-    } finally { writing.current = false; setBusy(false) }
+    } finally {
+      if (token === sequence.current) {
+        writing.current = false
+        setBusy(false)
+      }
+    }
   }
 
   async function resolveConflict(strategy) {
@@ -118,11 +133,16 @@ export function usePreferences(editing, localOnly = false, adapter = null) {
         setError("")
         return current
       } catch (e) {
-        if (activeAdapterRef.current !== targetAdapter) return null
+        if (token !== sequence.current || activeAdapterRef.current !== targetAdapter) return null
         if (e.current) applySnapshot(e.current)
         setError(e.message)
         return null
-      } finally { writing.current = false; setBusy(false) }
+      } finally {
+        if (token === sequence.current) {
+          writing.current = false
+          setBusy(false)
+        }
+      }
     }
     if (strategy === "keep_remote") {
       setConflict(null)

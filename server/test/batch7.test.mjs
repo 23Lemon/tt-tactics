@@ -1,9 +1,9 @@
-import Database from "better-sqlite3"
 import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import * as OTPAuth from "otpauth"
 import { createApp } from "../src/app.mjs"
@@ -11,7 +11,7 @@ import { createAuthService } from "../src/auth.mjs"
 import { resolveAuthConfig } from "../src/config.mjs"
 import { openDatabase } from "../src/db/client.mjs"
 import { createLocalMockMailer } from "../src/mailer.mjs"
-import { openRevocationLedger, verifyAndReplayRevocationLedger } from "../src/revocation-ledger.mjs"
+import { verifyAndReplayRevocationLedger } from "../src/revocation-ledger.mjs"
 
 const ORIGIN = "http://127.0.0.1:3001"
 const EMPTY_REVIEW_REV = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
@@ -269,7 +269,7 @@ test("incremental migration 0003 upgrades an existing Batch 6 (0000+0001+0002) d
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
 
   // Create a Batch 6 database manually (0000 + 0001 + 0002 only)
-  const drizzleDir = path.resolve(new URL("../drizzle", import.meta.url).pathname)
+  const drizzleDir = fileURLToPath(new URL("../drizzle", import.meta.url))
   const journal = JSON.parse(fs.readFileSync(path.join(drizzleDir, "meta/_journal.json"), "utf8"))
   const legacyDir = path.join(tempDir, "drizzle-b6")
   fs.mkdirSync(path.join(legacyDir, "meta"), { recursive: true })

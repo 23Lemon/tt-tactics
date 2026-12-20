@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import Database from "better-sqlite3"
 import { randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"

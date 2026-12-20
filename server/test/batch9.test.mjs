@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import * as OTPAuth from "otpauth"
 import { createApp } from "../src/app.mjs"
@@ -26,7 +27,7 @@ import { startServer } from "../src/index.mjs"
 import { createResendMailer, MailDeliveryError } from "../src/resend-mailer.mjs"
 import { runClosedE2EVerification } from "../scripts/closed-e2e-verify.mjs"
 
-const REPO_ROOT = path.resolve(new URL("../..", import.meta.url).pathname)
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url))
 const PROD_ORIGIN = "https://tactics.example.com"
 const PROD_HOST = "tactics.example.com"
 const PROD_FROM = "TT-Tactics <noreply@tactics.example.com>"

@@ -4,12 +4,14 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { buildRoutineSteps, chooseStroke, createDraft, getSuggestions, updateServe } from "../../app/rally/rally-domain.mjs"
 import { createApp } from "../../server/src/app.mjs"
 import { createAuthService } from "../../server/src/auth.mjs"
 import { resolveAuthConfig } from "../../server/src/config.mjs"
 import { openDatabase } from "../../server/src/db/client.mjs"
 import { startServer } from "../../server/src/index.mjs"
+import { INVITE_RANDOM_LENGTH } from "../../server/src/invites.mjs"
 import { createLocalMockMailer } from "../../server/src/mailer.mjs"
 import { startWebPreviewServer } from "../preview.mjs"
 
@@ -228,7 +230,7 @@ async function setInputValue(client, selector, value) {
 }
 
 async function runBrowserAdminWalkthrough() {
-  const distDir = path.resolve(new URL("../dist", import.meta.url).pathname)
+  const distDir = fileURLToPath(new URL("../dist", import.meta.url))
   assert.ok(fs.existsSync(path.join(distDir, "index.html")), "Run npm run build:web first.")
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-tactics-b7-browser-"))
@@ -388,7 +390,7 @@ async function runBrowserAdminWalkthrough() {
     )
 
     // 2. Regular user signs in on /admin -> 403 forbidden screen -> signs out
-    await setInputValue(client, 'input[type="email"]', playerEmail)
+    await setInputValue(client, 'input[autocomplete="username"]', playerEmail)
     await setInputValue(client, 'input[type="password"]', playerPass)
     await clickButtonByText(client, "下一步：校验管理员身份")
     await waitFor(() => client.eval(`document.body.textContent.includes('无管理员权限（403）')`), {
@@ -399,7 +401,7 @@ async function runBrowserAdminWalkthrough() {
     await waitFor(() => client.eval(`document.body.textContent.includes('管理员登录')`), { label: "back to login" })
 
     // 3. Configured admin signs in -> TOTP first-time setup -> confirm 6-digit TOTP -> enters dashboard!
-    await setInputValue(client, 'input[type="email"]', adminEmail)
+    await setInputValue(client, 'input[autocomplete="username"]', adminEmail)
     await setInputValue(client, 'input[type="password"]', adminPass)
     await clickButtonByText(client, "下一步：校验管理员身份")
     await waitFor(() => client.eval(`document.body.textContent.includes('首次启用管理员 TOTP')`), {
@@ -488,7 +490,7 @@ async function runBrowserAdminWalkthrough() {
       label: "invite created once",
     })
     const createdInviteCode = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
-    assert.ok(createdInviteCode.length >= 10)
+    assert.equal(createdInviteCode.length, INVITE_RANDOM_LENGTH)
     await checkNoHorizontalOverflow(client, "admin-invite-created-390px")
 
     // Verify invites pagination (23 total invites -> 2 pages), navigate to page 2 & back
@@ -540,7 +542,7 @@ async function runBrowserAdminWalkthrough() {
       label: "second invite plaintext visible",
     })
     const secondInviteCode = await client.eval(`document.querySelector('.admin-code-box code')?.textContent?.trim() || ''`)
-    assert.ok(secondInviteCode.length >= 10)
+    assert.equal(secondInviteCode.length, INVITE_RANDOM_LENGTH)
 
     await client.eval(`(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });

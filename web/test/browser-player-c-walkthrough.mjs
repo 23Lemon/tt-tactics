@@ -308,16 +308,14 @@ async function run() {
     results["2_left_mixed_rubbers_persist_reload"] = { pass: true, bar: bar2 }
 
     // 3. 保存套路新建 (create serve routine -> save -> new blank uses personal defaults)
-    await clickButtonByText(d1, "勾手侧下发正手短，准备抢攻")
-    await d1.waitFor(`document.querySelector("button.rally-option:not([disabled])") !== null`, 15_000, "third-board options")
-    await d1.eval(`document.querySelector("button.rally-option:not([disabled])").click()`)
-    await clickButtonByText(d1, "加入此线路")
-    await new Promise((r) => setTimeout(r, 200))
+    await clickButtonByText(d1, "勾手侧下发正手短")
+    await d1.waitFor('!!document.querySelector(".rally-example-banner")', 8000, "example overview")
     await clickButtonByText(d1, "保存套路")
     await d1.waitFor(`document.body.innerText.includes("套路名称")`, 8000, "save dialog")
     await setReactValue(d1, 'input[aria-label="套路名称"]', "历史左手异胶套路")
     await clickButtonByText(d1, "保存", "dialog[open], .modal")
     await d1.waitFor(`document.querySelector(".rally-toast")?.textContent.includes("已保存")`, 8000, "saved toast")
+    assert.equal(await d1.eval('!!document.querySelector(".rally-example-banner")'), false)
     const bar3 = await getPlayersBarText(d1)
     assert.match(bar3, /左手.*正胶.*长胶/, `Scenario 3 new blank after save keeps personal default: ${bar3}`)
     results["3_save_routine_then_new_uses_defaults"] = { pass: true, bar: bar3 }
@@ -441,6 +439,40 @@ async function run() {
     assert.match(bar11, /左手/, `Scenario 11 delayed preferences must NOT overwrite restored draft: ${bar11}`)
     await d1.setOffline(false, 0)
     results["11_restored_draft_survives_delayed_prefs"] = { pass: true, bar: bar11 }
+    // Switching modes and trying a tutorial must preserve both persisted drafts.
+    const readDrafts = () => d1.eval(`Object.fromEntries(Object.keys(localStorage)
+      .filter(key => key.startsWith("tt-tactics:draft:v1:web:user:"))
+      .map(key => [key, localStorage.getItem(key)]))`)
+    const beforeSwitch = await readDrafts()
+    const receiveKey = Object.keys(beforeSwitch).find(key => key.endsWith(":receive"))
+    assert.ok(receiveKey)
+    await clickButtonByText(d1, "我发球", ".rally-mode-switch")
+    assert.match(await getPlayersBarText(d1), /软防弧/)
+    const both = await readDrafts()
+    assert.equal(both[receiveKey], beforeSwitch[receiveKey])
+    assert.ok(Object.keys(both).some(key => key.endsWith(":serve")))
+    await d1.navigate(preview.origin)
+    const activeMode = () => d1.eval(`document.querySelector('.rally-mode-switch [aria-pressed="true"]')?.textContent`)
+    assert.equal(await activeMode(), "我接发") // Switching alone did not modify the older serve draft.
+    assert.match(await getPlayersBarText(d1), /左手/)
+    await d1.eval(`document.querySelector('button[aria-label="更多操作"]').click()`)
+    await clickButtonByText(d1, "新手教程", ".rally-overflow-menu")
+    await clickButtonByText(d1, "下一步", "dialog[open]")
+    await clickButtonByText(d1, "体验示例套路", "dialog[open]")
+    await clickButtonByText(d1, "体验此示例", "dialog[open]")
+    await d1.eval(`document.querySelector('button[aria-label="更多操作"]').click()`)
+    await clickButtonByText(d1, "球路详情", ".rally-overflow-menu")
+    await clickButtonByText(d1, "回放球路", "dialog[open]")
+    const ball = '.notebook-flight circle[fill="var(--tt-ball)"][r="3"]'
+    await d1.waitFor(`!!document.querySelector('${ball}')`, 3000, "replay started")
+    await d1.waitFor(`!document.querySelector('${ball}')`, 15000, "replay completed")
+    await d1.eval(`document.querySelector("dialog[open] button[aria-label='关闭']").click()`)
+    await clickButtonByText(d1, "退出示例")
+    assert.equal(await activeMode(), "我接发")
+    assert.match(await getPlayersBarText(d1), /左手/)
+    assert.deepEqual(await readDrafts(), both)
+    results.draft_mode_tutorial_and_replay = { pass: true }
+
 
     // 13. 对手偏好不丢 (test before offline)
     await d1.eval(`document.querySelector(".rally-court-players button").click()`)

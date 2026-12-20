@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ChevronDown, Maximize2, Play, Target } from "lucide-react"
 import { forehand, handName, other, playerHand, pointZone, shotActor, shotName, snapPoint, zoneName } from "../lib/table-tennis/catalog.mjs"
 import { COURT, secondLanding, clearanceDescription, secondBounceDescription, serveOrigin, spinDescription, targetPoint } from "../lib/table-tennis/physics.mjs"
@@ -155,7 +155,9 @@ export default function Court({
   const stage = useRef(null)
   const canvas = useRef(null)
   const animation = useRef(null)
-  const [playing, setPlaying] = useState(false)
+  const [playingRoute, setPlayingRoute] = useState(null)
+  const playing = playingRoute === visibleResults
+  if (playingRoute && !playing) setPlayingRoute(null)
   const painter = useRef(null)
   const selectActor = other(shotActor(mode, focus))
   const selected = visibleResults[focus]
@@ -212,13 +214,9 @@ export default function Court({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => {
-    if (animation.current) window.cancelAnimationFrame(animation.current)
+  useLayoutEffect(() => () => {
+    if (animation.current !== null) window.cancelAnimationFrame(animation.current)
     animation.current = null
-    setPlaying(false)
-    return () => {
-      if (animation.current) window.cancelAnimationFrame(animation.current)
-    }
   }, [visibleResults])
 
   function replay() {
@@ -228,7 +226,7 @@ export default function Court({
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { paint(); return }
     const duration = Math.max(1100, points.length * 9)
     const started = window.performance.now()
-    setPlaying(true)
+    setPlayingRoute(visibleResults)
     const tick = now => {
       const fraction = Math.min(1, (now - started) / duration)
       paint(points[Math.min(points.length - 1, Math.floor(points.length * fraction))])
@@ -236,7 +234,7 @@ export default function Court({
         animation.current = window.requestAnimationFrame(tick)
       } else {
         animation.current = null
-        setPlaying(false)
+        setPlayingRoute(null)
         paint()
       }
     }

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import Database from "better-sqlite3"
 import { randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import * as OTPAuth from "otpauth"
 import {
@@ -33,7 +33,7 @@ import { createLocalMockMailer } from "../src/mailer.mjs"
 import { DEFAULT_BACKUP_STATUS_FILENAME, readBackupStatus } from "../src/metrics.mjs"
 import { openRevocationLedger, verifyAndReplayRevocationLedger } from "../src/revocation-ledger.mjs"
 
-const REPO_ROOT = path.resolve(new URL("../..", import.meta.url).pathname)
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url))
 const ORIGIN = "http://127.0.0.1:3001"
 const DAY_MS = 24 * 60 * 60 * 1000
 const BASE_STEPS = [
