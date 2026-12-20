@@ -37,6 +37,7 @@ import {
 } from '../../lib/table-tennis/round-review.mjs'
 import { simulateServe } from '../../lib/table-tennis/physics.mjs'
 import { optionsFor } from '../../lib/table-tennis/tactics.mjs'
+import { ONBOARDING_EXAMPLES, buildVerifiedExampleDraft, summarizeExampleBoards } from './onboarding-examples.mjs'
 
 const form = { title: '等搓长反手起板', note: '重点看第三板弧线', status: 'using', category: '勾手发球' }
 
@@ -302,4 +303,66 @@ test('长短标签锚定球台外边上方且桌面端进度条拉通、右侧�
   assert.match(workbenchJsx, /--court-plane-offset/)
   assert.match(rallyCss, /\.rally-history-strip,\s*\.rally-route-bar\s*\{\s*grid-column:\s*1 \/ -1;/)
   assert.match(rallyCss, /\.rally-panel-column\s*\{\s*margin-top:\s*var\(--court-plane-offset,/)
+})
+
+test('D 批新手示例套路全部通过现有引擎验证，覆盖发球/接发与同手/异手，且不污染原草稿', () => {
+  const serveExamples = ONBOARDING_EXAMPLES.filter(item => item.mode === 'serve')
+  const receiveExamples = ONBOARDING_EXAMPLES.filter(item => item.mode === 'receive')
+  assert.ok(serveExamples.length >= 1, '至少应提供一个「我发球」示例')
+  assert.ok(receiveExamples.length >= 1, '至少应提供一个「我接发」示例')
+
+  for (const hands of [{ myHand: 'right', hand: 'right' }, { myHand: 'right', hand: 'left' }]) {
+    const baseDraft = updateServe(createDraft('serve', hands.myHand, hands.hand), { family: 'pendulum', spin: 'sideUnder' })
+    const beforeBase = structuredClone(baseDraft)
+
+    for (const example of ONBOARDING_EXAMPLES) {
+      const built = buildVerifiedExampleDraft(example, baseDraft)
+      assert.equal(built.mode, example.mode)
+      assert.equal(built.active, -1, '示例默认进入总览态以展示完整逐板衔接')
+      assert.equal(built.saved, null, '示例绝不能伪装为已保存套路')
+      assert.equal(built.steps.length, stepCount(example.mode))
+
+      const results = getAnalysis(built)
+      const status = getStatus(built, results)
+      assert.equal(status.complete, true, `${example.id} (${hands.myHand}/${hands.hand}) 应通过物理与技战术验证: ${status.error}`)
+      assert.equal(status.invalidIndex, -1)
+
+      const summary = summarizeExampleBoards(built)
+      assert.equal(summary.length, stepCount(example.mode))
+      assert.ok(summary.every(item => item.title && item.summary))
+
+      // Verify user can modify a board inside the example without mutating baseDraft.
+      const editing = goTo(built, 1)
+      const alt = getSuggestions(editing, 1).find(opt => opt.tech !== editing.steps[1].tech)
+      if (alt) {
+        const modified = chooseStroke(editing, 1, alt)
+        assert.equal(modified.steps[1].tech, alt.tech)
+      }
+      assert.deepEqual(baseDraft, beforeBase, '加载和修改示例不得影响用户原草稿')
+    }
+  }
+})
+
+test('D 批球台落点引导、板次导航状态、按需教程与隔离示例会话结构检查', () => {
+  const courtJsx = fs.readFileSync(new URL('./rally-court.jsx', import.meta.url), 'utf8')
+  const diagramJsx = fs.readFileSync(new URL('./rally-diagram.jsx', import.meta.url), 'utf8')
+  const workbenchJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  const courtCss = fs.readFileSync(new URL('./rally-court.css', import.meta.url), 'utf8')
+
+  // 1. Court aim guidance overlay (non-blocking, finite animation, directional)
+  assert.match(courtJsx, /className="tt-aim-guide"/)
+  assert.match(diagramJsx, /点击此处选择发球落点/)
+  assert.match(courtCss, /\.tt-aim-guide\s*\{[^}]*pointer-events:\s*none/)
+  assert.match(courtCss, /prefers-reduced-motion:\s*no-preference/)
+
+  // 2. Upgraded board navigation without raw '待选' pills
+  assert.match(workbenchJsx, /data-state=\{state\}/)
+  assert.match(workbenchJsx, /rally-step-sep/)
+  assert.match(workbenchJsx, /function boardChipLabel\(index\)[\s\S]*?if \(!shot\) return titleAt\(editingDraft, index\)/)
+  assert.match(workbenchJsx, /className="rally-step-guide"/)
+
+  // 3. On-demand tutorial & isolated example session
+  assert.match(workbenchJsx, /OnboardingGuideModal/)
+  assert.match(workbenchJsx, /ExamplesModal/)
+  assert.match(workbenchJsx, /const \[exampleSession, setExampleSession\] = useState\(null\)/)
 })
