@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { validateSteps } from "../../lib/table-tennis/catalog.mjs"
+import { MAX_CATEGORY_LENGTH, validateSteps } from "../../lib/table-tennis/catalog.mjs"
 import { noReceiveGroups, validReceiveGroups } from "../../lib/table-tennis/repertoire.mjs"
 import {
   changeRoundLastReply,
@@ -135,7 +135,7 @@ export function validateRoutinePayload(
     !input.title.trim() ||
     input.title.trim().length > 60 ||
     typeof category !== "string" ||
-    category.length > 32 ||
+    category.trim().length > MAX_CATEGORY_LENGTH ||
     typeof note !== "string" ||
     note.length > 1000
   ) {
@@ -191,7 +191,7 @@ export function validateCategoriesPayload(input) {
   if (hasClientOwnerField(input)) {
     return { ok: false, code: "FORBIDDEN_OWNER", error: "不允许由客户端指定账号归属。" }
   }
-  if (typeof input.category !== "string" || input.category.length > 32 || !Array.isArray(input.records) || !input.records.length) {
+  if (typeof input.category !== "string" || input.category.trim().length > MAX_CATEGORY_LENGTH || !Array.isArray(input.records) || !input.records.length) {
     return { ok: false, code: "INVALID_CATEGORIES", error: "请选择套路，并检查分类名称。" }
   }
 
