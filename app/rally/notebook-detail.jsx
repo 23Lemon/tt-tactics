@@ -542,7 +542,7 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
         )}
       </div>
 
-      <ReviewHistory item={item} activeRoute={orphaned ? -1 : routeIndex} recentlySaved={recent} activeRound={historicalId} onSaved={onSaved}
+      <ReviewHistory item={item} activeRoute={orphaned ? null : routeIndex} routeDetached={orphaned} recentlySaved={recent} activeRound={historicalId} onSaved={onSaved}
         onReplay={viewRound} listRef={historyList} />
     </section>
   )

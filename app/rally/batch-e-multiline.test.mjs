@@ -16,6 +16,7 @@ import {
   matchReviewRouteIndex,
   resolveReviewRouteMatch,
   reviewMatchesRoute,
+  summarizeReviewHistory,
   validateRoundReview,
 } from '../../lib/table-tennis/round-review.mjs'
 import {
@@ -805,4 +806,105 @@ test('首页直达记实战：未初始化 cursorState 时更新板次或加记�
   record = updateLibraryCursor(record, 'library', secondTarget, previous => ({ ...previous, step: 4 }))
   assert.deepEqual(record.cursor, { id: 'routine-other', route: 2, step: 4, tab: 'round' })
   assert.equal(record.consumedNonce, 2)
+})
+
+test('PR #63 回归：跨标签删除/脱离线路不把未匹配或旧版复盘混入本线路统计，多线计数与重排删除均准确', () => {
+  const { draft } = buildServeComplexRoutine()
+  const saved = toRoutinePayload(draft, { title: 'PR63 统计隔离测试', note: '保留笔记', category: '', status: 'using' })
+  const origRoutes = routineRoutes(saved.steps)
+
+  const r0 = validateRoundReview({
+    id: '10000000-0000-4000-8000-000000000001',
+    recordedAt: 1000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[0][2].tech, zone: origRoutes[0][2].zone, attempts: 5, successes: 4 }],
+    summary: '线路0实战',
+    rally: { mode: 'serve', myHand: 'right', hand: 'right', route: 0, plan: origRoutes[0], shots: [null, null, { estimatedRate: 80 }] },
+  })
+  const r1 = validateRoundReview({
+    id: '10000000-0000-4000-8000-000000000002',
+    recordedAt: 2000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[1][2].tech, zone: origRoutes[1][2].zone, attempts: 10, successes: 3 }],
+    summary: '线路1实战',
+    rally: { mode: 'serve', myHand: 'right', hand: 'right', route: 1, plan: origRoutes[1], shots: [null, null, { estimatedRate: 30 }] },
+  })
+  const r2 = validateRoundReview({
+    id: '10000000-0000-4000-8000-000000000003',
+    recordedAt: 3000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[2][2].tech, zone: origRoutes[2][2].zone, attempts: 4, successes: 2 }],
+    summary: '线路2实战',
+    rally: { mode: 'serve', myHand: 'right', hand: 'right', route: 2, plan: origRoutes[2], shots: [null, null, { estimatedRate: 50 }] },
+  })
+  const legacy = validateRoundReview({
+    id: '10000000-0000-4000-8000-000000000004',
+    recordedAt: 4000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[0][2].tech, zone: origRoutes[0][2].zone, attempts: 6, successes: 1 }],
+    summary: '旧版无快照复盘',
+    rally: { mode: 'serve', myHand: 'right', hand: 'right', route: 0, shots: [null, { label: '搓长' }] },
+  })
+  assert.ok(r0 && r1 && r2 && legacy)
+
+  const item = { ...saved, reviews: [r0, r1, r2, legacy] }
+
+  // 1) reviewMatchesRoute rejects -1 and all invalid indices, never matching legacy/unmatched/ambiguous rounds
+  for (const invalidIndex of [-1, -2, null, undefined, NaN, 1.5, '0']) {
+    assert.equal(reviewMatchesRoute(item, legacy, invalidIndex), false)
+    assert.equal(reviewMatchesRoute(item, r0, invalidIndex), false)
+  }
+
+  // 2) Normal multi-route: each route only sums its own matched reviews; legacy stays in full totals only
+  const h0 = summarizeReviewHistory(item, { activeRoute: 0 })
+  assert.equal(h0.showBranchStats, true)
+  assert.equal(h0.detachedNotice, null)
+  assert.equal(h0.branchRounds.length, 1)
+  assert.equal(h0.branchTotals[0].attempts, 5)
+  assert.equal(h0.branchTotals[0].successes, 4)
+
+  const h1 = summarizeReviewHistory(item, { activeRoute: 1 })
+  assert.equal(h1.branchRounds.length, 1)
+  assert.equal(h1.branchTotals[0].attempts, 10)
+  assert.equal(h1.branchTotals[0].successes, 3)
+
+  // 3) Priority reorder: swap route 1 up to index 0 -> counts/rates follow route content
+  const reordered = reorderRoutineSteps(item, 1, 'up')
+  const reorderedItem = { ...item, steps: reordered.steps }
+  const hr0 = summarizeReviewHistory(reorderedItem, { activeRoute: 0 })
+  const hr1 = summarizeReviewHistory(reorderedItem, { activeRoute: 1 })
+  assert.equal(hr0.branchTotals[0].attempts, 10)
+  assert.equal(hr0.branchTotals[0].successes, 3)
+  assert.equal(hr1.branchTotals[0].attempts, 5)
+  assert.equal(hr1.branchTotals[0].successes, 4)
+
+  // 4) Delete 1 route (index 0, which was orig route 1) and then delete another route (orig route 2)
+  let afterDel1Draft = removeRouteAt(fromRoutine(reorderedItem, 0), 0)
+  const afterDel1Item = { ...reorderedItem, steps: buildRoutineSteps(afterDel1Draft) }
+  assert.equal(reviewMatchesRoute(afterDel1Item, r1, -1), false, 'deleted route review must not match -1')
+
+  // Detached practice view (orphaned: true or activeRoute: null/-1) hides per-route stats and keeps full totals
+  const detachedMulti = summarizeReviewHistory(afterDel1Item, { activeRoute: null, routeDetached: true })
+  assert.equal(detachedMulti.hasValidRoute, false)
+  assert.equal(detachedMulti.showBranchStats, false)
+  assert.deepEqual(detachedMulti.branchRounds, [])
+  assert.deepEqual(detachedMulti.branchTotals, [])
+  assert.ok(detachedMulti.detachedNotice)
+  assert.equal(detachedMulti.rounds.length, 4, 'all historical rounds remain in full history')
+  assert.equal(detachedMulti.totals.reduce((s, t) => s + t.attempts, 0), 25, 'full totals preserve all 25 attempts')
+
+  // Even if caller passes -1 directly without routeDetached flag, branch stats are hidden
+  const detachedNeg = summarizeReviewHistory(afterDel1Item, { activeRoute: -1 })
+  assert.equal(detachedNeg.showBranchStats, false)
+  assert.deepEqual(detachedNeg.branchRounds, [])
+  assert.deepEqual(detachedNeg.branchTotals, [])
+
+  // Delete multiple routes down to 1 single remaining route while detached slot is still open
+  let singleDraft = fromRoutine(afterDel1Item, 0)
+  while (routineRoutes(buildRoutineSteps(singleDraft)).length > 1) {
+    singleDraft = removeRouteAt(singleDraft, routineRoutes(buildRoutineSteps(singleDraft)).length - 1)
+  }
+  const singleRemainingItem = { ...afterDel1Item, steps: buildRoutineSteps(singleDraft) }
+  assert.equal(routineRoutes(singleRemainingItem.steps).length, 1)
+  const detachedSingle = summarizeReviewHistory(singleRemainingItem, { activeRoute: null, routeDetached: true })
+  assert.equal(detachedSingle.hasValidRoute, false)
+  assert.equal(detachedSingle.showBranchStats, false)
+  assert.ok(detachedSingle.detachedNotice, 'detached notice still shows even when routine shrank to 1 route')
+  assert.equal(detachedSingle.rounds.length, 4)
 })
