@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
-import { playerEquipment, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
-import { routeCountSummary } from "./rally-domain.mjs"
+import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 import RoutineCardPreview from "../routine-card.jsx"
@@ -92,7 +92,8 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
 function RouteSummary({ item, onRoute }) {
   const routes = routineRoutes(item.steps)
   const steps = routes.length > 1 ? item.steps.slice(0, 1) : item.steps
-  const countInfo = routeCountSummary(item.steps)
+  const countInfo = routeCountSummary(item.steps, item.mode)
+  const groups = routes.length > 1 ? groupRoutineRoutes(item, routes) : []
   return <><ol className="routine-route-summary" aria-label="套路线路">{steps.map((step, index) => {
     const actor = shotActor(item.mode, index)
     return <li key={index} className={actor === "me" ? "routine-my-shot" : "routine-opponent-shot"}>
@@ -100,12 +101,23 @@ function RouteSummary({ item, onRoute }) {
     </li>
   })}</ol>{routes.length > 1 && <div className="routine-branch-section">
     <p className="routine-muted">{countInfo.label}</p>
-    <div className="routine-branch-list" aria-label="同一发球的线路">
-      {routes.map((route, index) => {
-        const label = responseRouteLabel(route.slice(1), item)
-        return onRoute ? <button key={index} type="button" onClick={() => onRoute(index)}><span>核验线路 {index + 1}</span><strong>{label}</strong></button> :
-          <p key={index}><span>线路 {index + 1}</span><strong>{label}</strong></p>
-      })}
+    <div className="routine-branch-groups" aria-label="按来球分组的线路">
+      {groups.map(group => (
+        <div key={group.key} className="routine-branch-group">
+          <div className="routine-branch-group-head">
+            <strong>{group.title}</strong>
+            <small>{group.countLabel}</small>
+          </div>
+          <div className="routine-branch-list">
+            {group.items.map(entry => {
+              const rankTag = group.items.length > 1 ? (entry.rank === 1 ? "首选" : `方案 ${entry.rank}`) : "应对"
+              const text = entry.hasFollowup ? `${entry.planLabel}（续：${entry.followupLabel}）` : entry.planLabel
+              return onRoute ? <button key={entry.routeIndex} type="button" onClick={() => onRoute(entry.routeIndex)}><span>{rankTag}</span><strong>{text}</strong></button> :
+                <p key={entry.routeIndex}><span>{rankTag}</span><strong>{text}</strong></p>
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   </div>}</>
 }
@@ -116,15 +128,13 @@ function CategoryField({ value, onChange, categories, disabled = false }) {
 }
 
 export function titleSuggestion(item) {
-  try {
-    const first = item.steps[1], last = item.steps.at(-1)
-    return `${shotName(first, shotActor(item.mode, 1), item)} · ${zoneName(first.zone)} → ${shotName(last, shotActor(item.mode, item.steps.length - 1), item)}`.slice(0, 60)
-  } catch { return "我的发接发套路" }
+  return suggestRoutineTitle(item)
 }
 
 export function SaveRoutineDialog({ item, categories, accountSync = false, storageCopy, close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
-  const [form, setForm] = useState(() => ({ title: item.title || titleSuggestion(item), category: item.category || "", status: item.status || "practice", note: item.note || "" }))
+  const suggestedTitle = useMemo(() => suggestRoutineTitle(item), [item])
+  const [form, setForm] = useState(() => ({ title: item.title || suggestedTitle, category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   function set(key, value) { setForm(previous => ({ ...previous, [key]: value })) }
@@ -142,7 +152,17 @@ export function SaveRoutineDialog({ item, categories, accountSync = false, stora
   return <Modal title="保存套路" close={close} busy={busy}>
     <RouteSummary item={item}/>
     <form className="routine-form" onSubmit={event => { event.preventDefault(); save(!item.id) }}>
-      <label className="routine-field"><span>套路名称 <small>笔记本会显示这个名字</small></span><input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：等搓长反手起板、防摆短"/></label>
+      <label className="routine-field">
+        <span className="routine-field-head">
+          <span>套路名称 <small>用于识别整个套路，不随线路切换变化</small></span>
+          {item.id && suggestedTitle && suggestedTitle !== form.title.trim() && (
+            <button type="button" className="routine-text-button" disabled={busy} onClick={() => set("title", suggestedTitle)}>
+              填入建议名称
+            </button>
+          )}
+        </span>
+        <input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：勾手发中间短三套应对"/>
+      </label>
       <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
       <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="什么时候用这套球？下次想怎么改？"/></label>

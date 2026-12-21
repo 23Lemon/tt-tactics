@@ -1,12 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRoutineStorage } from './routine-storage-context.js'
 import { ArrowLeft, Folder, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
-import { STROKES, commonRoutineBoards, patternKey, pointZone, responseRouteLabel, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
-import { lastOpponentReplyIndex, maxObservedShots, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
-import { fromRoutine, receiverAt, routeCountSummary } from './rally-domain.mjs'
+import { STROKES, patternKey, pointZone, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { lastOpponentReplyIndex, matchReviewRouteIndex, maxObservedShots, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
+import { describeCurrentRoute, fromRoutine, receiverAt, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './rally-domain.mjs'
 import { RallyCourt } from './rally-court.jsx'
 import SimulatorCourt from './simulator-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
+import RouteGroupNav from './route-group-nav.jsx'
 import { rateColor, rateGradientFor } from './shot-rate.mjs'
 import { LastReplyRate, QuickLogPanel, ReviewDate, ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
 import RoutinePointEstimate from './routine-point-estimate.jsx'
@@ -55,9 +56,13 @@ const describeShot = (item, shot, index) => shotName(shot, shotActor(item.mode, 
 export function formatRoutineHeadline(item) {
   const routes = routineRoutes(item.steps)
   const [first] = routes
-  const serveText = first?.[0] ? `${describeShot(item, first[0], 0)}发${zoneName(first[0].zone)}` : ''
+  const serveText = first?.[0]
+    ? (item.mode === 'receive'
+      ? `接${describeShot(item, first[0], 0)}${zoneName(first[0].zone)}`
+      : `${describeShot(item, first[0], 0)}发${zoneName(first[0].zone)}`)
+    : ''
   const title = item.title?.trim() || serveText || '未命名套路'
-  const countInfo = routeCountSummary(item.steps)
+  const countInfo = routeCountSummary(item.steps, item.mode)
   return { title, serveText, countInfo, multiroute: routes.length > 1 }
 }
 
@@ -401,12 +406,16 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   return (
     <section className="notebook-practice" aria-label="实战" data-replay={Boolean(historical)}>
       <div className="notebook-practice-top" tabIndex={-1} ref={start}>
-        {historical && <div className="notebook-replay-heading">
-          <strong role="status">
-            {recent === historical.id ? '本次实战已保存' : '实战回看'} · <ReviewDate recordedAt={historical.recordedAt}/>
-          </strong>
-          <small>当时线路 {archivedRally.route + 1}</small>
-        </div>}
+        {historical && (() => {
+          const matchedIdx = matchReviewRouteIndex(item, archivedRally)
+          const matchedDesc = matchedIdx >= 0 ? describeCurrentRoute(item, matchedIdx) : null
+          return <div className="notebook-replay-heading">
+            <strong role="status">
+              {recent === historical.id ? '本次实战已保存' : '实战回看'} · <ReviewDate recordedAt={historical.recordedAt}/>
+            </strong>
+            <small>{matchedDesc ? `对应线路：${matchedDesc.summaryText}` : `当时线路 ${archivedRally.route + 1}（已变更）`}</small>
+          </div>
+        })()}
         {(historical || Boolean(item.reviews?.length)) && <div className="notebook-practice-jumps">
           {historical && <button type="button" className="routine-text-button" onClick={() => onReplay(null)}>
             <ArrowLeft size={14} />
@@ -533,18 +542,22 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
 function RoutineMetadata({ item, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [base, setBase] = useState(null)
+  const [titleValue, setTitleValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   if (!base) return <button type="button" className="routine-text-button" onClick={() => {
     setError('')
+    setTitleValue(item.title || '')
     setBase(item)
   }}>修改名称、状态与笔记</button>
+
+  const suggested = suggestRoutineTitle(base)
 
   async function submit(event) {
     event.preventDefault()
     if (busy) return
     const form = new FormData(event.currentTarget)
-    const title = form.get('title').trim()
+    const title = titleValue.trim()
     if (!title) return setError('请填写套路名称。')
     setBusy(true)
     try {
@@ -559,7 +572,17 @@ function RoutineMetadata({ item, onSaved }) {
   }
 
   return <form className="routine-form notebook-metadata" onSubmit={submit}>
-    <label className="routine-field">套路名称<input name="title" defaultValue={base.title} maxLength={60} required disabled={busy}/></label>
+    <label className="routine-field">
+      <span className="routine-field-head">
+        <span>套路名称</span>
+        {suggested && suggested !== titleValue.trim() && (
+          <button type="button" className="routine-text-button" disabled={busy} onClick={() => setTitleValue(suggested)}>
+            填入建议名称
+          </button>
+        )}
+      </span>
+      <input name="title" value={titleValue} onChange={event => setTitleValue(event.target.value)} maxLength={60} required disabled={busy}/>
+    </label>
     <label className="routine-field">状态<select name="status" defaultValue={base.status} disabled={busy}>
       <option value="using">在用</option><option value="practice">想练</option>
     </select></label>
@@ -573,11 +596,13 @@ function RoutineMetadata({ item, onSaved }) {
 }
 
 export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved }) {
+  const { saveRoutine } = useRoutineStorage()
   const replayRef = useRef(null)
   const [visited, setVisited] = useState([])
   const [replays, setReplays] = useState({})
+  const [reordering, setReordering] = useState(false)
+  const [reorderError, setReorderError] = useState('')
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
-  const shared = commonRoutineBoards(routes)
   const route = Math.min(cursor.route, routes.length - 1)
   const { draft, shots: planned, origin, showRates, rated } = useMemo(() => notebookRoute(item, route), [item, route])
   const step = Math.min(cursor.step, planned.length - 1),
@@ -586,6 +611,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   const practiceViews = Math.max(routes.length, ...visited.map((index) => index + 1))
   const latestRound = rated && item.reviews?.find(round => round.rally === rated)
   const headline = formatRoutineHeadline(item)
+  const currentRoute = useMemo(() => describeCurrentRoute(item, match ? practiceRoute : route), [item, match, practiceRoute, route])
 
   function selectPlanStep(index) {
     replayRef.current?.select(index)
@@ -597,6 +623,28 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
     if (tab === 'round') setVisited((previous) => (previous.includes(nextRoute) ? previous : [...previous, nextRoute]))
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
+  }
+  async function reorderPlan(routeIndex, direction) {
+    if (reordering) return
+    const next = reorderRoutineSteps(item, routeIndex, direction)
+    if (!next) return
+    setReordering(true)
+    setReorderError('')
+    try {
+      const saved = await saveRoutine({ ...item, steps: next.steps })
+      onMetadataSaved(saved)
+      const activeIdx = match ? practiceRoute : route
+      let nextCursorRoute = activeIdx
+      if (activeIdx === routeIndex) nextCursorRoute = next.nextRouteIndex
+      else if (activeIdx === next.nextRouteIndex) nextCursorRoute = routeIndex
+      if (nextCursorRoute !== activeIdx) {
+        setCursor({ id: item.id, route: nextCursorRoute, step, tab: cursor.tab })
+      }
+    } catch (problem) {
+      setReorderError(problem.message || '保存顺序失败，请重试。')
+    } finally {
+      setReordering(false)
+    }
   }
   return (
     <section className="notebook-detail" aria-label="套路详情">
@@ -634,22 +682,22 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
         </button>
       </div>
       {(routes.length > 1 || practiceRoute >= routes.length) && (
-        <label className="notebook-route">
-          线路
-          <select aria-label="选择线路" value={match ? practiceRoute : route} onChange={(e) => {
-            const next = Number(e.target.value)
-            choose(cursor.tab, next, match ? 0 : routes[next].length - 1)
-          }}>
-            {practiceRoute >= routes.length && <option value={practiceRoute}>原线路已移除</option>}
-            {routes.map((r, i) => (
-              <option key={i} value={i}>
-                {i + 1} / {routes.length}　{r.length - shared === 1
-                  ? `${describeShot(item, r.at(-1), r.length - 1)} → ${zoneName(r.at(-1).zone)}`
-                  : responseRouteLabel(r.slice(1), item) || '线路 ' + (i + 1)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <RouteGroupNav
+          context={item}
+          routes={routes}
+          activeRoute={match ? practiceRoute : route}
+          onSelect={next => choose(cursor.tab, next, match ? 0 : routes[next].length - 1)}
+          onReorder={reorderPlan}
+          reordering={reordering}
+          missingRoute={practiceRoute >= routes.length}
+        />
+      )}
+      {reorderError && <p className="routine-error" role="alert">{reorderError}</p>}
+      {routes.length > 1 && currentRoute && (
+        <div className="current-route-strip" aria-label="当前查看线路">
+          <span className="current-route-badge">{currentRoute.rankLabel}</span>
+          <strong>{currentRoute.summaryText}</strong>
+        </div>
       )}
       {!match && <div className="notebook-plan">
         <SimulatorCourt key={`${item.id}:${route}`} draft={draft} resetKey={`${item.id}:${route}`} replayRef={replayRef}>

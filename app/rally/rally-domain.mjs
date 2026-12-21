@@ -6,6 +6,7 @@ import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/r
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
 import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { describeCurrentRoute, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],
@@ -336,16 +337,7 @@ export function moveLanding(draft, index, u, v) {
   return { ...candidate, steps: candidate.steps.slice(0, checked.invalidIndex + 1) }
 }
 
-export function routeCountSummary(steps) {
-  const routes = routineRoutes(steps)
-  const count = routes.length
-  if (count <= 1) return { receives: routes[0]?.[1] ? 1 : 0, routes: count, label: `${count} 条线路` }
-  const receives = new Set(routes.map(route => {
-    const second = route[1]
-    return second ? `${second.tech}:${second.zone}:${second.face ?? ''}` : ''
-  }).filter(Boolean)).size
-  return { receives, routes: count, label: `${receives} 种接发 · ${count} 条线路` }
-}
+export { describeCurrentRoute, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle }
 
 export function getLandingView(draft, index) {
   const receiver = receiverAt(draft, index)
@@ -448,14 +440,64 @@ export function switchRoute(draft, index) {
   return selectTail(draft, tails, index, tails[index].length + 1 < routeMinimum(draft, index) ? tails[index].length + 1 : -1)
 }
 
-export function addRoute(draft, { keepReceive = false } = {}) {
+export function addRoute(draft, { keepReceive = false, branchAt } = {}) {
   const tails = routeTails(draft)
   if (tails.length >= MAX_SERVE_ROUTES || checkRoutes(draft).some(route => !route.complete)) return draft
-  const count = draft.steps.length
-  const branchIndex = keepReceive ? 2 : count - 2
+  const defaultLen = defaultStepCount(draft.mode)
+  const count = branchAt != null ? Math.max(defaultLen, branchAt + 1) : draft.steps.length
+  const branchIndex = branchAt != null
+    ? Math.max(1, Math.min(branchAt, draft.steps.length - 1))
+    : (keepReceive ? defaultLen - 1 : count - 2)
   const tail = draft.steps.slice(1, branchIndex)
   const branchPlan = { route: tails.length, count }
   return selectTail({ ...draft, branchPlan }, [...tails, tail], branchPlan.route, branchIndex)
+}
+
+export function addResponseRoute(draft) {
+  return addRoute(draft, { branchAt: defaultStepCount(draft.mode) - 1 })
+}
+
+export function addIncomingBranch(draft, { myReceive = false } = {}) {
+  const branchAt = draft.mode === 'receive' ? (myReceive ? 1 : 2) : 1
+  return addRoute(draft, { branchAt })
+}
+
+export function removeRouteAt(draft, routeIndex) {
+  const tails = routeTails(draft)
+  if (!draft.steps[0] || tails.length < 2 || routeIndex < 0 || routeIndex >= tails.length) return draft
+  if (routeIndex === draft.routeIndex) return removeRoute(draft)
+  const next = draft.routeIndex > routeIndex ? draft.routeIndex - 1 : draft.routeIndex
+  return removeTail(draft, tails, routeIndex, next, draft.active)
+}
+
+export function reorderRouteInGroup(draft, routeIndex, direction) {
+  const tails = routeTails(draft)
+  if (!draft.steps[0] || tails.length < 2 || !['up', 'down'].includes(direction)) return draft
+  const routes = tails.map(tail => [draft.steps[0], ...tail])
+  const groups = groupRoutineRoutes(draft, routes)
+  const group = groups.find(g => g.items.some(entry => entry.routeIndex === routeIndex))
+  if (!group || group.items.length < 2) return draft
+  const pos = group.items.findIndex(entry => entry.routeIndex === routeIndex)
+  const targetPos = direction === 'up' ? pos - 1 : pos + 1
+  if (targetPos < 0 || targetPos >= group.items.length) return draft
+
+  const fromSlot = group.items[pos].routeIndex
+  const toSlot = group.items[targetPos].routeIndex
+  const nextTails = [...tails]
+  ;[nextTails[fromSlot], nextTails[toSlot]] = [nextTails[toSlot], nextTails[fromSlot]]
+
+  let nextRouteIndex = draft.routeIndex
+  if (draft.routeIndex === fromSlot) nextRouteIndex = toSlot
+  else if (draft.routeIndex === toSlot) nextRouteIndex = fromSlot
+
+  let nextBranchPlan = draft.branchPlan
+  if (nextBranchPlan) {
+    if (nextBranchPlan.route === fromSlot) nextBranchPlan = { ...nextBranchPlan, route: toSlot }
+    else if (nextBranchPlan.route === toSlot) nextBranchPlan = { ...nextBranchPlan, route: fromSlot }
+  }
+
+  const next = selectTail({ ...draft, branchPlan: nextBranchPlan }, nextTails, nextRouteIndex, draft.active)
+  return { ...next, pendingStep: draft.pendingStep }
 }
 
 function removeTail(draft, tails, removed, next, active) {
