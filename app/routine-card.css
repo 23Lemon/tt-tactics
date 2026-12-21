@@ -10,6 +10,44 @@
   padding: 8px;
   background: var(--routine-soft);
 }
+.routine-card-focus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.routine-card-focus button {
+  min-height: 36px;
+  padding: 4px 11px;
+  border: 1px solid var(--routine-line);
+  border-radius: 999px;
+  background: var(--routine-paper, #ffffff);
+  color: var(--routine-ink, #1c2822);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.routine-card-focus button[data-actor='me'] {
+  border-color: #e2c57e;
+}
+.routine-card-focus button[data-actor='opponent'] {
+  border-color: #9ecff2;
+}
+.routine-card-focus button[aria-pressed='true'] {
+  background: var(--routine-green, #1c5f44);
+  border-color: var(--routine-green, #1c5f44);
+  color: #ffffff;
+  font-weight: 600;
+}
+.routine-card-focus button[data-actor='me'][aria-pressed='true'] {
+  background: #a86e08;
+  border-color: #a86e08;
+  color: #ffffff;
+}
+.routine-card-focus button[data-actor='opponent'][aria-pressed='true'] {
+  background: #1a6da6;
+  border-color: #1a6da6;
+  color: #ffffff;
+}
 .routine-card-image {
   display: grid;
   justify-items: center;

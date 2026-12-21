@@ -18,13 +18,15 @@ import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx
 export function draftShots(draft) {
   return Array.from({ length: Math.max(1, draft.steps.length, draft.active + 1) }, (_, i) => {
     const view = getLandingView(draft, i),
-      shot = draft.steps[i]
+      shot = draft.steps[i],
+      actor = actorAt(draft, i)
     return {
+      actor,
       receiver: view.receiver,
       point: view.point,
       zone: view.zone,
       approx: Boolean(view.point && !view.precise),
-      name: shot ? shotName(shot, actorAt(draft, i), draft) : '',
+      name: shot ? shotName(shot, actor, draft) : '',
     }
   })
 }
@@ -234,8 +236,10 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
         label={label}
       />
       <div className="rally-flight-key">
-        {focus > 0 && <span>前几板</span>}<span className="is-current">这一板</span>
-        {rebound && <span className="is-extension">弹起后的球路</span>}
+        <span className="is-me">我方</span>
+        <span className="is-opponent">对手</span>
+        <span className="is-current">当前板（加粗）</span>
+        {rebound && <span className="is-extension">弹起后</span>}
       </div>
       <button type="button" className="rally-button rally-flight-replay" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
         <Play size={15} aria-hidden="true"/>回放球路

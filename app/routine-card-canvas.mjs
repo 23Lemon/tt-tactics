@@ -1,13 +1,13 @@
 import { zoneName } from "../lib/table-tennis/catalog.mjs"
+import { ACTOR_PALETTE, resolveActorPalette, resolveShotActor } from "./rally/actor-palette.mjs"
 
 const font = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
 const width = 720
-const padding = 40
+const padding = 36
 const boardWidth = width - 2 * padding
-const boardY = 132
-const rowHeight = 58
+const rowHeight = 62
 const svgStyles = ["fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-dasharray",
-  "stroke-linejoin", "stroke-linecap", "color", "vector-effect"]
+  "stroke-linejoin", "stroke-linecap", "color", "vector-effect", "opacity"]
 
 function write(ctx, value, x, y, size, color, { weight = 400, align = "left", max } = {}) {
   ctx.fillStyle = color
@@ -18,17 +18,128 @@ function write(ctx, value, x, y, size, color, { weight = 400, align = "left", ma
   else ctx.fillText(value, x, y)
 }
 
-function circle(ctx, x, y, radius, fill, stroke, dashed = false) {
-  ctx.save()
+function wrapText(ctx, text, maxWidth, size, weight, maxLines = 2) {
+  ctx.font = `${weight} ${size}px ${font}`
+  if (ctx.measureText(text).width <= maxWidth) return [text]
+  const lines = []
+  let current = ""
+  for (const ch of text) {
+    const next = current + ch
+    if (ctx.measureText(next).width > maxWidth && current) {
+      lines.push(current)
+      current = ch
+      if (lines.length === maxLines - 1) break
+    } else {
+      current = next
+    }
+  }
+  const rest = text.slice(lines.join("").length)
+  if (rest) {
+    let tail = rest
+    while (tail.length > 1 && ctx.measureText(tail + "…").width > maxWidth) {
+      tail = tail.slice(0, -1)
+    }
+    lines.push(tail === rest ? tail : tail + "…")
+  }
+  return lines.slice(0, maxLines)
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2)
   ctx.beginPath()
-  ctx.arc(x, y, radius, 0, 2 * Math.PI)
+  ctx.moveTo(x + rad, y)
+  ctx.lineTo(x + w - rad, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+  ctx.lineTo(x + w, y + h - rad)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h)
+  ctx.lineTo(x + rad, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad)
+  ctx.lineTo(x, y + rad)
+  ctx.quadraticCurveTo(x, y, x + rad, y)
+  ctx.closePath()
+}
+
+function drawActorBadge(ctx, x, y, radius, actor, { fill, stroke, lineWidth = 1.6, dashed = false, ringColor = null }) {
+  ctx.save()
+  if (ringColor) {
+    if (actor === "opponent") {
+      const rOuter = radius + 3.2
+      drawRoundedRect(ctx, x - rOuter, y - rOuter, rOuter * 2, rOuter * 2, 7.5)
+    } else {
+      ctx.beginPath()
+      ctx.arc(x, y, radius + 3.2, 0, 2 * Math.PI)
+    }
+    ctx.strokeStyle = ringColor
+    ctx.lineWidth = 2.2
+    ctx.stroke()
+  }
+  if (actor === "opponent") {
+    drawRoundedRect(ctx, x - radius, y - radius, radius * 2, radius * 2, 5.5)
+  } else {
+    ctx.beginPath()
+    ctx.arc(x, y, radius, 0, 2 * Math.PI)
+  }
   ctx.fillStyle = fill
   ctx.fill()
-  ctx.strokeStyle = stroke
-  ctx.lineWidth = 1.5
-  if (dashed) ctx.setLineDash([2, 2])
-  ctx.stroke()
+  if (stroke) {
+    ctx.strokeStyle = stroke
+    ctx.lineWidth = lineWidth
+    if (dashed) ctx.setLineDash([2.5, 2.5])
+    ctx.stroke()
+  }
   ctx.restore()
+}
+
+/**
+ * Resolve overlapping or edge-hugging pins so board numbers never stack or clip on static PNGs.
+ * Returns array of `{ ...pin, dx, dy }` where `(dx, dy)` is the visual badge center.
+ */
+export function layoutCardPins(pins, bounds) {
+  const minDist = 27
+  const pad = 15
+  const items = pins.map(pin => ({
+    ...pin,
+    dx: Math.max(bounds.left + pad, Math.min(bounds.right - pad, pin.x)),
+    dy: Math.max(bounds.top + pad, Math.min(bounds.bottom - pad, pin.y)),
+  }))
+  // Prioritize keeping selected pin near its exact landing point; gently push older/non-selected pins away.
+  for (let pass = 0; pass < 6; pass++) {
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i]
+        const b = items[j]
+        let vx = b.dx - a.dx
+        let vy = b.dy - a.dy
+        let dist = Math.hypot(vx, vy)
+        if (dist >= minDist) continue
+        if (dist < 0.01) {
+          vx = (j % 2 === 0 ? 1 : -1)
+          vy = (j % 2 === 0 ? -0.6 : 0.6)
+          dist = Math.hypot(vx, vy)
+        }
+        const push = (minDist - dist) / 2 + 0.5
+        const ux = vx / dist
+        const uy = vy / dist
+        if (a.selected && !b.selected) {
+          b.dx += ux * push * 2
+          b.dy += uy * push * 2
+        } else if (b.selected && !a.selected) {
+          a.dx -= ux * push * 2
+          a.dy -= uy * push * 2
+        } else {
+          a.dx -= ux * push
+          a.dy -= uy * push
+          b.dx += ux * push
+          b.dy += uy * push
+        }
+        a.dx = Math.max(bounds.left + pad, Math.min(bounds.right - pad, a.dx))
+        a.dy = Math.max(bounds.top + pad, Math.min(bounds.bottom - pad, a.dy))
+        b.dx = Math.max(bounds.left + pad, Math.min(bounds.right - pad, b.dx))
+        b.dy = Math.max(bounds.top + pad, Math.min(bounds.bottom - pad, b.dy))
+      }
+    }
+  }
+  return items
 }
 
 async function courtImage(svg) {
@@ -56,37 +167,65 @@ async function courtImage(svg) {
   } finally { URL.revokeObjectURL(url) }
 }
 
-export async function drawRoutineCard(source, { title, subtitle, shots, showRates, active, label }) {
+export async function drawRoutineCard(source, { title, subtitle, mode, shots, showRates, active = -1, label }) {
   const styles = getComputedStyle(source)
   const token = name => styles.getPropertyValue(name).trim()
-  const ink = token("--book-ink")
-  const muted = token("--book-muted")
-  const accent = token("--book-action")
-  const rule = token("--book-rule")
-  const paper = token("--book-paper")
-  const picked = token("--book-selected")
-  const soft = token("--book-directory")
+  const ink = token("--book-ink") || "#18241d"
+  const muted = token("--book-muted") || "#52635a"
+  const accent = token("--book-action") || "#1b6a4b"
+  const rule = token("--book-rule") || "#d8e0da"
+  const paper = token("--book-paper") || "#ffffff"
+  const soft = token("--book-directory") || "#f5f7f5"
+  const felt = token("--court-felt") || "#23483e"
   const svg = source.querySelector(".tt-map")
   const dimensions = svg.viewBox.baseVal
   const boardHeight = boardWidth * dimensions.height / dimensions.width
   const heads = [...source.querySelectorAll(".tt-top > span")].map(node => node.textContent)
   const lanes = [...source.querySelectorAll(".tt-lanes")].map(node => ({
-    left: node.classList.contains("me"), names: [...node.children].map(label => label.textContent),
+    left: node.classList.contains("me"), names: [...node.children].map(labelNode => labelNode.textContent),
   }))
-  const pins = [...source.querySelectorAll(".tt-pin")].map(node => {
+
+  // Measure title wrapping before final canvas sizing
+  const measureCanvas = document.createElement("canvas")
+  const measureCtx = measureCanvas.getContext("2d")
+  if (!measureCtx) throw new Error("当前浏览器无法生成套路卡片。")
+  const titleLines = wrapText(measureCtx, title, boardWidth, 28, 650, 2)
+  const headerHeight = titleLines.length > 1 ? 132 : 102
+  const legendY = headerHeight + 22
+  const boardY = legendY + 42
+
+  const rawPins = [...source.querySelectorAll(".tt-pin")].map((node, idx) => {
+    const shotIndex = Number(node.dataset.shot ?? idx)
+    const actor = node.dataset.actor || resolveShotActor(shots[shotIndex], shotIndex, mode)
+    const palette = resolveActorPalette(actor)
     const mark = getComputedStyle(node.querySelector("span"))
     const percent = node.querySelector(".tt-pin-percent")
+    const selected = active >= 0 && shotIndex === active
     return {
+      shotIndex,
+      actor,
       x: padding + parseFloat(node.style.left) * boardWidth / 100,
       y: boardY + parseFloat(node.style.top) * boardHeight / 100,
       name: node.querySelector("span").textContent,
-      fill: mark.backgroundColor, stroke: mark.borderTopColor, ink: mark.color, outline: mark.outlineColor,
-      selected: node.classList.contains("tt-current"), approximate: node.dataset.approx === "true",
-      rate: showRates && percent?.textContent, above: percent?.dataset.below !== "true",
+      fill: showRates ? mark.backgroundColor : (selected ? palette.courtActive : palette.courtLine),
+      stroke: "#142b22",
+      ink: showRates ? mark.color : palette.courtInk,
+      selected,
+      approximate: node.dataset.approx === "true",
+      rate: showRates && percent?.textContent,
+      above: percent?.dataset.below !== "true",
     }
   })
+  const pins = layoutCardPins(rawPins, {
+    left: padding,
+    right: padding + boardWidth,
+    top: boardY,
+    bottom: boardY + boardHeight,
+  })
+
   const image = await courtImage(svg)
-  const rowsY = boardY + boardHeight + (showRates ? 82 : 58)
+  const summaryY = boardY + boardHeight + 24
+  const rowsY = summaryY + (showRates ? 52 : 30)
   const height = rowsY + shots.length * rowHeight + padding
   const canvas = document.createElement("canvas")
   canvas.width = width * 2
@@ -94,55 +233,133 @@ export async function drawRoutineCard(source, { title, subtitle, shots, showRate
   const ctx = canvas.getContext("2d")
   if (!ctx) throw new Error("当前浏览器无法生成套路卡片。")
   ctx.scale(2, 2)
+
+  // Background & header
   ctx.fillStyle = paper
   ctx.fillRect(0, 0, width, height)
   ctx.fillStyle = soft
-  ctx.fillRect(0, 0, width, 104)
+  ctx.fillRect(0, 0, width, headerHeight)
   ctx.fillStyle = rule
-  ctx.fillRect(0, 103, width, 1)
-  write(ctx, subtitle, padding, 32, 15, muted, { max: boardWidth })
-  write(ctx, title, padding, 68, 31, ink, { weight: 650, max: boardWidth })
+  ctx.fillRect(0, headerHeight - 1, width, 1)
 
-  write(ctx, heads[0], padding, boardY - 13, 14, muted, { max: boardWidth / 2 - 8 })
-  write(ctx, heads[1], width - padding, boardY - 13, 14, muted, { align: "right", max: boardWidth / 2 - 8 })
+  write(ctx, subtitle, padding, 30, 14.5, muted, { max: boardWidth })
+  titleLines.forEach((line, i) => {
+    write(ctx, line, padding, 66 + i * 34, 28, ink, { weight: 650, max: boardWidth })
+  })
+
+  // Self-contained actor legend strip above the table (readable off-site)
+  drawActorBadge(ctx, padding + 7, legendY, 6.5, "me", { fill: ACTOR_PALETTE.me.courtLine, stroke: "#8f5e08", lineWidth: 1 })
+  write(ctx, "我方击球（圆）", padding + 19, legendY, 13, ink, { weight: 600 })
+  const oppLegendX = padding + 140
+  drawActorBadge(ctx, oppLegendX, legendY, 6.5, "opponent", { fill: ACTOR_PALETTE.opponent.courtLine, stroke: "#185d8e", lineWidth: 1 })
+  write(ctx, "对手击球（方）", oppLegendX + 12, legendY, 13, ink, { weight: 600 })
+  if (active >= 0) {
+    const actLegendX = oppLegendX + 132
+    const activeActor = resolveShotActor(shots[active], active, mode)
+    const activePalette = resolveActorPalette(activeActor)
+    drawActorBadge(ctx, actLegendX, legendY, 5.5, activeActor, {
+      fill: activePalette.courtActive,
+      stroke: "#ffffff",
+      lineWidth: 1.5,
+      ringColor: felt,
+    })
+    write(ctx, `当前高亮：第${active + 1}板`, actLegendX + 13, legendY, 12.5, muted, { weight: 500 })
+  }
+  if (showRates) {
+    write(ctx, "球路色按逐板估率显示", width - padding, legendY, 12.5, muted, { align: "right" })
+  }
+
+  // Player equipment headers & court SVG
+  write(ctx, heads[0] || "我方", padding, boardY - 14, 13.5, muted, { max: boardWidth / 2 - 8 })
+  write(ctx, heads[1] || "对手", width - padding, boardY - 14, 13.5, muted, { align: "right", max: boardWidth / 2 - 8 })
   ctx.drawImage(image, padding, boardY, boardWidth, boardHeight)
   for (const { left, names } of lanes) {
     names.forEach((name, index) => write(ctx, name, left ? padding + 9 : width - padding - 9,
-      boardY + (index + .5) * boardHeight / 3 - (index === 1 ? 10 : 0), 13, "#e0ece4", { align: left ? "left" : "right" }))
+      boardY + (index + .5) * boardHeight / 3 - (index === 1 ? 10 : 0), 12.5, "#e0ece4", { align: left ? "left" : "right" }))
   }
-  for (const pin of pins) {
-    if (pin.selected) circle(ctx, pin.x, pin.y, 14, pin.fill, pin.outline)
-    circle(ctx, pin.x, pin.y, 12, pin.fill, pin.stroke, pin.approximate && !pin.selected)
-    write(ctx, pin.name, pin.x, pin.y, 13, pin.ink, { weight: 650, align: "center" })
+
+  // Draw pins (non-selected first, selected last on top)
+  const orderedPins = [...pins].sort((a, b) => Number(a.selected) - Number(b.selected))
+  for (const pin of orderedPins) {
+    const moved = Math.hypot(pin.dx - pin.x, pin.dy - pin.y) > 4
+    if (moved) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(pin.x, pin.y)
+      ctx.lineTo(pin.dx, pin.dy)
+      ctx.strokeStyle = "#ffffffcc"
+      ctx.lineWidth = 1.2
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(pin.x, pin.y, 2.5, 0, 2 * Math.PI)
+      ctx.fillStyle = pin.fill
+      ctx.fill()
+      ctx.restore()
+    }
+    const radius = pin.selected ? 13 : 11.5
+    drawActorBadge(ctx, pin.dx, pin.dy, radius, pin.actor, {
+      fill: pin.fill,
+      stroke: pin.selected ? "#ffffff" : pin.stroke,
+      lineWidth: pin.selected ? 2.2 : 1.5,
+      dashed: pin.approximate && !pin.selected,
+      ringColor: pin.selected ? "#ffffff" : null,
+    })
+    write(ctx, pin.name, pin.dx, pin.dy + 0.5, pin.selected ? 13.5 : 12.5, pin.ink, { weight: 700, align: "center" })
     if (pin.rate) {
-      const y = pin.y + (pin.above ? -25 : 25)
-      ctx.fillStyle = token("--court-felt")
-      ctx.fillRect(pin.x - 20, y - 9, 40, 18)
-      write(ctx, pin.rate, pin.x, y, 12, pin.fill, { weight: 650, align: "center" })
+      const ry = Math.max(boardY + 12, Math.min(boardY + boardHeight - 12, pin.dy + (pin.above ? -24 : 24)))
+      ctx.fillStyle = felt
+      drawRoundedRect(ctx, pin.dx - 20, ry - 9, 40, 18, 4)
+      ctx.fill()
+      write(ctx, pin.rate, pin.dx, ry, 11.5, pin.fill, { weight: 650, align: "center" })
     }
   }
-  write(ctx, label, padding, boardY + boardHeight + 21, 16, ink, { weight: 600, max: boardWidth })
-  if (showRates) write(ctx, "最近一次逐板估计", padding, boardY + boardHeight + 46, 14, muted)
 
+  write(ctx, label, padding, summaryY, 15.5, ink, { weight: 600, max: boardWidth })
+  if (showRates) write(ctx, "最近一次逐板估计（仅自己估计，不含隐私笔记）", padding, summaryY + 24, 13, muted)
+
+  // Bottom stroke list with matching dual-player color & shape badges
   shots.forEach((shot, index) => {
-    const mine = shot.receiver === "opponent"
+    const actor = resolveShotActor(shot, index, mode)
+    const palette = resolveActorPalette(actor)
+    const mine = actor === "me"
+    const isActive = active >= 0 && index === active
     const y = rowsY + index * rowHeight
     const x = mine ? padding + 40 : padding + 76
     const rowWidth = boardWidth - 116
-    if (index === active) {
-      ctx.fillStyle = picked
-      ctx.fillRect(x, y, rowWidth, rowHeight - 5)
-    }
-    ctx.fillStyle = index === active ? accent : rule
-    ctx.fillRect(mine ? x : x + rowWidth - 2, y, 2, rowHeight - 5)
-    const badge = mine ? padding + 14 : width - padding - 14
-    circle(ctx, badge, y + 23, 13, paper, rule)
-    write(ctx, String(index + 1), badge, y + 23, 13, muted, { align: "center" })
-    write(ctx, shot.name, x + 12, y + 17, 18, ink, { weight: 650, max: rowWidth - (showRates ? 90 : 22) })
-    write(ctx, (mine ? "对手" : "我方") + zoneName(shot.zone), x + 12, y + 39, 14, muted)
+    const rowH = rowHeight - 7
+
+    ctx.save()
+    drawRoundedRect(ctx, x, y, rowWidth, rowH, 8)
+    ctx.fillStyle = isActive ? palette.uiSoft : "#fafbfa"
+    ctx.fill()
+    ctx.strokeStyle = isActive ? palette.uiBorder : "#e5ebe7"
+    ctx.lineWidth = isActive ? 1.5 : 1
+    ctx.stroke()
+    ctx.restore()
+
+    // Actor accent edge bar
+    ctx.fillStyle = isActive ? palette.uiAccent : palette.uiBorder
+    ctx.fillRect(mine ? x : x + rowWidth - 3.5, y + 4, 3.5, rowH - 8)
+
+    // Number badge matching court shape (circle = me, rounded square = opponent)
+    const badgeX = mine ? padding + 16 : width - padding - 16
+    drawActorBadge(ctx, badgeX, y + rowH / 2, 13, actor, {
+      fill: palette.uiAccent,
+      stroke: isActive ? "#ffffff" : null,
+      lineWidth: 1.5,
+      ringColor: isActive ? palette.uiAccent : null,
+    })
+    write(ctx, String(index + 1), badgeX, y + rowH / 2 + 0.5, 13, "#ffffff", { weight: 700, align: "center" })
+
+    const textMax = rowWidth - (showRates ? 96 : 26)
+    write(ctx, shot.name || `${palette.label}击球`, x + 14, y + 19, 17, ink, { weight: 650, max: textMax })
+    const landingSide = shot.receiver === "opponent" ? "对手" : "我方"
+    const subText = `${palette.label} · ${landingSide}${zoneName(shot.zone)}`
+    write(ctx, subText, x + 14, y + 40, 13.5, muted, { max: textMax })
+
     if (showRates) {
       const rate = shot.estimatedRate
-      write(ctx, rate == null ? "未评" : rate + "%", x + rowWidth - 12, y + 25, 15, accent, { weight: 650, align: "right" })
+      write(ctx, rate == null ? "未评" : rate + "%", x + rowWidth - 14, y + rowH / 2, 14.5, accent, { weight: 650, align: "right" })
     }
   })
 

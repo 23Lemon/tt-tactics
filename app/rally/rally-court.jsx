@@ -3,6 +3,7 @@ import './rally-court.css'
 import { clipRebound, courtLayers, directionArrow, flightInsets, pinOffsets, projectWorld } from './court-projection.mjs'
 export { projectWorld }
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
+import { resolveActorPalette, resolveShotActor } from './actor-palette.mjs'
 import { rateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
 import { forehand, playerEquipment, zoneName } from '../../lib/table-tennis/catalog.mjs'
@@ -100,34 +101,62 @@ function LandingSpread({ points }) {
   )
 }
 
-function Trails({ shots, first = 0, active, hands, origin, tracks, ratedShots, layer, observations }) {
+function Trails({ shots, first = 0, active, hands, origin, tracks, ratedShots, layer, observations, staticExport = false }) {
+  const order = shots.map((_, i) => i).filter(i => i >= first)
+  if (active >= first && active < shots.length) {
+    const idx = order.indexOf(active)
+    if (idx >= 0) {
+      order.splice(idx, 1)
+      order.push(active)
+    }
+  }
   return (
     <g data-layer={layer}>
-      {shots.map((shot, i) => {
-        if (i < first) return null
+      {order.map((i) => {
+        const shot = shots[i]
         const end = position(shot, hands)
         const start = i ? position(shots[i - 1], hands) : origin
         const track = tracks?.[i]
         const path = track?.length > 1 ? track : start && end ? [start, end] : null
         if (!path) return null
-        const selected = i === active
+        const selected = active >= 0 && i === active
         const rate = ratedShots?.[i]?.estimatedRate
-        const mine = shot.receiver === 'opponent'
-        const ink = ratedShots ? rateColor(rate, mine) : selected ? 'var(--tt-active)' : 'var(--tt-line)'
+        const actor = resolveShotActor(shot, i, hands?.mode)
+        const palette = resolveActorPalette(actor)
+        const mine = actor === 'me'
+        const ink = ratedShots ? rateColor(rate, mine) : selected ? palette.courtActive : palette.courtLine
         const arrow = directionArrow(path)
+        const pts = path.map((p) => p.join(',')).join(' ')
         // Keep the entire planned route visible, even across gaps in actual observations.
         const behindActual = layer === 'plan' && observations[i]?.point && observations[i - 1]?.point
+        const isDimmedHistory = layer === 'route' && !ratedShots && active >= 0 && !selected && !staticExport
         return (
-          <g key={i} data-segment={i} data-history={layer === 'route' && !ratedShots && !selected || undefined} data-rate={rate} style={{ color: ink }} opacity={behindActual ? 0.52 : undefined}>
+          <g key={i} data-segment={i} data-actor={actor} data-history={isDimmedHistory || undefined} data-rate={rate} style={{ color: ink }} opacity={behindActual ? 0.52 : undefined}>
+            {!behindActual && (
+              <polyline
+                className={'tt-path-casing' + (selected ? ' tt-selected' : '')}
+                points={pts}
+              />
+            )}
+            {selected && (
+              <polyline
+                className="tt-path-halo"
+                points={pts}
+              />
+            )}
             <polyline
               className={'tt-path' + (selected ? ' tt-selected' : '')}
-              points={path.map((p) => p.join(',')).join(' ')}
+              points={pts}
               strokeDasharray={layer === 'plan' ? '4 3' : undefined}
             />
             {arrow && (
               <path
-                d={selected ? 'M-4 -3.8L4 0L-4 3.8L-2 0Z' : 'M-3 -3L3 0L-3 3L-1.5 0Z'}
+                className="tt-arrow"
+                d={selected ? 'M-4.6 -4.1L4.6 0L-4.6 4.1L-2.2 0Z' : 'M-3.5 -3.2L3.5 0L-3.5 3.2L-1.7 0Z'}
                 fill="currentColor"
+                stroke="var(--tt-cloth)"
+                strokeWidth={selected ? '1.15' : '0.85'}
+                strokeLinejoin="round"
                 transform={`translate(${arrow.x} ${arrow.y}) rotate(${arrow.angle})`}
               />
             )}
@@ -135,6 +164,30 @@ function Trails({ shots, first = 0, active, hands, origin, tracks, ratedShots, l
         )
       })}
     </g>
+  )
+}
+
+export function CourtActorLegend({ showActive = false, showRates = false, compact = false }) {
+  return (
+    <div className={'tt-actor-legend' + (compact ? ' is-compact' : '')} aria-label="球路颜色图例">
+      <span className="tt-legend-item" data-actor="me">
+        <i className="tt-legend-swatch is-me" aria-hidden="true" />
+        <span>我方击球</span>
+      </span>
+      <span className="tt-legend-item" data-actor="opponent">
+        <i className="tt-legend-swatch is-opponent" aria-hidden="true" />
+        <span>对手击球</span>
+      </span>
+      {showActive && (
+        <span className="tt-legend-item is-active-hint">
+          <i className="tt-legend-swatch is-active" aria-hidden="true" />
+          <span>当前板</span>
+        </span>
+      )}
+      {showRates && (
+        <span className="tt-legend-note">线条色按逐板估率显示</span>
+      )}
+    </div>
   )
 }
 
@@ -218,23 +271,31 @@ export function RallyCourt({
   stance = false,
   overview = false,
   aimHint = null,
+  staticExport = false,
 }) {
   const id = 'tc' + useId().replace(/[^a-z0-9]/gi, '')
-  const shot = shots[active]
+  const hasActive = Number.isInteger(active) && active >= 0 && active < shots.length
+  const shot = hasActive ? shots[active] : shots[0]
   if (!shot) return null
+  const effectiveActive = hasActive ? active : -1
   const receiver = shot.receiver
   const full = view === 'full'
   const portrait = full && vertical
   const illustrated = presentation === 'entry'
   const editing = presentation === 'editor'
   const { first, guides } = courtLayers({
-    active, editing, aiming: Boolean(onAim), placed: Boolean(shot.point), stance, overview,
+    active: hasActive ? active : Math.max(0, shots.length - 1),
+    editing,
+    aiming: Boolean(onAim),
+    placed: Boolean(shot.point),
+    stance,
+    overview: overview || !hasActive,
   })
   const sidesWithLabels = full && !editing ? sides : [receiver]
   const side = full ? 'full' : receiver,
     from = full ? 0 : halfStart(side),
     span = full ? width : half
-  const zone = zoneRect(receiver, shot.zone, hands)
+  const zone = hasActive ? zoneRect(receiver, shot.zone, hands) : null
   const accessible = (name) => sideName[name] + playerEquipment(hands, name)
   const aimLeft = full && receiver === 'opponent' ? '50%' : '0'
   const aimWidth = full ? '50%' : '100%'
@@ -273,17 +334,20 @@ export function RallyCourt({
     const p = position(fallback || s, hands)
     if (!p) return
     const rate = s.estimatedRate
-    const mine = s.receiver === 'opponent'
-    const selected = i === active
+    const actor = resolveShotActor(s, i, hands?.mode)
+    const palette = resolveActorPalette(actor)
+    const mine = actor === 'me'
+    const selected = hasActive && i === active
     const hasBadge = selected && showRates && rate != null
     const badgeBelow = p[1] < height * 0.16
     pinMeta.push({ x: p[0], y: p[1], hasBadge, badgeBelow })
     const rateLabel = showRates ? (rate == null ? '，未评' : `，${mine ? '我方上台率' : '对手回球率'} ${rate}%`) : ''
     const pin = {
       index: i,
+      actor,
       selected,
-      name: `第${i + 1}板 ${s.name || ''} ${fallback ? '计划' : ''}${zoneName((fallback || s).zone) || ''}${rateLabel}`,
-      score: selected && showRates && rate != null
+      name: `第${i + 1}板（${palette.label}）${s.name || ''} ${fallback ? '计划' : ''}${zoneName((fallback || s).zone) || ''}${rateLabel}`,
+      score: (selected || !hasActive) && showRates && rate != null
         ? <small className="tt-pin-percent" data-below={p[1] < height * 0.16}>{rate}%</small>
         : null,
       common: {
@@ -291,8 +355,11 @@ export function RallyCourt({
         style: {
           left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
           top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
-          ...(showRates ? { '--tt-pin-color': rateColor(rate, mine) } : {}),
+          ...(showRates
+            ? { '--tt-pin-color': rateColor(rate, mine) }
+            : { '--tt-pin-color': selected ? palette.courtActive : palette.courtLine, '--tt-pin-ink': palette.courtInk }),
         },
+        'data-actor': actor,
         'data-zero': showRates && rate === 0 || undefined,
         'data-shot': i,
         'data-plan': Boolean(fallback) || undefined,
@@ -335,7 +402,9 @@ export function RallyCourt({
       data-side={side}
       data-receiver={receiver}
       data-orientation={portrait ? 'vertical' : undefined}
-      data-active={active}
+      data-active={hasActive ? active : 'all'}
+      data-overview-pins={!hasActive || undefined}
+      data-static-export={staticExport || undefined}
       data-preview={preview || undefined}
       data-presentation={presentation}
       data-guides={guides}
@@ -349,7 +418,7 @@ export function RallyCourt({
             className="tt-map"
             viewBox={viewBox}
             role="img"
-            aria-label={`${full ? '整张球台' : accessible(side) + '半台'}，第${active + 1}板，${
+            aria-label={`${full ? '整张球台' : accessible(side) + '半台'}，${hasActive ? `第${active + 1}板` : `共${shots.length}板全览`}，${
               label || zoneName(shot.zone) || '落点待选'
             }`}
           >
@@ -369,23 +438,25 @@ export function RallyCourt({
                 {reference && (
                   <Trails
                     shots={reference.shots}
-                    active={active}
+                    active={effectiveActive}
                     hands={hands}
                     origin={reference.origin}
                     ratedShots={showRates ? shots : undefined}
                     layer="plan"
                     observations={shots}
+                    staticExport={staticExport}
                   />
                 )}
                 <Trails
                   shots={shots}
                   first={first}
-                  active={active}
+                  active={effectiveActive}
                   hands={hands}
                   origin={origin}
                   tracks={tracks}
                   ratedShots={showRates ? shots : undefined}
                   layer={reference ? 'actual' : 'route'}
+                  staticExport={staticExport}
                 />
                 {rebound?.length > 1 && (
                   <polyline

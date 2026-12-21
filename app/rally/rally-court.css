@@ -4,6 +4,10 @@
   --tt-grid: #6f8278;
   --tt-line: #d8e7df;
   --tt-active: var(--court-focus, #ffd177);
+  --tt-actor-me: #f6c86e;
+  --tt-actor-me-active: #ffe28a;
+  --tt-actor-opp: #7cc8f8;
+  --tt-actor-opp-active: #b3e2ff;
   --tt-ball: #fffef9;
   --tt-ink: #19291f;
   --tt-label: inherit;
@@ -70,16 +74,36 @@
   .tt-board :is(.tt-grid, .tt-zone) { transition: opacity 100ms ease; }
 }
 .tt-board [data-history] {
-  opacity: .64;
+  opacity: .84;
+}
+.tt-board .tt-path-casing,
+.tt-board .tt-path-halo {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.tt-board .tt-path-casing {
+  stroke: var(--tt-cloth);
+  stroke-width: 4.4;
+  stroke-opacity: .92;
+}
+.tt-board .tt-path-casing.tt-selected {
+  stroke-width: 6.4;
+}
+.tt-board .tt-path-halo {
+  stroke: currentColor;
+  stroke-width: 7.4;
+  stroke-opacity: .24;
 }
 .tt-board .tt-path {
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: 2.1;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 .tt-board .tt-path.tt-selected {
-  stroke-width: 3;
+  stroke-width: 3.4;
 }
 .tt-board[data-preview] .tt-path.tt-selected {
   stroke-dasharray: 10 5;
@@ -257,26 +281,36 @@
   pointer-events: none;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   background: var(--tt-cloth);
-  border: 1.5px solid var(--tt-pin-color, var(--tt-line));
+  border: 2px solid var(--tt-pin-color, var(--tt-line));
   border-radius: 50%;
   color: var(--tt-pin-color, var(--tt-line));
-  font: 700 13px/1 system-ui, sans-serif;
+  font: 700 12.5px/1 system-ui, sans-serif;
+  box-shadow: 0 1px 2px #0c1d1780;
+}
+.tt-board .tt-pin[data-actor='opponent'] span {
+  border-radius: 6px;
 }
 .tt-board .tt-pin[data-plan='true'] span {
   border-style: dashed;
 }
+.tt-board[data-overview-pins='true'] .tt-pin span {
+  background: var(--tt-pin-color, var(--tt-line));
+  color: var(--tt-pin-ink, var(--tt-ink));
+  border-color: #142b22;
+}
 .tt-board .tt-pin[aria-pressed='true'] span,
 .tt-board .tt-pin.tt-current span {
   background: var(--tt-pin-color, var(--tt-active));
-  color: var(--tt-ink);
-  width: 22px;
-  height: 22px;
-  border: 0;
+  color: var(--tt-pin-ink, var(--tt-ink));
+  width: 24px;
+  height: 24px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px var(--tt-cloth), 0 2px 6px #0a191499;
 }
-.tt-board .tt-pin.tt-current { z-index: 3; }
+.tt-board .tt-pin.tt-current { z-index: 4; }
 .tt-board .tt-pin:not(button) {
   pointer-events: none;
 }
@@ -521,20 +555,80 @@
   justify-content: center;
   gap: 6px 14px;
   flex-wrap: wrap;
-  padding: 7px 8px;
+  padding: 7px 10px;
   border-radius: 8px;
   background: var(--court-felt, #22483e);
   color: #f7fbf9;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .rally-flight-key span { display: inline-flex; align-items: center; gap: 5px; }
 .rally-flight-key span::before {
   content: '';
-  width: 19px;
-  border-top: 1.5px solid #bbd0c6;
+  width: 16px;
+  border-top: 2px solid #bbd0c6;
 }
-.rally-flight-key .is-current::before { border-top: 3px solid var(--court-focus, #ffd177); }
+.rally-flight-key .is-me::before {
+  width: 10px;
+  height: 10px;
+  border: 0;
+  border-radius: 50%;
+  background: #f6c86e;
+}
+.rally-flight-key .is-opponent::before {
+  width: 10px;
+  height: 10px;
+  border: 0;
+  border-radius: 3px;
+  background: #7cc8f8;
+}
+.rally-flight-key .is-current::before { border-top: 3.5px solid #ffffff; }
 .rally-flight-key .is-extension::before { border-top: 1.5px dashed var(--court-focus, #ffd177); }
+
+.tt-actor-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 6px 0 2px;
+  font-size: 12.5px;
+  color: var(--book-muted, var(--rally-muted, #4d5c53));
+}
+.tt-actor-legend.is-compact {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.tt-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+}
+.tt-legend-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+.tt-legend-swatch.is-me {
+  border-radius: 50%;
+  background: #d89b28;
+  box-shadow: inset 0 0 0 1px #8c5c0733;
+}
+.tt-legend-swatch.is-opponent {
+  border-radius: 3px;
+  background: #2b86c5;
+  box-shadow: inset 0 0 0 1px #124c7833;
+}
+.tt-legend-swatch.is-active {
+  border-radius: 50%;
+  background: #f6c86e;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1.5px #23483e;
+}
+.tt-legend-note {
+  font-size: 12px;
+  opacity: 0.85;
+}
 
 .tt-flight-pins { position: absolute; inset: 0; pointer-events: none; }
 .tt-flight-pins .tt-pin i {
