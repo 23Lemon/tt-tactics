@@ -86,20 +86,20 @@ test('末板预览不增加已保存线路数，显式加入后新增，取消�
   assert.equal(routeTails(beforeRemove).length, 2)
 })
 
-test('分支计数口径为「X 种接发 · Y 条线路」，同发球自定义标题可清晰区分', () => {
+test('分支计数按乒乓语境区分对手接发与我方第三板方案，同发球自定义标题可清晰区分', () => {
   const base = completeOpening('serve')
   const sameReceiveBranch = goTo(base, 2)
   const secondFinal = getSuggestions(sameReceiveBranch, 2).find(o => o.tech !== base.steps[2].tech)
   assert.ok(secondFinal)
   const twoOnOneReceive = addFinalShot(sameReceiveBranch, previewFinalShot(sameReceiveBranch, secondFinal))
-  assert.equal(routeCountSummary(buildRoutineSteps(twoOnOneReceive)).label, '1 种接发 · 2 条线路')
+  assert.equal(routeCountSummary(buildRoutineSteps(twoOnOneReceive), 'serve').label, '对手 1 种接发，我方 2 种第三板方案')
 
   const extraReceive = addRoute(twoOnOneReceive)
   const otherReceive = getSuggestions(extraReceive, 1).find(o => o.tech !== base.steps[1].tech)
   assert.ok(otherReceive)
   let threeOnTwoReceives = chooseStroke(extraReceive, 1, otherReceive)
   threeOnTwoReceives = chooseStroke(threeOnTwoReceives, 2, getSuggestions(threeOnTwoReceives, 2)[0])
-  assert.equal(routeCountSummary(buildRoutineSteps(threeOnTwoReceives)).label, '2 种接发 · 3 条线路')
+  assert.equal(routeCountSummary(buildRoutineSteps(threeOnTwoReceives), 'serve').label, '对手 2 种接发，共 3 种第三板方案')
 
   const a = toRoutinePayload(base, { ...form, title: '等搓长' })
   const b = toRoutinePayload(base, { ...form, title: '防摆短' })

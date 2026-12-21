@@ -1,8 +1,8 @@
 import SimulatorCourt from './simulator-court.jsx'
 import { ServeSlider } from './serve-slider.jsx'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, BookOpen, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, PlayCircle, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
-import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, responseRouteLabel, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BookOpen, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, PlayCircle, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
+import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
@@ -10,8 +10,9 @@ import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '.
 import { extractMyDefaults, formatMyDefaultsSummary, mergeDefaultRubbersForMe, sameMyDefaults } from '../../lib/table-tennis/preferences.mjs'
 import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
+import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRoute, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ONBOARDING_EXAMPLES, buildVerifiedExampleDraft } from './onboarding-examples.mjs'
 import { ExamplesModal, OnboardingGuideModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
@@ -96,32 +97,9 @@ function OverflowMenu({ entry, hasSteps, onGuide, onExamples, onIdeas, onCourt, 
   </div>
 }
 
-function ServeRouteChoices({ draft, tails, checks, onSelect, compact = false }) {
-  return <div className={compact ? 'rally-route-pills' : 'rally-route-choices'} role="group" aria-label="同一发球的线路">
-    {tails.map((tail, index) => {
-      const state = checks[index]
-      const label = responseRouteLabel(tail, draft, draft.mode) || '待选下一板'
-      const offset = distinguishingShotIndex(tails, index)
-      const shortLabel = offset < 0 ? '待选' : playLabel(tail[offset], actorAt(draft, offset + 1), draft)
-      return <button type="button" key={index} aria-pressed={index === draft.routeIndex}
-        data-error={state.error ? 'true' : undefined}
-        data-incomplete={!state.error && !state.complete ? 'true' : undefined}
-        disabled={!draft.steps[0]} onClick={() => onSelect(index)}>
-        {compact ? <>
-          <strong>线路 {index + 1}</strong>
-          <span>{state.error ? '待调整' : shortLabel}</span>
-        </> : <>
-          <span>线路 {index + 1}{state.error ? ' · 待调整' : state.complete ? ' · 可行' : ' · 待选完'}</span>
-          <strong>{label}</strong>
-        </>}
-      </button>
-    })}
-  </div>
-}
-
 function AddServeRoute({ draft, count, onAdd }) {
   const index = count - 2
-  return <button type="button" className="rally-link-button" onClick={onAdd}>＋ 添加{index === 1 ? "对手接发" : titleAt(draft, index) + "线路"}</button>
+  return <button type="button" className="rally-link-button" onClick={onAdd}>＋ {index === 1 ? (draft.mode === 'receive' ? '新增我方接发' : '新增对手接发') : `新增${titleAt(draft, index)}分支`}</button>
 }
 
 function playLabel(shot, actor, draft) {
@@ -155,11 +133,14 @@ function LandingExtras({ records, draft, onOpenNotebook, onOpenRoutine, onStartE
         </div>
         <div className="rally-recent-list">
           {recent.map(item => {
-            const summary = routeCountSummary(item.steps)
+            const summary = routeCountSummary(item.steps, item.mode)
+            const openingText = item.mode === 'receive'
+              ? `接${shotName(item.steps[0], actorAt(item, 0), item)}${zoneName(item.steps[0].zone)}`
+              : `${shotName(item.steps[0], actorAt(item, 0), item)}发${zoneName(item.steps[0].zone)}`
             return <div key={item.id} className="rally-recent-row">
               <button type="button" className="rally-recent-open" onClick={() => onOpenRoutine(item.id, 'route')}>
                 <strong>{item.title}</strong>
-                <span>{item.mode === 'serve' ? '我发球' : '我接发'} · {shotName(item.steps[0], actorAt(item, 0), item)}发{zoneName(item.steps[0].zone)} · {summary.label}</span>
+                <span>{item.mode === 'serve' ? '我发球' : '我接发'} · {openingText} · {summary.label}</span>
               </button>
               <button type="button" className="rally-recent-practice" onClick={() => onOpenRoutine(item.id, 'round')}>记实战</button>
             </div>
@@ -307,40 +288,61 @@ function BallContextLines({ draft, results, preview, branchAction }) {
   </div>
 }
 
-function SelectedRoutes({ routes, active, draft, onChoose, onRemove }) {
+function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }) {
   const [menu, setMenu] = useState(null)
   const actor = actorAt(draft, draft.active)
   const label = item => playLabel(item.shot, actor, draft)
-  return <section className="rally-selected-routes" aria-label="已选线路">
-    <h2 className="rally-route-heading">已选线路（{routes.length}）</h2>
-    {routes.map(item => {
+  const showPriority = routes.length > 1
+  const eligibleRoutes = routes.map(item => item.route)
+  const primaryGroupRoute = useMemo(() => {
+    if (!draft.steps[0] || !routes.length) return -1
+    const allRoutes = routeTails(draft).map(tail => [draft.steps[0], ...tail])
+    const groups = groupRoutineRoutes(draft, allRoutes)
+    const group = groups.find(g => g.items.some(entry => entry.routeIndex === routes[0].route))
+    return group?.items[0]?.routeIndex ?? -1
+  }, [draft, routes])
+  return <section className="rally-selected-routes" aria-label="已选应对方案">
+    <div className="rally-selected-routes-head">
+      <h2 className="rally-route-heading">已选方案（{routes.length}）</h2>
+      {showPriority && onReorder && <small>按个人偏好排序</small>}
+    </div>
+    {routes.map((item, idx) => {
       const current = item.route === active
+      const isPrimary = showPriority && item.route === primaryGroupRoute
       return <div key={item.route} className="rally-option-row" data-current={current}>
         <button type="button" className="rally-option" aria-current={current || undefined}
           onClick={() => onChoose({ tech: item.shot.tech }, item.route)}>
           <span className="rally-option-headline">
+            {showPriority && <span className="route-plan-rank" data-primary={isPrimary ? 'true' : undefined}>{idx + 1}</span>}
             <strong>{label(item)}</strong>
+            {isPrimary && <span className="route-plan-tag is-primary">首选</span>}
             {current && <span className="rally-state-pill is-editing">编辑中</span>}
           </span>
         </button>
-        <button type="button" className="rally-route-menu" aria-label={`管理线路：${label(item)}`}
+        {showPriority && onReorder && <div className="rally-selected-priority">
+          <button type="button" className="route-plan-icon-btn" aria-label={`提高优先级：${label(item)}`} title="提高优先级"
+            disabled={idx === 0} onClick={() => onReorder(item.route, 'up', eligibleRoutes)}><ArrowUp size={15} aria-hidden="true"/></button>
+          <button type="button" className="route-plan-icon-btn" aria-label={`降低优先级：${label(item)}`} title="降低优先级"
+            disabled={idx === routes.length - 1} onClick={() => onReorder(item.route, 'down', eligibleRoutes)}><ArrowDown size={15} aria-hidden="true"/></button>
+        </div>}
+        <button type="button" className="rally-route-menu" aria-label={`管理方案：${label(item)}`}
           aria-haspopup="dialog" onClick={() => setMenu(item)}><MoreHorizontal size={19}/></button>
       </div>
     })}
-    {menu && <Modal title="管理线路" close={() => setMenu(null)}>
+    {menu && <Modal title="管理方案" close={() => setMenu(null)}>
       <p>{label(menu)}</p>
       <div className="rally-route-actions">
         <button type="button" className="rally-button" onClick={() => setMenu(null)}>取消</button>
         <button type="button" className="rally-button" onClick={() => {
           setMenu(null)
           onRemove(menu.route)
-        }}>移除线路</button>
+        }}>移除方案</button>
       </div>
     </Modal>}
   </section>
 }
 
-function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, aiming, preferences }) {
+function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
   const incoming = results[draft.active - 1]
   const shot = draft.steps[draft.active]
   const actor = actorAt(draft, draft.active)
@@ -360,7 +362,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
 
   return <>
     {finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} active={aiming ? null : draft.routeIndex}
-      draft={draft} onChoose={onChoose} onRemove={onRemove}/>}
+      draft={draft} onChoose={onChoose} onRemove={onRemove} onReorder={!aiming ? onReorder : undefined}/>}
     {finalRoutes && <div className="rally-candidate-heading">
       <h2 className="rally-route-heading">{finalRoutes.length ? '添加其他线路' : '选择接法'}</h2>
       <span>{aiming ? '可在球台微调落点' : '点技术预览球路'}</span>
@@ -658,7 +660,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   const count = boardCount(draft)
   const finalBoard = draft.active >= minimum - 1 && draft.active === count - 1
   const finalRoutes = finalBoard ? finalShotRoutes(draft) : null
-  const showAllRoutes = multiRoute && finalRoutes?.length !== tails.length
   const aiming = pendingFinal?.base === draft ? pendingFinal.trial : null
   const editingDraft = aiming ?? draft
   const editingResults = aiming ? getAnalysis(aiming) : results
@@ -1162,6 +1163,35 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     setServePart(null)
   }
 
+  function addSameIncomingPlan() {
+    const nextDraft = addResponseRoute(draft)
+    if (nextDraft === draft) return
+    focusActiveStep.current = true
+    update(() => nextDraft)
+    setServePart(null)
+  }
+
+  function addNewIncomingBranch(opts) {
+    const nextDraft = addIncomingBranch(draft, opts)
+    if (nextDraft === draft) return
+    focusActiveStep.current = true
+    update(() => nextDraft)
+    setServePart(null)
+  }
+
+  function reorderDraftRoute(routeIndex, direction, eligibleRoutes) {
+    update(value => reorderRouteInGroup(value, routeIndex, direction, eligibleRoutes ? { eligibleRoutes } : undefined))
+  }
+
+  function removeDraftRoute(routeIndex) {
+    const targetTail = tails[routeIndex]
+    if (targetTail?.length && !window.confirm('从这条套路移除这条方案？')) return
+    const snap = { mode, draft, isExample: Boolean(exampleSession) }
+    setUndoSnapshot(snap)
+    update(value => removeRouteAt(value, routeIndex), { keepToast: true, keepUndo: true })
+    showToast('已移除方案', [{ label: '撤销', onClick: () => restoreUndo(snap) }])
+  }
+
   function saveRoutes() {
     const unfinished = routeChecks.findIndex(route => !route.complete)
     if (unfinished === -1) {
@@ -1353,14 +1383,29 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
           })}
         </nav>
 
-        {(showAllRoutes || (canAddRoute && draft.active !== routeActionIndex)) && <section className="rally-route-bar" aria-label="多条线路切换">
-          {showAllRoutes && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute} compact/>}
-          <div className="rally-route-bar-actions">
-            {canAddRoute && draft.active !== routeActionIndex && <AddServeRoute draft={draft} count={count} onAdd={addAlternative}/>}
-            {showAllRoutes && !finalRoutes?.length && !aiming && draft.steps[0] && <button type="button" className="rally-link-button is-muted" onClick={() => {
-              if (!draft.steps[1] || window.confirm(`从这条套路移除线路 ${draft.routeIndex + 1}？`)) update(removeRoute)
-            }}>移除线路</button>}
-          </div>
+        {(multiRoute || (canAddRoute && draft.active !== routeActionIndex)) && <section className="rally-route-bar" aria-label="多条线路切换">
+          {multiRoute && draft.steps[0] ? (
+            <RouteGroupNav
+              context={{ ...draft, steps: buildRoutineSteps(draft) }}
+              routes={tails.map(tail => [draft.steps[0], ...tail])}
+              activeRoute={draft.routeIndex}
+              routeChecks={routeChecks}
+              onSelect={selectRoute}
+              onReorder={!aiming ? reorderDraftRoute : undefined}
+              onRemove={!aiming ? removeDraftRoute : undefined}
+              onAddResponse={canAddRoute ? addSameIncomingPlan : undefined}
+              onAddIncoming={canAddRoute ? () => addNewIncomingBranch() : undefined}
+              onAddMyReceive={canAddRoute && mode === 'receive' ? () => addNewIncomingBranch({ myReceive: true }) : undefined}
+              canAdd={canAddRoute}
+              compact
+            />
+          ) : (
+            <div className="rally-route-bar-actions">
+              {canAddRoute && <button type="button" className="rally-link-button" onClick={addSameIncomingPlan}>＋ 同来球加方案</button>}
+              {canAddRoute && <button type="button" className="rally-link-button" onClick={() => addNewIncomingBranch()}>＋ {mode === 'receive' ? '新增对手第三板' : '新增对手接发'}</button>}
+              {canAddRoute && mode === 'receive' && <button type="button" className="rally-link-button" onClick={() => addNewIncomingBranch({ myReceive: true })}>＋ 新增我方接发</button>}
+            </div>
+          )}
         </section>}
 
         <div className="rally-court-column">
@@ -1386,6 +1431,15 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
             </header>
 
             {draft.active < 0 ? <div className="rally-panel-body">
+              {multiRoute && draft.steps[0] && (() => {
+                const currentInfo = describeCurrentRoute({ ...draft, steps: buildRoutineSteps(draft) }, draft.routeIndex)
+                return currentInfo ? (
+                  <div className="current-route-strip" aria-label="当前查看线路">
+                    <span className="current-route-badge">{currentInfo.rankLabel}</span>
+                    <strong>{currentInfo.summaryText}</strong>
+                  </div>
+                ) : null
+              })()}
               <p className="rally-inline-message">{exampleSession ? '以下是完整逐板衔接，点任意一板可查看细节或尝试修改手法和落点。' : '点任意一板，就能修改手法和落点。'}</p>
               <ol className="rally-overview-list">
                 {draft.steps.map((shot, i) => (
@@ -1436,6 +1490,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
                   preferences={pickedGroups}
                   aiming={Boolean(aiming)}
                   onRemove={removeFinalRoute}
+                  onReorder={reorderDraftRoute}
                 />
               )}
               {editingStatus.error && <div className="rally-inline-error" role="alert">
@@ -1455,7 +1510,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
           </section>
 
           <footer className="rally-page-footer">
-            <span>{draft.saved ? `正在编辑：${draft.saved.title}` : `${BOARD_NAMES[count - 1]}板衔接 · ${routeCountSummary(buildRoutineSteps(draft)).label}`}</span>
+            <span>{draft.saved ? `正在编辑：${draft.saved.title}` : `${BOARD_NAMES[count - 1]}板衔接 · ${routeCountSummary(buildRoutineSteps(draft), draft.mode).label}`}</span>
           </footer>
 
           <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">
@@ -1545,7 +1600,16 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
       </div>
     </Modal>}
     {dialog === 'court' && <Modal title={aiming ? '球路详情 · 预览' : '球路详情'} close={() => setDialog(null)} wide>
-      {multiRoute && !aiming && <ServeRouteChoices draft={draft} tails={tails} checks={routeChecks} onSelect={selectRoute}/>}
+      {multiRoute && !aiming && draft.steps[0] && (
+        <RouteGroupNav
+          context={{ ...draft, steps: buildRoutineSteps(draft) }}
+          routes={tails.map(tail => [draft.steps[0], ...tail])}
+          activeRoute={draft.routeIndex}
+          routeChecks={routeChecks}
+          onSelect={selectRoute}
+          compact
+        />
+      )}
       <div className="rally-full-court">
         <FlightReview key={`${mode}/${editingDraft.routeIndex}/${focus}`} draft={editingDraft}/>
       </div>

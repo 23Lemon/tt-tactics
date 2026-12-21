@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, shotActor, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
-import { maxSummaryLength, readReviewEntry, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
+import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewMatchesRoute, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 
@@ -90,7 +90,7 @@ function OtherShot({ item, kind, value, onChange }) {
  * 2) 免键盘点选: prefilled current-branch action (editable), tap qualitative tag -> save immediately.
  *    Saved strictly with `rating` (never `count`/`attempts`), so it NEVER inflates opponent prediction counts or actual denominators.
  */
-export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
+export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
   const { saveRoundReview } = useRoutineStorage()
   const [note, setNote] = useState("")
   const [rating, setRating] = useState("")
@@ -179,7 +179,7 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
         maxLength={maxSummaryLength}
         disabled={busy}
         placeholder="记一句：哪一板打出来了？哪里卡壳？"
-        onChange={event => { setNote(event.target.value); setFeedback(""); setError("") }}
+        onChange={event => { onEdit?.(); setNote(event.target.value); setFeedback(""); setError("") }}
       />
       <button type="submit" className="routine-button routine-primary" disabled={busy || !note.trim()}>
         保存
@@ -514,10 +514,19 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
   </form>
 }
 
-function SavedRound({ itemId, round, recent, onSaved, onReplay, selected, showRouteBadge }) {
+function SavedRound({ item, itemId, round, recent, onSaved, onReplay, selected, showRouteBadge }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
-  const routeTag = showRouteBadge && round.rally ? ` · 线路 ${round.rally.route + 1}` : ""
+  const matchInfo = showRouteBadge && round.rally ? resolveReviewRouteMatch(item, round.rally) : null
+  const routeTag = !matchInfo
+    ? ""
+    : matchInfo.status === "matched"
+      ? ` · 线路 ${matchInfo.routeIndex + 1}`
+      : matchInfo.status === "ambiguous"
+        ? " · 同内容多条线路（归属待确认）"
+        : matchInfo.status === "legacy"
+          ? " · 旧版记录（未锁定线路）"
+          : " · 原线路"
   const session = <><ReviewDate recordedAt={round.recordedAt}/>{routeTag}{round.games ? ` · ${round.games} 局` : ""}</>
   const excerpt = round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>
   const details = <>
@@ -550,7 +559,7 @@ export function ReviewHistory({ item, activeRoute = 0, recentlySaved, activeRoun
   if (!reviews.length) return null
   const multiRoute = Boolean(item.steps?.[0]?.alternatives?.length)
   const totals = summarizeReviews(reviews)
-  const branchRounds = multiRoute ? reviews.filter(r => r.rally?.route === activeRoute) : reviews
+  const branchRounds = multiRoute ? reviews.filter(r => reviewMatchesRoute(item, r, activeRoute)) : reviews
   const branchTotals = multiRoute ? summarizeReviews(branchRounds) : []
   const rounds = [...reviews].sort((a, b) => b.recordedAt - a.recordedAt)
   const measured = reviews.filter(r => r.games !== undefined)
@@ -567,7 +576,7 @@ export function ReviewHistory({ item, activeRoute = 0, recentlySaved, activeRoun
       <summary>{multiRoute ? "整套球的实战统计" : "实战统计"} <small>（不含估计的成功率和评价）</small></summary>
       <ReviewEntries entries={totals}/>
     </details>}
-    <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} itemId={item.id} round={round}
+    <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} item={item} itemId={item.id} round={round}
       recent={recentlySaved === round.id} selected={activeRound === round.id} showRouteBadge={multiRoute} onSaved={onSaved} onReplay={onReplay}/>)}</div>
   </section>
 }

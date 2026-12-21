@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Download } from "lucide-react"
-import { responseRouteLabel, routineRoutes, zoneName } from "../lib/table-tennis/catalog.mjs"
+import { routineRoutes, zoneName } from "../lib/table-tennis/catalog.mjs"
 import { routineCardTitle } from "../lib/table-tennis/routine-card.mjs"
+import { describeCurrentRoute, groupRoutineRoutes } from "./rally/route-structure.mjs"
 import { RallyCourt } from "./rally/rally-court.jsx"
 import { notebookRoute } from "./rally/rally-diagram.jsx"
 import { drawRoutineCard } from "./routine-card-canvas.mjs"
@@ -13,6 +14,8 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
   const [preview, setPreview] = useState(null)
   const court = useRef(null)
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
+  const groups = useMemo(() => groupRoutineRoutes(item, routes), [item, routes])
+  const currentRoute = useMemo(() => describeCurrentRoute(item, routeIndex), [item, routeIndex])
   const hasAlternatives = routes.length > 1
   const model = useMemo(() => notebookRoute(item, routeIndex), [item, routeIndex])
   const active = Math.min(step, model.shots.length - 1)
@@ -26,10 +29,13 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
     let url
     async function render() {
       try {
+        const routeSubtitle = hasAlternatives && currentRoute
+          ? `${currentRoute.rankLabel}：${currentRoute.planLabel}`
+          : null
         const blob = await drawRoutineCard(court.current, {
           title,
           subtitle: [item.mode === "serve" ? "我发球" : "我接发", item.category || "未分类",
-            item.status === "using" ? "在用" : "想练", hasAlternatives && `线路 ${routeIndex + 1} / ${routes.length}`].filter(Boolean).join(" · "),
+            routeSubtitle || (item.status === "using" ? "在用" : "想练")].filter(Boolean).join(" · "),
           ...model, showRates, active, label,
         })
         if (cancelled) return
@@ -48,7 +54,7 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
       cancelled = true
       if (url) URL.revokeObjectURL(url)
     }
-  }, [item, model, showRates, active, label, title, routeIndex, hasAlternatives, routes.length])
+  }, [item, model, showRates, active, label, title, routeIndex, hasAlternatives, currentRoute])
 
   return <div className="routine-card-preview">
     <div className="routine-card-court-source" aria-hidden="true" ref={court}>
@@ -56,16 +62,22 @@ export default function RoutineCardPreview({ item, initialRoute = 0, initialStep
         showRates={showRates} label={label}/>
     </div>
     {hasAlternatives && <label className="routine-field routine-card-route">
-      <span>选择线路</span>
+      <span>选择要导出的线路</span>
       <select value={routeIndex} onChange={event => {
         setPreview(null)
         setIncludeRates(false)
         setStep(0)
         setRouteIndex(Number(event.target.value))
       }}>
-        {routes.map((route, index) => <option key={index} value={index}>
-          线路 {index + 1} · {responseRouteLabel(route.slice(1), item)}
-        </option>)}
+        {groups.map(group => (
+          <optgroup key={group.key} label={`${group.title}（${group.countLabel}）`}>
+            {group.items.map(entry => (
+              <option key={entry.routeIndex} value={entry.routeIndex}>
+                {group.items.length > 1 ? (entry.rank === 1 ? "方案 1（首选）" : `方案 ${entry.rank}`) : "应对"} · {entry.planLabel}{entry.hasFollowup ? `（续：${entry.followupLabel}）` : ""}
+              </option>
+            ))}
+          </optgroup>
+        ))}
       </select>
     </label>}
     {model.showRates && <label className="routine-check">
