@@ -823,7 +823,9 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
             routeIndex={routeIndex}
             orphaned={orphaned}
             focusStep={cursor.step}
-            onFocus={(n) => orphaned ? setCursor(previous => ({ ...previous, step: n })) : choose('round', routeIndex, n)}
+            onFocus={(n) => orphaned
+              ? setCursor({ id: item.id, route: practiceRoute, step: n, tab: 'round' })
+              : choose('round', routeIndex, n)}
             onSaved={onSaved}
             visible={match && activeSlotId === slotId}
             replay={normalizedSlots.replays[slotId]}

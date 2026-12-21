@@ -194,3 +194,25 @@ export function swapPracticeSlots(state, fromIndex, toIndex, activeRoute) {
     nextActiveRoute,
   }
 }
+
+export function resolveLibraryCursor(record, view, initialTarget) {
+  const targetActive = view === 'library' && Boolean(initialTarget?.id) && initialTarget.nonce !== record.consumedNonce
+  if (targetActive) {
+    return {
+      id: initialTarget.id,
+      route: initialTarget.route ?? 0,
+      step: 0,
+      tab: initialTarget.tab ?? 'route',
+    }
+  }
+  return record.cursor
+}
+
+export function updateLibraryCursor(record, view, initialTarget, next) {
+  const base = resolveLibraryCursor(record, view, initialTarget)
+  const resolved = typeof next === 'function' ? next(base) : next
+  return {
+    cursor: resolved,
+    consumedNonce: initialTarget?.nonce ?? record.consumedNonce,
+  }
+}

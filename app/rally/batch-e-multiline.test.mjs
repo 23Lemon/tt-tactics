@@ -48,9 +48,11 @@ import {
   createPracticeSlots,
   markSlotVisited,
   reconcilePracticeSlots,
+  resolveLibraryCursor,
   setSlotReplay,
   setSlotReplayById,
   swapPracticeSlots,
+  updateLibraryCursor,
 } from './practice-slots.mjs'
 
 function baseServeDraft(serve = { family: 'hook', spin: 'sideUnder', zone: 'mid-short' }) {
@@ -778,4 +780,29 @@ test('ChatGPT Site 请求校验：默认 16,000 上限拒绝超长 24 线套路�
   const accepted = await readRequest(makeReq(), 64_000)
   assert.ok(accepted, 'routine save 64,000 limit must accept legal 24-route payload')
   assert.equal(routineRoutes(validateSteps(accepted.mode, accepted.steps)).length, 24)
+})
+
+test('首页直达记实战：未初始化 cursorState 时更新板次或加记下一板仍保留完整 cursor', () => {
+  const initialTarget = { id: 'routine-direct', route: 0, tab: 'round', nonce: 1 }
+  let record = { cursor: null, consumedNonce: null }
+  assert.deepEqual(
+    resolveLibraryCursor(record, 'library', initialTarget),
+    { id: 'routine-direct', route: 0, step: 0, tab: 'round' },
+  )
+
+  // Functional update (e.g. adding board 4 or focusing step 3) must base off active initialTarget, never null
+  record = updateLibraryCursor(record, 'library', initialTarget, previous => ({ ...previous, step: 3 }))
+  assert.deepEqual(record.cursor, { id: 'routine-direct', route: 0, step: 3, tab: 'round' })
+  assert.equal(record.consumedNonce, 1)
+  assert.deepEqual(resolveLibraryCursor(record, 'library', initialTarget), { id: 'routine-direct', route: 0, step: 3, tab: 'round' })
+
+  // Consecutive update in same render (e.g. post-save focus reset to 0) keeps id/route/tab intact
+  record = updateLibraryCursor(record, 'library', initialTarget, previous => ({ ...previous, step: 0 }))
+  assert.deepEqual(record.cursor, { id: 'routine-direct', route: 0, step: 0, tab: 'round' })
+
+  // New direct entry with a fresh nonce overrides stale cursor from an earlier routine
+  const secondTarget = { id: 'routine-other', route: 2, tab: 'round', nonce: 2 }
+  record = updateLibraryCursor(record, 'library', secondTarget, previous => ({ ...previous, step: 4 }))
+  assert.deepEqual(record.cursor, { id: 'routine-other', route: 2, step: 4, tab: 'round' })
+  assert.equal(record.consumedNonce, 2)
 })

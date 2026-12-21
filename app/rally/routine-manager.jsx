@@ -3,6 +3,7 @@ import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Searc
 import { playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
+import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 import RoutineCardPreview from "../routine-card.jsx"
@@ -278,15 +279,10 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [overlay, setOverlay] = useState(null)
-  const [cursorState, setCursorState] = useState(null)
-  const [consumedTargetNonce, setConsumedTargetNonce] = useState(null)
-  const targetActive = view === "library" && Boolean(initialTarget?.id) && initialTarget.nonce !== consumedTargetNonce
-  const cursor = targetActive
-    ? { id: initialTarget.id, route: initialTarget.route ?? 0, step: 0, tab: initialTarget.tab ?? "route" }
-    : cursorState
+  const [cursorRecord, setCursorRecord] = useState({ cursor: null, consumedNonce: null })
+  const cursor = resolveLibraryCursor(cursorRecord, view, initialTarget)
   function setCursor(next) {
-    if (initialTarget?.nonce) setConsumedTargetNonce(initialTarget.nonce)
-    setCursorState(next)
+    setCursorRecord(previous => updateLibraryCursor(previous, view, initialTarget, next))
   }
   const [swipedId, setSwipedId] = useState(null)
   const directory = useRef(null)
