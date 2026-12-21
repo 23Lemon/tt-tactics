@@ -44,10 +44,12 @@ import {
   updateServe,
 } from './rally-domain.mjs'
 import {
+  buildPracticeEntries,
   createPracticeSlots,
   markSlotVisited,
   reconcilePracticeSlots,
   setSlotReplay,
+  setSlotReplayById,
   swapPracticeSlots,
 } from './practice-slots.mjs'
 
@@ -693,12 +695,24 @@ test('跨标签页外部更新：线路总数不变但顺序交换、重复键�
   assert.equal(dupReordered.slots[2], dA2)
   assert.equal(new Set(dupReordered.slots).size, 3)
 
-  // External deletion removes route-A; route-B keeps its slot at index 0
+  // External deletion removes route-A; route-B keeps active slot 0 while visited slotA stays in orphans
+  // inside the unified buildPracticeEntries list so React never unmounts its PracticeView draft.
   const afterExtDelete = reconcilePracticeSlots(swapped, ['route-B'])
   assert.deepEqual(afterExtDelete.slots, [slotB])
   assert.deepEqual(afterExtDelete.keys, ['route-B'])
-  assert.deepEqual(afterExtDelete.visited, [slotB])
-  assert.deepEqual(afterExtDelete.replays, { [slotB]: 'round-b' })
+  assert.deepEqual(afterExtDelete.orphans, [{ slotId: slotA, routeIndex: 1 }])
+  assert.equal(afterExtDelete.visited.includes(slotA), true)
+  assert.equal(afterExtDelete.visited.includes(slotB), true)
+  assert.equal(afterExtDelete.replays[slotA], 'round-a')
+  assert.equal(afterExtDelete.replays[slotB], 'round-b')
+  const unified = buildPracticeEntries(afterExtDelete, true, slotA)
+  assert.deepEqual(unified, [
+    { slotId: slotB, routeIndex: 0, orphaned: false },
+    { slotId: slotA, routeIndex: 1, orphaned: true },
+  ])
+  const updatedOrphanReplay = setSlotReplayById(afterExtDelete, slotA, 'round-a-saved')
+  assert.equal(updatedOrphanReplay.replays[slotA], 'round-a-saved')
+  assert.equal(updatedOrphanReplay.replays[slotB], 'round-b')
 })
 
 test('ChatGPT Site 请求校验：默认 16,000 上限拒绝超长 24 线套路，套路保存接口 64,000 上限放行并通过校验', async () => {
@@ -765,4 +779,3 @@ test('ChatGPT Site 请求校验：默认 16,000 上限拒绝超长 24 线套路�
   assert.ok(accepted, 'routine save 64,000 limit must accept legal 24-route payload')
   assert.equal(routineRoutes(validateSteps(accepted.mode, accepted.steps)).length, 24)
 })
-

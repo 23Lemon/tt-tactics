@@ -2,7 +2,7 @@
  * Stable in-session slot identity for NotebookDetail PracticeView instances.
  * Keeps unsaved practice drafts, visited tabs, and historical replay pointers
  * attached to their original route across local priority reorders, direct "记实战"
- * entry, and external cross-tab / cross-device updates.
+ * entry, and external cross-tab / cross-device updates (including external deletion).
  */
 
 function toKeys(target) {
@@ -24,6 +24,7 @@ export function createPracticeSlots(target, initialVisitedIndex = null) {
     nextId: count + 1,
     slots,
     ...(keys ? { keys: [...keys] } : {}),
+    orphans: [],
     visited,
     replays: {},
   }
@@ -49,7 +50,7 @@ function reconcileByCount(state, count) {
   const replays = Object.fromEntries(
     Object.entries(state.replays).filter(([id]) => alive.has(id)),
   )
-  return { ...state, slots, visited, replays }
+  return { ...state, slots, orphans: [], visited, replays }
 }
 
 export function reconcilePracticeSlots(state, target) {
@@ -59,7 +60,7 @@ export function reconcilePracticeSlots(state, target) {
   const prevKeys = state.keys
   if (!prevKeys || prevKeys.length !== state.slots.length) {
     const sized = reconcileByCount(state, nextKeys.length)
-    return { ...sized, keys: [...nextKeys] }
+    return { ...sized, keys: [...nextKeys], orphans: state.orphans ?? [] }
   }
 
   // Fast path: identical route sequence in exact same order.
@@ -109,20 +110,50 @@ export function reconcilePracticeSlots(state, target) {
   }
 
   const alive = new Set(nextSlots)
-  // Track previously visited slots that disappeared externally so active drafts
-  // can stay mounted with planChanged warning instead of being silently dropped.
-  const visited = state.visited.filter(id => alive.has(id))
+  // Retain visited or replaying slots that disappeared externally so their
+  // PracticeView stays mounted in the same React list without losing drafts.
+  const orphanMap = new Map()
+  for (const entry of state.orphans ?? []) {
+    if (!alive.has(entry.slotId) && (state.visited.includes(entry.slotId) || state.replays[entry.slotId])) {
+      orphanMap.set(entry.slotId, entry)
+    }
+  }
+  for (let oldIdx = 0; oldIdx < state.slots.length; oldIdx++) {
+    const slotId = state.slots[oldIdx]
+    if (!alive.has(slotId) && !orphanMap.has(slotId) && (state.visited.includes(slotId) || state.replays[slotId])) {
+      orphanMap.set(slotId, { slotId, routeIndex: oldIdx })
+    }
+  }
+  const orphans = [...orphanMap.values()]
+  const retained = new Set([...alive, ...orphanMap.keys()])
+  const visited = state.visited.filter(id => retained.has(id))
   const replays = Object.fromEntries(
-    Object.entries(state.replays).filter(([id]) => alive.has(id)),
+    Object.entries(state.replays).filter(([id]) => retained.has(id)),
   )
   return {
     ...state,
     nextId,
     slots: nextSlots,
     keys: [...nextKeys],
+    orphans,
     visited,
     replays,
   }
+}
+
+export function buildPracticeEntries(state, match, activeSlotId) {
+  const entries = []
+  state.slots.forEach((slotId, routeIndex) => {
+    if (state.visited.includes(slotId) || (match && activeSlotId === slotId)) {
+      entries.push({ slotId, routeIndex, orphaned: false })
+    }
+  })
+  for (const orphan of state.orphans ?? []) {
+    if (state.visited.includes(orphan.slotId) || (match && activeSlotId === orphan.slotId)) {
+      entries.push({ slotId: orphan.slotId, routeIndex: orphan.routeIndex, orphaned: true })
+    }
+  }
+  return entries
 }
 
 export function markSlotVisited(state, routeIndex) {
@@ -133,6 +164,11 @@ export function markSlotVisited(state, routeIndex) {
 
 export function setSlotReplay(state, routeIndex, roundId) {
   const slotId = state.slots[routeIndex]
+  if (!slotId) return state
+  return setSlotReplayById(state, slotId, roundId)
+}
+
+export function setSlotReplayById(state, slotId, roundId) {
   if (!slotId) return state
   if (state.replays[slotId] === roundId) return state
   return { ...state, replays: { ...state.replays, [slotId]: roundId } }

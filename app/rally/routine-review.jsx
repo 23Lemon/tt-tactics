@@ -90,7 +90,7 @@ function OtherShot({ item, kind, value, onChange }) {
  * 2) 免键盘点选: prefilled current-branch action (editable), tap qualitative tag -> save immediately.
  *    Saved strictly with `rating` (never `count`/`attempts`), so it NEVER inflates opponent prediction counts or actual denominators.
  */
-export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
+export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
   const { saveRoundReview } = useRoutineStorage()
   const [note, setNote] = useState("")
   const [rating, setRating] = useState("")
@@ -179,7 +179,7 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onSaved }) {
         maxLength={maxSummaryLength}
         disabled={busy}
         placeholder="记一句：哪一板打出来了？哪里卡壳？"
-        onChange={event => { setNote(event.target.value); setFeedback(""); setError("") }}
+        onChange={event => { onEdit?.(); setNote(event.target.value); setFeedback(""); setError("") }}
       />
       <button type="submit" className="routine-button routine-primary" disabled={busy || !note.trim()}>
         保存
