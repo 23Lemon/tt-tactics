@@ -607,25 +607,54 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   const { saveRoutine } = useRoutineStorage()
   const replayRef = useRef(null)
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
-  const route = Math.min(cursor.route, routes.length - 1)
+  const routeKeys = useMemo(() => routes.map(r => patternKey(item.mode, item, r)), [item, routes])
+  const rawRoute = Math.min(cursor.route, routes.length - 1)
   const match = cursor.tab === 'round'
-  const [slotState, setSlotState] = useState(() => ({
-    itemId: item.id,
-    ...createPracticeSlots(routes.length, match ? route : null),
-  }))
+  const [slotState, setSlotState] = useState(() => {
+    const initial = createPracticeSlots(routeKeys, match ? rawRoute : null)
+    return {
+      itemId: item.id,
+      ...initial,
+      activeSlotId: initial.slots[rawRoute] ?? null,
+    }
+  })
   const [reordering, setReordering] = useState(false)
   const [reorderError, setReorderError] = useState('')
   const normalizedSlots = useMemo(() => {
-    const base = slotState.itemId === item.id
-      ? reconcilePracticeSlots(slotState, routes.length)
-      : { itemId: item.id, ...createPracticeSlots(routes.length, match ? route : null) }
-    return match ? markSlotVisited(base, route) : base
-  }, [slotState, item.id, routes.length, match, route])
+    if (slotState.itemId !== item.id) {
+      const fresh = createPracticeSlots(routeKeys, match ? rawRoute : null)
+      return {
+        itemId: item.id,
+        ...fresh,
+        activeSlotId: fresh.slots[rawRoute] ?? null,
+      }
+    }
+    const reconciled = reconcilePracticeSlots(slotState, routeKeys)
+    const activeSlotIndex = slotState.activeSlotId ? reconciled.slots.indexOf(slotState.activeSlotId) : -1
+    const resolvedIndex = activeSlotIndex >= 0 ? activeSlotIndex : rawRoute
+    const visitedState = match ? markSlotVisited(reconciled, resolvedIndex) : reconciled
+    return {
+      ...visitedState,
+      itemId: item.id,
+      activeSlotId: slotState.activeSlotId ?? reconciled.slots[rawRoute] ?? null,
+    }
+  }, [slotState, item.id, routeKeys, match, rawRoute])
+
+  // Follow the selected route's stable slot when another tab reorders routes externally.
+  const trackedSlotIndex = normalizedSlots.activeSlotId
+    ? normalizedSlots.slots.indexOf(normalizedSlots.activeSlotId)
+    : -1
+  const externalOrphanSlotId = match && slotState.itemId === item.id &&
+    normalizedSlots.activeSlotId && trackedSlotIndex < 0 &&
+    slotState.visited.includes(normalizedSlots.activeSlotId)
+    ? normalizedSlots.activeSlotId
+    : null
+  const route = trackedSlotIndex >= 0 ? trackedSlotIndex : rawRoute
   const { draft, shots: planned, origin, showRates, rated } = useMemo(() => notebookRoute(item, route), [item, route])
   const step = Math.min(cursor.step, planned.length - 1)
-  const missingRoute = match && cursor.route >= routes.length
+  const missingRoute = match && (Boolean(externalOrphanSlotId) || (cursor.route >= routes.length && trackedSlotIndex < 0))
   const practiceRoute = missingRoute ? cursor.route : route
-  const activeSlotId = missingRoute ? null : normalizedSlots.slots[route]
+  const activeSlotId = externalOrphanSlotId ?? (missingRoute ? null : normalizedSlots.slots[route])
   const latestRound = rated && item.reviews?.find(round => round.rally === rated)
   const headline = formatRoutineHeadline(item)
   const currentRoute = useMemo(() => describeCurrentRoute(item, match ? practiceRoute : route), [item, match, practiceRoute, route])
@@ -637,20 +666,20 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   function selectReplay(i, id) {
     setSlotState(previous => {
       const base = previous.itemId === item.id
-        ? reconcilePracticeSlots(previous, routes.length)
-        : { itemId: item.id, ...createPracticeSlots(routes.length, i) }
-      return { ...setSlotReplay(base, i, id), itemId: item.id }
+        ? reconcilePracticeSlots(previous, routeKeys)
+        : createPracticeSlots(routeKeys, i)
+      const next = setSlotReplay(base, i, id)
+      return { ...next, itemId: item.id, activeSlotId: next.slots[i] ?? previous.activeSlotId ?? null }
     })
   }
   function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
-    if (tab === 'round') {
-      setSlotState(previous => {
-        const base = previous.itemId === item.id
-          ? reconcilePracticeSlots(previous, routes.length)
-          : { itemId: item.id, ...createPracticeSlots(routes.length, nextRoute) }
-        return { ...markSlotVisited(base, nextRoute), itemId: item.id }
-      })
-    }
+    setSlotState(previous => {
+      const base = previous.itemId === item.id
+        ? reconcilePracticeSlots(previous, routeKeys)
+        : createPracticeSlots(routeKeys, tab === 'round' ? nextRoute : null)
+      const next = tab === 'round' ? markSlotVisited(base, nextRoute) : base
+      return { ...next, itemId: item.id, activeSlotId: next.slots[nextRoute] ?? null }
+    })
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
   }
   async function reorderPlan(routeIndex, direction) {
@@ -669,11 +698,15 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           : activeIdx
       setSlotState(previous => {
         const base = previous.itemId === item.id
-          ? reconcilePracticeSlots(previous, routes.length)
-          : { itemId: item.id, ...createPracticeSlots(routes.length, match ? activeIdx : null) }
+          ? reconcilePracticeSlots(previous, routeKeys)
+          : createPracticeSlots(routeKeys, match ? activeIdx : null)
         const ensured = match ? markSlotVisited(base, activeIdx) : base
         const swapped = swapPracticeSlots(ensured, routeIndex, next.nextRouteIndex, activeIdx)
-        return { ...swapped.state, itemId: item.id }
+        return {
+          ...swapped.state,
+          itemId: item.id,
+          activeSlotId: swapped.state.slots[swapped.nextActiveRoute] ?? null,
+        }
       })
       onMetadataSaved(saved)
       if (nextCursorRoute !== activeIdx) {
@@ -766,7 +799,23 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
         />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
       </div>}
-      {missingRoute && <p role="status">这条线路已移除，请选择其他线路。</p>}
+      {missingRoute && !externalOrphanSlotId && <p role="status">这条线路已移除，请选择其他线路。</p>}
+      {externalOrphanSlotId && (
+        <div key={externalOrphanSlotId} hidden={!match}>
+          <p role="status" className="routine-feedback">这条线路已在另一处变更或移除，当前草稿已保留。</p>
+          <PracticeView
+            item={item}
+            draft={undefined}
+            routeIndex={Math.max(0, rawRoute)}
+            focusStep={cursor.step}
+            onFocus={(n) => choose('round', rawRoute, n)}
+            onSaved={onSaved}
+            visible={match}
+            replay={slotState.replays[externalOrphanSlotId]}
+            onReplay={id => selectReplay(rawRoute, id)}
+          />
+        </div>
+      )}
       {normalizedSlots.slots.map((slotId, i) => {
         if (!normalizedSlots.visited.includes(slotId) && !(match && activeSlotId === slotId)) return null
         return (

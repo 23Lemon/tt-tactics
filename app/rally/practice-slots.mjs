@@ -1,11 +1,21 @@
 /**
  * Stable in-session slot identity for NotebookDetail PracticeView instances.
  * Keeps unsaved practice drafts, visited tabs, and historical replay pointers
- * attached to their original route across priority reorders and direct "记实战" entry.
+ * attached to their original route across local priority reorders, direct "记实战"
+ * entry, and external cross-tab / cross-device updates.
  */
 
-export function createPracticeSlots(routeCount, initialVisitedIndex = null) {
-  const count = Math.max(0, routeCount)
+function toKeys(target) {
+  return Array.isArray(target) ? target : null
+}
+
+function toCount(target) {
+  return Array.isArray(target) ? target.length : Math.max(0, target)
+}
+
+export function createPracticeSlots(target, initialVisitedIndex = null) {
+  const keys = toKeys(target)
+  const count = toCount(target)
   const slots = Array.from({ length: count }, (_, idx) => `slot-${idx + 1}`)
   const visited = initialVisitedIndex != null && initialVisitedIndex >= 0 && initialVisitedIndex < count
     ? [slots[initialVisitedIndex]]
@@ -13,13 +23,13 @@ export function createPracticeSlots(routeCount, initialVisitedIndex = null) {
   return {
     nextId: count + 1,
     slots,
+    ...(keys ? { keys: [...keys] } : {}),
     visited,
     replays: {},
   }
 }
 
-export function reconcilePracticeSlots(state, routeCount) {
-  const count = Math.max(0, routeCount)
+function reconcileByCount(state, count) {
   if (count === state.slots.length) return state
   if (count > state.slots.length) {
     let nextId = state.nextId
@@ -40,6 +50,79 @@ export function reconcilePracticeSlots(state, routeCount) {
     Object.entries(state.replays).filter(([id]) => alive.has(id)),
   )
   return { ...state, slots, visited, replays }
+}
+
+export function reconcilePracticeSlots(state, target) {
+  const nextKeys = toKeys(target)
+  if (!nextKeys) return reconcileByCount(state, toCount(target))
+
+  const prevKeys = state.keys
+  if (!prevKeys || prevKeys.length !== state.slots.length) {
+    const sized = reconcileByCount(state, nextKeys.length)
+    return { ...sized, keys: [...nextKeys] }
+  }
+
+  // Fast path: identical route sequence in exact same order.
+  if (
+    prevKeys.length === nextKeys.length &&
+    prevKeys.every((key, idx) => key === nextKeys[idx])
+  ) {
+    return state
+  }
+
+  const matchedOld = new Set()
+  const nextSlots = new Array(nextKeys.length).fill(null)
+
+  // Pass 1: preserve slots that stayed at the exact same index (keeps duplicates stable).
+  const shared = Math.min(prevKeys.length, nextKeys.length)
+  for (let i = 0; i < shared; i++) {
+    if (prevKeys[i] === nextKeys[i]) {
+      nextSlots[i] = state.slots[i]
+      matchedOld.add(i)
+    }
+  }
+
+  // Pass 2: match moved routes by content key (FIFO per key for duplicate safety).
+  const availableByKey = new Map()
+  for (let oldIdx = 0; oldIdx < prevKeys.length; oldIdx++) {
+    if (matchedOld.has(oldIdx)) continue
+    const key = prevKeys[oldIdx]
+    let queue = availableByKey.get(key)
+    if (!queue) {
+      queue = []
+      availableByKey.set(key, queue)
+    }
+    queue.push(oldIdx)
+  }
+
+  let nextId = state.nextId
+  for (let newIdx = 0; newIdx < nextKeys.length; newIdx++) {
+    if (nextSlots[newIdx] !== null) continue
+    const queue = availableByKey.get(nextKeys[newIdx])
+    if (queue && queue.length > 0) {
+      const oldIdx = queue.shift()
+      nextSlots[newIdx] = state.slots[oldIdx]
+      matchedOld.add(oldIdx)
+    } else {
+      nextSlots[newIdx] = `slot-${nextId++}`
+    }
+  }
+
+  const alive = new Set(nextSlots)
+  // Track previously visited slots that disappeared externally so active drafts
+  // can stay mounted with planChanged warning instead of being silently dropped.
+  const visited = state.visited.filter(id => alive.has(id))
+  const replays = Object.fromEntries(
+    Object.entries(state.replays).filter(([id]) => alive.has(id)),
+  )
+  return {
+    ...state,
+    nextId,
+    slots: nextSlots,
+    keys: [...nextKeys],
+    visited,
+    replays,
+  }
 }
 
 export function markSlotVisited(state, routeIndex) {
@@ -63,11 +146,15 @@ export function swapPracticeSlots(state, fromIndex, toIndex, activeRoute) {
   }
   const slots = [...state.slots]
   ;[slots[fromIndex], slots[toIndex]] = [slots[toIndex], slots[fromIndex]]
+  const keys = state.keys ? [...state.keys] : undefined
+  if (keys && keys.length === slots.length) {
+    ;[keys[fromIndex], keys[toIndex]] = [keys[toIndex], keys[fromIndex]]
+  }
   let nextActiveRoute = activeRoute
   if (activeRoute === fromIndex) nextActiveRoute = toIndex
   else if (activeRoute === toIndex) nextActiveRoute = fromIndex
   return {
-    state: { ...state, slots },
+    state: { ...state, slots, ...(keys ? { keys } : {}) },
     nextActiveRoute,
   }
 }

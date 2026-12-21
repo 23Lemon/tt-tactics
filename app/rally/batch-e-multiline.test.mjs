@@ -666,3 +666,103 @@ test('E-FIX-02（我接发模式第四板）：4板/5板/4板夹心结构可见�
   assert.deepEqual(routeTails(moved).map(t => `${t[2].tech}:${t.length}`), [before[2], before[1], before[0]])
   assert.equal(moved.routeIndex, 0)
 })
+
+test('跨标签页外部更新：线路总数不变但顺序交换、重复键与删除均按内容指纹协调槽位', () => {
+  const keysAB = ['route-A', 'route-B']
+  let state = createPracticeSlots(keysAB, 0)
+  const slotA = state.slots[0]
+  const slotB = state.slots[1]
+  state = setSlotReplay(state, 0, 'round-a')
+  state = markSlotVisited(state, 1)
+  state = setSlotReplay(state, 1, 'round-b')
+
+  // External tab swaps A and B (same total route count = 2)
+  const swapped = reconcilePracticeSlots(state, ['route-B', 'route-A'])
+  assert.deepEqual(swapped.slots, [slotB, slotA], 'slots must follow content keys on external reorder')
+  assert.deepEqual(swapped.keys, ['route-B', 'route-A'])
+  assert.equal(swapped.replays[slotA], 'round-a')
+  assert.equal(swapped.replays[slotB], 'round-b')
+  assert.equal(swapped.slots.indexOf(slotA), 1, 'active slotA must resolve to its new index 1')
+
+  // Duplicate keys: [A, B, A] -> [B, A, A] preserves all distinct slot identities
+  let dupState = createPracticeSlots(['route-A', 'route-B', 'route-A'], 0)
+  const [dA0, dB1, dA2] = dupState.slots
+  const dupReordered = reconcilePracticeSlots(dupState, ['route-B', 'route-A', 'route-A'])
+  assert.equal(dupReordered.slots[0], dB1)
+  assert.equal(dupReordered.slots[1], dA0)
+  assert.equal(dupReordered.slots[2], dA2)
+  assert.equal(new Set(dupReordered.slots).size, 3)
+
+  // External deletion removes route-A; route-B keeps its slot at index 0
+  const afterExtDelete = reconcilePracticeSlots(swapped, ['route-B'])
+  assert.deepEqual(afterExtDelete.slots, [slotB])
+  assert.deepEqual(afterExtDelete.keys, ['route-B'])
+  assert.deepEqual(afterExtDelete.visited, [slotB])
+  assert.deepEqual(afterExtDelete.replays, { [slotB]: 'round-b' })
+})
+
+test('ChatGPT Site 请求校验：默认 16,000 上限拒绝超长 24 线套路，套路保存接口 64,000 上限放行并通过校验', async () => {
+  const { readRequest } = await import('../api/request.ts')
+  let draft = baseServeDraft()
+  const recOpts = getSuggestions(draft, 1)
+  const legalTails = []
+  for (const rec of recOpts) {
+    const probe = chooseStroke(baseServeDraft(), 1, rec)
+    const thirds = getSuggestions(probe, 2)
+    for (const third of thirds) {
+      const baseTail = [
+        { tech: rec.tech, zone: rec.zone, label: '中文自定义叫法一二三四五六七八九十', point: { lateral: 0.123, depth: 0.876 } },
+        { tech: third.tech, zone: third.zone, label: '第三板中文叫法一二三四五六七八九十', point: { lateral: -0.234, depth: 0.789 } },
+      ]
+      // Extend each route with additional legal continuations up to 8 boards
+      let ext = chooseStroke(probe, 2, third)
+      const tail = [...baseTail]
+      for (let stepIdx = 3; stepIdx < 8; stepIdx++) {
+        ext = appendStep(ext)
+        const nextOpts = getSuggestions(ext, stepIdx)
+        if (!nextOpts.length) break
+        const chosen = nextOpts[0]
+        ext = chooseStroke(ext, stepIdx, chosen)
+        tail.push({
+          tech: chosen.tech,
+          zone: chosen.zone,
+          label: `第${stepIdx + 1}板中文叫法一二三四五六七八九十`,
+          point: { lateral: 0.05 * (stepIdx % 5), depth: 0.65 + 0.04 * (stepIdx % 4) },
+        })
+      }
+      legalTails.push(tail)
+      if (legalTails.length >= 24) break
+    }
+    if (legalTails.length >= 24) break
+  }
+  assert.equal(legalTails.length, 24, 'must build 24 legal multi-board routes')
+
+  const serve = draft.steps[0]
+  const steps24 = [{ ...serve, alternatives: legalTails.slice(1, 24) }, ...legalTails[0]]
+  assert.ok(validateSteps('serve', steps24), '24-route multi-board payload must validate')
+
+  const body = JSON.stringify({
+    id: '11111111-1111-4111-8111-111111111111',
+    mode: 'serve',
+    hand: 'right',
+    myHand: 'right',
+    status: 'using',
+    title: '满载二十四线路 Site 保存测试',
+    category: '勾手发球',
+    note: '中文备注'.repeat(120),
+    steps: steps24,
+  })
+  assert.ok(body.length > 16_000, `payload (${body.length} chars) should exceed default 16,000 limit`)
+  assert.ok(body.length <= 64_000, `payload (${body.length} chars) should fit within 64,000 save limit`)
+
+  const makeReq = () => new Request('https://example.test/api/routines', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://example.test' },
+    body,
+  })
+  assert.equal(await readRequest(makeReq()), null, 'default 16,000 limit must still reject >16,000 char payloads')
+  const accepted = await readRequest(makeReq(), 64_000)
+  assert.ok(accepted, 'routine save 64,000 limit must accept legal 24-route payload')
+  assert.equal(routineRoutes(validateSteps(accepted.mode, accepted.steps)).length, 24)
+})
+

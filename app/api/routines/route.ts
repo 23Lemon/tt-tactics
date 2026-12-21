@@ -20,10 +20,12 @@ export async function GET() {
   return respond({ items: items.map(item => ({ ...item, steps: validateSteps(item.mode, item.steps) ?? item.steps })) });
 }
 
+const ROUTINE_SAVE_MAX_LENGTH = 64_000;
+
 async function save(request: Request, update: boolean) {
   const user = await getChatGPTUser();
   if (!user) return respond({ error: "请登录 ChatGPT 后保存套路。" }, 401);
-  const data = await readRequest(request);
+  const data = await readRequest(request, ROUTINE_SAVE_MAX_LENGTH);
   if (!data || typeof data.id !== "string" || !idFormat.test(data.id) ||
     (data.mode !== "serve" && data.mode !== "receive") ||
     (data.hand !== "left" && data.hand !== "right") ||
