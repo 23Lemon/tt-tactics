@@ -351,23 +351,43 @@ export function describeCurrentRoute(context, routeIndex = 0) {
 }
 
 /**
- * Reorder a route within its own incoming-branch group (`direction: 'up' | 'down'`).
- * Swaps ONLY the two adjacent routes in the same group, preserving the exact positions
- * and order of all routes in other groups.
- * Works directly on persisted `steps` arrays.
+ * Find the exact pair of route slots to swap when moving `routeIndex` `up` or `down`
+ * within its incoming-branch group. When `eligibleRoutes` is provided (e.g. final-board
+ * visible list), swaps adjacent items strictly within that visible subset so hidden
+ * routes (such as longer continuation branches) are never displaced unexpectedly.
  */
-export function reorderRoutineSteps(item, routeIndex, direction) {
-  const routes = routineRoutes(item?.steps ?? [])
+export function findReorderSwap(context, routes, routeIndex, direction, { eligibleRoutes } = {}) {
   if (routes.length < 2 || !['up', 'down'].includes(direction)) return null
-  const groups = groupRoutineRoutes(item, routes)
+  const groups = groupRoutineRoutes(context, routes)
   const group = groups.find(g => g.items.some(entry => entry.routeIndex === routeIndex))
   if (!group || group.items.length < 2) return null
-  const pos = group.items.findIndex(entry => entry.routeIndex === routeIndex)
+  const eligibleSet = Array.isArray(eligibleRoutes) ? new Set(eligibleRoutes) : null
+  const candidates = eligibleSet
+    ? group.items.filter(entry => eligibleSet.has(entry.routeIndex))
+    : group.items
+  if (candidates.length < 2) return null
+  const pos = candidates.findIndex(entry => entry.routeIndex === routeIndex)
+  if (pos < 0) return null
   const targetPos = direction === 'up' ? pos - 1 : pos + 1
-  if (targetPos < 0 || targetPos >= group.items.length) return null
+  if (targetPos < 0 || targetPos >= candidates.length) return null
+  return {
+    fromSlot: candidates[pos].routeIndex,
+    toSlot: candidates[targetPos].routeIndex,
+  }
+}
 
-  const fromSlot = group.items[pos].routeIndex
-  const toSlot = group.items[targetPos].routeIndex
+/**
+ * Reorder a route within its own incoming-branch group (`direction: 'up' | 'down'`).
+ * Swaps ONLY the two adjacent routes in the same group (or visible subset when
+ * `eligibleRoutes` is passed), preserving all other routes' exact positions.
+ * Works directly on persisted `steps` arrays.
+ */
+export function reorderRoutineSteps(item, routeIndex, direction, options) {
+  const routes = routineRoutes(item?.steps ?? [])
+  const swap = findReorderSwap(item, routes, routeIndex, direction, options)
+  if (!swap) return null
+
+  const { fromSlot, toSlot } = swap
   const nextRoutes = [...routes]
   ;[nextRoutes[fromSlot], nextRoutes[toSlot]] = [nextRoutes[toSlot], nextRoutes[fromSlot]]
 

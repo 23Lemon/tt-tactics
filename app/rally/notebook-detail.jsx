@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useRoutineStorage } from './routine-storage-context.js'
 import { ArrowLeft, Folder, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
 import { STROKES, patternKey, pointZone, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
-import { lastOpponentReplyIndex, matchReviewRouteIndex, maxObservedShots, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
+import { lastOpponentReplyIndex, maxObservedShots, resolveReviewRouteMatch, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
 import { describeCurrentRoute, fromRoutine, receiverAt, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './rally-domain.mjs'
+import { createPracticeSlots, markSlotVisited, reconcilePracticeSlots, setSlotReplay, swapPracticeSlots } from './practice-slots.mjs'
 import { RallyCourt } from './rally-court.jsx'
 import SimulatorCourt from './simulator-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
@@ -407,13 +408,20 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
     <section className="notebook-practice" aria-label="实战" data-replay={Boolean(historical)}>
       <div className="notebook-practice-top" tabIndex={-1} ref={start}>
         {historical && (() => {
-          const matchedIdx = matchReviewRouteIndex(item, archivedRally)
-          const matchedDesc = matchedIdx >= 0 ? describeCurrentRoute(item, matchedIdx) : null
+          const matchInfo = resolveReviewRouteMatch(item, archivedRally)
+          const matchedDesc = matchInfo.status === 'matched' ? describeCurrentRoute(item, matchInfo.routeIndex) : null
+          const attributionText = matchedDesc
+            ? `对应线路：${matchedDesc.summaryText}`
+            : matchInfo.status === 'ambiguous'
+              ? `同内容多条线路（原记录于线路 ${archivedRally.route + 1}，归属待确认）`
+              : matchInfo.status === 'legacy'
+                ? `旧版记录（当时线路 ${archivedRally.route + 1}，未保存计划快照）`
+                : `当时线路 ${archivedRally.route + 1}（已变更）`
           return <div className="notebook-replay-heading">
             <strong role="status">
               {recent === historical.id ? '本次实战已保存' : '实战回看'} · <ReviewDate recordedAt={historical.recordedAt}/>
             </strong>
-            <small>{matchedDesc ? `对应线路：${matchedDesc.summaryText}` : `当时线路 ${archivedRally.route + 1}（已变更）`}</small>
+            <small>{attributionText}</small>
           </div>
         })()}
         {(historical || Boolean(item.reviews?.length)) && <div className="notebook-practice-jumps">
@@ -598,17 +606,26 @@ function RoutineMetadata({ item, onSaved }) {
 export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const replayRef = useRef(null)
-  const [visited, setVisited] = useState([])
-  const [replays, setReplays] = useState({})
-  const [reordering, setReordering] = useState(false)
-  const [reorderError, setReorderError] = useState('')
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
   const route = Math.min(cursor.route, routes.length - 1)
+  const match = cursor.tab === 'round'
+  const [slotState, setSlotState] = useState(() => ({
+    itemId: item.id,
+    ...createPracticeSlots(routes.length, match ? route : null),
+  }))
+  const [reordering, setReordering] = useState(false)
+  const [reorderError, setReorderError] = useState('')
+  const normalizedSlots = useMemo(() => {
+    const base = slotState.itemId === item.id
+      ? reconcilePracticeSlots(slotState, routes.length)
+      : { itemId: item.id, ...createPracticeSlots(routes.length, match ? route : null) }
+    return match ? markSlotVisited(base, route) : base
+  }, [slotState, item.id, routes.length, match, route])
   const { draft, shots: planned, origin, showRates, rated } = useMemo(() => notebookRoute(item, route), [item, route])
-  const step = Math.min(cursor.step, planned.length - 1),
-    match = cursor.tab === 'round'
-  const practiceRoute = match && visited.includes(cursor.route) ? cursor.route : route
-  const practiceViews = Math.max(routes.length, ...visited.map((index) => index + 1))
+  const step = Math.min(cursor.step, planned.length - 1)
+  const missingRoute = match && cursor.route >= routes.length
+  const practiceRoute = missingRoute ? cursor.route : route
+  const activeSlotId = missingRoute ? null : normalizedSlots.slots[route]
   const latestRound = rated && item.reviews?.find(round => round.rally === rated)
   const headline = formatRoutineHeadline(item)
   const currentRoute = useMemo(() => describeCurrentRoute(item, match ? practiceRoute : route), [item, match, practiceRoute, route])
@@ -618,10 +635,22 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
     choose('route', route, index)
   }
   function selectReplay(i, id) {
-    setReplays(previous => ({ ...previous, [i]: id }))
+    setSlotState(previous => {
+      const base = previous.itemId === item.id
+        ? reconcilePracticeSlots(previous, routes.length)
+        : { itemId: item.id, ...createPracticeSlots(routes.length, i) }
+      return { ...setSlotReplay(base, i, id), itemId: item.id }
+    })
   }
   function choose(tab, nextRoute = tab === 'round' ? practiceRoute : route, nextStep = step) {
-    if (tab === 'round') setVisited((previous) => (previous.includes(nextRoute) ? previous : [...previous, nextRoute]))
+    if (tab === 'round') {
+      setSlotState(previous => {
+        const base = previous.itemId === item.id
+          ? reconcilePracticeSlots(previous, routes.length)
+          : { itemId: item.id, ...createPracticeSlots(routes.length, nextRoute) }
+        return { ...markSlotVisited(base, nextRoute), itemId: item.id }
+      })
+    }
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
   }
   async function reorderPlan(routeIndex, direction) {
@@ -632,11 +661,21 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
     setReorderError('')
     try {
       const saved = await saveRoutine({ ...item, steps: next.steps })
-      onMetadataSaved(saved)
       const activeIdx = match ? practiceRoute : route
-      let nextCursorRoute = activeIdx
-      if (activeIdx === routeIndex) nextCursorRoute = next.nextRouteIndex
-      else if (activeIdx === next.nextRouteIndex) nextCursorRoute = routeIndex
+      const nextCursorRoute = activeIdx === routeIndex
+        ? next.nextRouteIndex
+        : activeIdx === next.nextRouteIndex
+          ? routeIndex
+          : activeIdx
+      setSlotState(previous => {
+        const base = previous.itemId === item.id
+          ? reconcilePracticeSlots(previous, routes.length)
+          : { itemId: item.id, ...createPracticeSlots(routes.length, match ? activeIdx : null) }
+        const ensured = match ? markSlotVisited(base, activeIdx) : base
+        const swapped = swapPracticeSlots(ensured, routeIndex, next.nextRouteIndex, activeIdx)
+        return { ...swapped.state, itemId: item.id }
+      })
+      onMetadataSaved(saved)
       if (nextCursorRoute !== activeIdx) {
         setCursor({ id: item.id, route: nextCursorRoute, step, tab: cursor.tab })
       }
@@ -727,10 +766,11 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
         />
         {item.note && <p className="notebook-routine-note">{item.note}</p>}
       </div>}
-      {Array.from({ length: practiceViews }, (_, i) => {
-        if (!visited.includes(i) && !(match && practiceRoute === i)) return null
+      {missingRoute && <p role="status">这条线路已移除，请选择其他线路。</p>}
+      {normalizedSlots.slots.map((slotId, i) => {
+        if (!normalizedSlots.visited.includes(slotId) && !(match && activeSlotId === slotId)) return null
         return (
-          <div key={i} hidden={!match || practiceRoute !== i}>
+          <div key={slotId} hidden={!match || activeSlotId !== slotId}>
             <PracticeView
               item={item}
               draft={i === route ? draft : routes[i] ? fromRoutine(item, i) : undefined}
@@ -738,8 +778,8 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
               focusStep={cursor.step}
               onFocus={(n) => choose('round', i, n)}
               onSaved={onSaved}
-              visible={match && practiceRoute === i}
-              replay={replays[i]}
+              visible={match && activeSlotId === slotId}
+              replay={normalizedSlots.replays[slotId]}
               onReplay={id => selectReplay(i, id)}
             />
           </div>

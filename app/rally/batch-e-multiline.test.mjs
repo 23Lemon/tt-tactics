@@ -14,6 +14,7 @@ import {
 import {
   latestRatedRally,
   matchReviewRouteIndex,
+  resolveReviewRouteMatch,
   reviewMatchesRoute,
   validateRoundReview,
 } from '../../lib/table-tennis/round-review.mjs'
@@ -21,13 +22,16 @@ import {
   addIncomingBranch,
   addResponseRoute,
   appendStep,
+  boardCount,
   buildRoutineSteps,
   chooseStroke,
   createDraft,
   describeCurrentRoute,
+  finalShotRoutes,
   fromRoutine,
   getStatus,
   getSuggestions,
+  goTo,
   groupRoutineRoutes,
   removeRouteAt,
   reorderRouteInGroup,
@@ -39,6 +43,13 @@ import {
   toRoutinePayload,
   updateServe,
 } from './rally-domain.mjs'
+import {
+  createPracticeSlots,
+  markSlotVisited,
+  reconcilePracticeSlots,
+  setSlotReplay,
+  swapPracticeSlots,
+} from './practice-slots.mjs'
 
 function baseServeDraft(serve = { family: 'hook', spin: 'sideUnder', zone: 'mid-short' }) {
   return updateServe(createDraft('serve'), serve)
@@ -390,4 +401,268 @@ test('上限扩展至 24 条线路，超过原 8 条限制仍可校验、单条�
   assert.equal(importedLib.length, 1)
   assert.equal(importedLib[0].title, '十线路多方案套路')
   assert.deepEqual(importedLib[0].steps, payload.steps)
+})
+
+test('E-FIX-02：末板可见列表排序与完整列表保持一致（夹心长线不被错移）', () => {
+  let draft = baseServeDraft()
+  const rec = getSuggestions(draft, 1)[0]
+  draft = chooseStroke(draft, 1, rec)
+  const thirds = getSuggestions(draft, 2)
+  assert.ok(thirds.length >= 3, `need >= 3 third-board options, got ${thirds.length}`)
+
+  // Route 0 (A): 3 boards
+  draft = chooseStroke(draft, 2, thirds[0])
+  // Route 1 (B): 4 boards (with continuation)
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 2, thirds[1])
+  draft = appendStep(draft)
+  const opp4 = getSuggestions(draft, 3)[0]
+  assert.ok(opp4, 'need legal 4th-board opponent reply')
+  draft = chooseStroke(draft, 3, opp4)
+  // Route 2 (C): 3 boards
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 2, thirds[2])
+
+  // Switch to board 3 on route C (index 2); visible finalShotRoutes should only be [A (0), C (2)]
+  draft = goTo(draft, 2)
+  const visible = finalShotRoutes(draft, 2)
+  assert.deepEqual(visible.map(r => r.route), [0, 2])
+
+  const beforeOrder = routeTails(draft).map(t => `${t[1].tech}:${t.length}`)
+  // Reorder C up within visible finalShotRoutes -> full order must become C, B, A (visible: C, A)
+  const moved = reorderRouteInGroup(draft, 2, 'up', { eligibleRoutes: visible.map(r => r.route) })
+  const afterOrder = routeTails(moved).map(t => `${t[1].tech}:${t.length}`)
+  assert.deepEqual(afterOrder, [beforeOrder[2], beforeOrder[1], beforeOrder[0]])
+  assert.equal(moved.routeIndex, 0, 'cursor should follow C to slot 0')
+  assert.deepEqual(finalShotRoutes(moved, 2).map(r => r.route), [0, 2])
+})
+
+test('E-FIX-03：存在未完成加一板续板时，删除其他线路不取消当前 pendingStep', () => {
+  let draft = baseServeDraft()
+  const rec = getSuggestions(draft, 1)[0]
+  draft = chooseStroke(draft, 1, rec)
+  const thirds = getSuggestions(draft, 2)
+  assert.ok(thirds.length >= 2)
+  // Route 0 (A) and Route 1 (B)
+  draft = chooseStroke(draft, 2, thirds[0])
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 2, thirds[1])
+  assert.equal(draft.routeIndex, 1)
+
+  // Click "加一板" on route B
+  draft = appendStep(draft)
+  assert.equal(draft.active, 3)
+  assert.equal(boardCount(draft), 4)
+  assert.equal(draft.pendingStep, true)
+  assert.equal(getStatus(draft).complete, false)
+
+  // Delete route A (non-current route 0)
+  const afterDeleteOther = removeRouteAt(draft, 0)
+  assert.equal(afterDeleteOther.routeIndex, 0)
+  assert.equal(afterDeleteOther.active, 3)
+  assert.equal(boardCount(afterDeleteOther), 4)
+  assert.equal(afterDeleteOther.pendingStep, true)
+  assert.equal(getStatus(afterDeleteOther).complete, false)
+  assert.equal(afterDeleteOther.steps[2].tech, thirds[1].tech)
+
+  // Deleting the current route while pendingStep=true switches cleanly to remaining route
+  const afterDeleteCurrent = removeRouteAt(draft, 1)
+  assert.equal(afterDeleteCurrent.routeIndex, 0)
+  assert.equal(afterDeleteCurrent.pendingStep, false)
+  assert.equal(getStatus(afterDeleteCurrent).complete, true)
+})
+
+test('E-FIX-04：重复线路排序后与旧版无快照复盘的归属判定在所有视图保持一致', () => {
+  let draft = baseServeDraft()
+  const rec = getSuggestions(draft, 1)[0]
+  draft = chooseStroke(draft, 1, rec)
+  const thirds = getSuggestions(draft, 2)
+  assert.ok(thirds.length >= 2)
+
+  // Build 3 routes: A (slot 0), A' (slot 1, identical to A), B (slot 2)
+  const serve = draft.steps[0]
+  const tailA = [{ tech: rec.tech, zone: rec.zone }, { tech: thirds[0].tech, zone: thirds[0].zone }]
+  const tailB = [{ tech: rec.tech, zone: rec.zone }, { tech: thirds[1].tech, zone: thirds[1].zone }]
+  const stepsBefore = [{ ...serve, alternatives: [tailA, tailB] }, ...tailA]
+  const planA = [serve, ...tailA]
+
+  const reviewOnAPrime = validateRoundReview({
+    id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    recordedAt: 3000,
+    entries: [],
+    summary: '重复线路 A 撇的实战',
+    rally: {
+      mode: 'serve',
+      myHand: 'right',
+      hand: 'right',
+      route: 1,
+      plan: planA,
+      shots: [{ estimatedRate: 90 }, { estimatedRate: 80 }, { estimatedRate: 72 }],
+    },
+  })
+  assert.ok(reviewOnAPrime)
+
+  const itemBefore = {
+    mode: 'serve',
+    myHand: 'right',
+    hand: 'right',
+    steps: stepsBefore,
+    reviews: [reviewOnAPrime],
+  }
+  assert.equal(resolveReviewRouteMatch(itemBefore, reviewOnAPrime.rally).status, 'matched')
+  assert.equal(matchReviewRouteIndex(itemBefore, reviewOnAPrime.rally), 1)
+  assert.equal(latestRatedRally(itemBefore, 0, planA), null)
+  assert.equal(latestRatedRally(itemBefore, 1, planA), reviewOnAPrime.rally)
+
+  // Swap A' (slot 1) down with B (slot 2) -> order becomes A (0), B (1), A' (2)
+  const swapped = reorderRoutineSteps(itemBefore, 1, 'down')
+  assert.ok(swapped)
+  const itemAfter = { ...itemBefore, steps: swapped.steps }
+
+  // Now rally.route=1 points to B, while matching indices are [0, 2] -> MUST be ambiguous, never guess slot 0!
+  const matchAfter = resolveReviewRouteMatch(itemAfter, reviewOnAPrime.rally)
+  assert.equal(matchAfter.status, 'ambiguous')
+  assert.equal(matchAfter.routeIndex, -1)
+  assert.equal(matchReviewRouteIndex(itemAfter, reviewOnAPrime.rally), -1)
+  assert.equal(reviewMatchesRoute(itemAfter, reviewOnAPrime, 0), false)
+  assert.equal(reviewMatchesRoute(itemAfter, reviewOnAPrime, 1), false)
+  assert.equal(reviewMatchesRoute(itemAfter, reviewOnAPrime, 2), false)
+  assert.equal(latestRatedRally(itemAfter, 0, planA), null)
+  assert.equal(latestRatedRally(itemAfter, 1, [serve, ...tailB]), null)
+  assert.equal(latestRatedRally(itemAfter, 2, planA), null)
+
+  // Legacy v4 round (no rally.plan) on multi-route routine is marked legacy (not definite match)
+  const legacyReview = validateRoundReview({
+    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    recordedAt: 4000,
+    entries: [],
+    summary: '旧版无计划快照',
+    rally: {
+      mode: 'serve',
+      myHand: 'right',
+      hand: 'right',
+      route: 0,
+      shots: [null, { label: '搓长' }],
+    },
+  })
+  const legacyMatch = resolveReviewRouteMatch(itemAfter, legacyReview.rally)
+  assert.equal(legacyMatch.status, 'legacy')
+  assert.equal(legacyMatch.routeIndex, -1)
+  assert.equal(matchReviewRouteIndex(itemAfter, legacyReview.rally), -1)
+  assert.equal(reviewMatchesRoute(itemAfter, legacyReview, 0), false)
+
+  // Single-route routine with legacy v4 round at route 0 still matches route 0
+  const singleItem = { mode: 'serve', myHand: 'right', hand: 'right', steps: planA, reviews: [legacyReview] }
+  assert.equal(resolveReviewRouteMatch(singleItem, legacyReview.rally).status, 'matched')
+  assert.equal(matchReviewRouteIndex(singleItem, legacyReview.rally), 0)
+})
+
+test('24 条线路真实满容量保存/导入、第 25 条拒绝及 64 KB UTF-8 字节上限边界', () => {
+  let draft = baseServeDraft()
+  const recOpts = getSuggestions(draft, 1)
+  const legalTails = []
+  for (const rec of recOpts) {
+    const probe = chooseStroke(baseServeDraft(), 1, rec)
+    const thirds = getSuggestions(probe, 2)
+    for (const third of thirds) {
+      legalTails.push([
+        { tech: rec.tech, zone: rec.zone },
+        { tech: third.tech, zone: third.zone },
+      ])
+    }
+  }
+  assert.ok(legalTails.length >= MAX_SERVE_ROUTES, `need >= 24 legal tails, got ${legalTails.length}`)
+
+  const serve = draft.steps[0]
+  const steps24 = [{ ...serve, alternatives: legalTails.slice(1, 24) }, ...legalTails[0]]
+  assert.ok(validateSteps('serve', steps24), '24 legal routes must validate')
+
+  const steps25 = [{ ...serve, alternatives: legalTails.slice(1, 25) }, ...legalTails[0]]
+  assert.equal(validateSteps('serve', steps25), null, '25th route must be rejected')
+
+  const payload24 = {
+    mode: 'serve',
+    myHand: 'right',
+    hand: 'right',
+    title: '满载二十四线路测试套路',
+    note: '注'.repeat(500),
+    category: '勾手发球',
+    status: 'using',
+    steps: steps24,
+  }
+  const exported24 = exportRoutine(payload24, true)
+  const utf8Bytes24 = new TextEncoder().encode(exported24).length
+  assert.ok(utf8Bytes24 <= 65_536, `24-route export (${utf8Bytes24} bytes) must fit within 64 KB`)
+  const imported24 = importRoutine(exported24)
+  assert.equal(routineRoutes(imported24.steps).length, 24)
+
+  // Multi-byte UTF-8 > 64 KB bytes must be rejected even if UTF-16 string length < 65,536
+  const multibyteOver = JSON.stringify({
+    format: 'tt-tactics/routine',
+    version: 2,
+    routine: { ...payload24, note: '汉'.repeat(22_000) },
+  })
+  assert.ok(multibyteOver.length < 65_536, 'UTF-16 length is under 65536')
+  assert.ok(new TextEncoder().encode(multibyteOver).length > 65_536, 'UTF-8 byte length exceeds 65536')
+  assert.throws(() => importRoutine(multibyteOver), /64 KB/)
+})
+
+test('E-FIX-01：实战草稿与历史回看使用稳定槽位身份，直达记实战与双草稿互换均不丢失不串线', () => {
+  let state = createPracticeSlots(2, 0)
+  const slotA = state.slots[0]
+  const slotB = state.slots[1]
+  assert.deepEqual(state.visited, [slotA], 'direct practice entry marks initial route visited immediately')
+
+  state = setSlotReplay(state, 0, 'round-a')
+  const swapped1 = swapPracticeSlots(state, 0, 1, 0)
+  assert.equal(swapped1.nextActiveRoute, 1, 'active cursor follows A to index 1')
+  assert.deepEqual(swapped1.state.slots, [slotB, slotA], 'slotA moved to index 1, slotB moved to index 0')
+  assert.equal(swapped1.state.visited.includes(slotA), true, 'slotA stays mounted so unsaved draft never vanishes')
+  assert.equal(swapped1.state.replays[slotA], 'round-a', 'historical replay stays bound to slotA')
+  assert.equal(swapped1.state.replays[slotB], undefined, 'slotB does not inherit slotA replay')
+
+  let both = markSlotVisited(swapped1.state, 0)
+  both = setSlotReplay(both, 0, 'round-b')
+  const swapped2 = swapPracticeSlots(both, 1, 0, 1)
+  assert.equal(swapped2.nextActiveRoute, 0)
+  assert.deepEqual(swapped2.state.slots, [slotA, slotB])
+  assert.equal(swapped2.state.replays[slotA], 'round-a')
+  assert.equal(swapped2.state.replays[slotB], 'round-b')
+
+  const grown = reconcilePracticeSlots(swapped2.state, 3)
+  assert.equal(grown.slots.length, 3)
+  assert.equal(grown.slots[0], slotA)
+  assert.equal(grown.slots[1], slotB)
+  const shrunk = reconcilePracticeSlots(grown, 1)
+  assert.deepEqual(shrunk.slots, [slotA])
+  assert.deepEqual(shrunk.visited, [slotA])
+  assert.deepEqual(shrunk.replays, { [slotA]: 'round-a' })
+})
+
+test('E-FIX-02（我接发模式第四板）：4板/5板/4板夹心结构可见排序一致', () => {
+  let draft = updateServe(createDraft('receive'), { family: 'hook', spin: 'sideUnder', zone: 'fh-short' })
+  const myRec = getSuggestions(draft, 1)[0]
+  draft = chooseStroke(draft, 1, myRec)
+  const oppThird = getSuggestions(draft, 2)[0]
+  draft = chooseStroke(draft, 2, oppThird)
+  const fourths = getSuggestions(draft, 3)
+  assert.ok(fourths.length >= 3, `need >= 3 fourth-board options, got ${fourths.length}`)
+
+  draft = chooseStroke(draft, 3, fourths[0])
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 3, fourths[1])
+  draft = appendStep(draft)
+  const oppFifth = getSuggestions(draft, 4)[0]
+  assert.ok(oppFifth, 'need legal 5th-board opponent reply')
+  draft = chooseStroke(draft, 4, oppFifth)
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 3, fourths[2])
+
+  draft = goTo(draft, 3)
+  const visible = finalShotRoutes(draft, 3)
+  assert.deepEqual(visible.map(r => r.route), [0, 2])
+  const before = routeTails(draft).map(t => `${t[2].tech}:${t.length}`)
+  const moved = reorderRouteInGroup(draft, 2, 'up', { eligibleRoutes: visible.map(r => r.route) })
+  assert.deepEqual(routeTails(moved).map(t => `${t[2].tech}:${t.length}`), [before[2], before[1], before[0]])
+  assert.equal(moved.routeIndex, 0)
 })

@@ -12,7 +12,7 @@ import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ONBOARDING_EXAMPLES, buildVerifiedExampleDraft } from './onboarding-examples.mjs'
 import { ExamplesModal, OnboardingGuideModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
@@ -293,6 +293,14 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
   const actor = actorAt(draft, draft.active)
   const label = item => playLabel(item.shot, actor, draft)
   const showPriority = routes.length > 1
+  const eligibleRoutes = routes.map(item => item.route)
+  const primaryGroupRoute = useMemo(() => {
+    if (!draft.steps[0] || !routes.length) return -1
+    const allRoutes = routeTails(draft).map(tail => [draft.steps[0], ...tail])
+    const groups = groupRoutineRoutes(draft, allRoutes)
+    const group = groups.find(g => g.items.some(entry => entry.routeIndex === routes[0].route))
+    return group?.items[0]?.routeIndex ?? -1
+  }, [draft, routes])
   return <section className="rally-selected-routes" aria-label="已选应对方案">
     <div className="rally-selected-routes-head">
       <h2 className="rally-route-heading">已选方案（{routes.length}）</h2>
@@ -300,21 +308,22 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
     </div>
     {routes.map((item, idx) => {
       const current = item.route === active
+      const isPrimary = showPriority && item.route === primaryGroupRoute
       return <div key={item.route} className="rally-option-row" data-current={current}>
         <button type="button" className="rally-option" aria-current={current || undefined}
           onClick={() => onChoose({ tech: item.shot.tech }, item.route)}>
           <span className="rally-option-headline">
-            {showPriority && <span className="route-plan-rank" data-primary={idx === 0 ? 'true' : undefined}>{idx + 1}</span>}
+            {showPriority && <span className="route-plan-rank" data-primary={isPrimary ? 'true' : undefined}>{idx + 1}</span>}
             <strong>{label(item)}</strong>
-            {showPriority && idx === 0 && <span className="route-plan-tag is-primary">首选</span>}
+            {isPrimary && <span className="route-plan-tag is-primary">首选</span>}
             {current && <span className="rally-state-pill is-editing">编辑中</span>}
           </span>
         </button>
         {showPriority && onReorder && <div className="rally-selected-priority">
           <button type="button" className="route-plan-icon-btn" aria-label={`提高优先级：${label(item)}`} title="提高优先级"
-            disabled={idx === 0} onClick={() => onReorder(item.route, 'up')}><ArrowUp size={15} aria-hidden="true"/></button>
+            disabled={idx === 0} onClick={() => onReorder(item.route, 'up', eligibleRoutes)}><ArrowUp size={15} aria-hidden="true"/></button>
           <button type="button" className="route-plan-icon-btn" aria-label={`降低优先级：${label(item)}`} title="降低优先级"
-            disabled={idx === routes.length - 1} onClick={() => onReorder(item.route, 'down')}><ArrowDown size={15} aria-hidden="true"/></button>
+            disabled={idx === routes.length - 1} onClick={() => onReorder(item.route, 'down', eligibleRoutes)}><ArrowDown size={15} aria-hidden="true"/></button>
         </div>}
         <button type="button" className="rally-route-menu" aria-label={`管理方案：${label(item)}`}
           aria-haspopup="dialog" onClick={() => setMenu(item)}><MoreHorizontal size={19}/></button>
@@ -1170,14 +1179,17 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     setServePart(null)
   }
 
-  function reorderDraftRoute(routeIndex, direction) {
-    update(value => reorderRouteInGroup(value, routeIndex, direction))
+  function reorderDraftRoute(routeIndex, direction, eligibleRoutes) {
+    update(value => reorderRouteInGroup(value, routeIndex, direction, eligibleRoutes ? { eligibleRoutes } : undefined))
   }
 
   function removeDraftRoute(routeIndex) {
     const targetTail = tails[routeIndex]
     if (targetTail?.length && !window.confirm('从这条套路移除这条方案？')) return
-    update(value => removeRouteAt(value, routeIndex))
+    const snap = { mode, draft, isExample: Boolean(exampleSession) }
+    setUndoSnapshot(snap)
+    update(value => removeRouteAt(value, routeIndex), { keepToast: true, keepUndo: true })
+    showToast('已移除方案', [{ label: '撤销', onClick: () => restoreUndo(snap) }])
   }
 
   function saveRoutes() {

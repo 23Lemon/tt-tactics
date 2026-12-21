@@ -6,7 +6,7 @@ import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/r
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
 import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
-import { describeCurrentRoute, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
+import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
 
 export const TRACKS = {
   serve: ['我的发球', '对手接发', '我的第三板'],
@@ -467,22 +467,17 @@ export function removeRouteAt(draft, routeIndex) {
   if (!draft.steps[0] || tails.length < 2 || routeIndex < 0 || routeIndex >= tails.length) return draft
   if (routeIndex === draft.routeIndex) return removeRoute(draft)
   const next = draft.routeIndex > routeIndex ? draft.routeIndex - 1 : draft.routeIndex
-  return removeTail(draft, tails, routeIndex, next, draft.active)
+  return removeTail(draft, tails, routeIndex, next, draft.active, { preservePending: true })
 }
 
-export function reorderRouteInGroup(draft, routeIndex, direction) {
+export function reorderRouteInGroup(draft, routeIndex, direction, options) {
   const tails = routeTails(draft)
   if (!draft.steps[0] || tails.length < 2 || !['up', 'down'].includes(direction)) return draft
   const routes = tails.map(tail => [draft.steps[0], ...tail])
-  const groups = groupRoutineRoutes(draft, routes)
-  const group = groups.find(g => g.items.some(entry => entry.routeIndex === routeIndex))
-  if (!group || group.items.length < 2) return draft
-  const pos = group.items.findIndex(entry => entry.routeIndex === routeIndex)
-  const targetPos = direction === 'up' ? pos - 1 : pos + 1
-  if (targetPos < 0 || targetPos >= group.items.length) return draft
+  const swap = findReorderSwap(draft, routes, routeIndex, direction, options)
+  if (!swap) return draft
 
-  const fromSlot = group.items[pos].routeIndex
-  const toSlot = group.items[targetPos].routeIndex
+  const { fromSlot, toSlot } = swap
   const nextTails = [...tails]
   ;[nextTails[fromSlot], nextTails[toSlot]] = [nextTails[toSlot], nextTails[fromSlot]]
 
@@ -500,12 +495,13 @@ export function reorderRouteInGroup(draft, routeIndex, direction) {
   return { ...next, pendingStep: draft.pendingStep }
 }
 
-function removeTail(draft, tails, removed, next, active) {
+function removeTail(draft, tails, removed, next, active, { preservePending = false } = {}) {
   const branchPlan = draft.branchPlan
   tails.splice(removed, 1)
   const plan = !branchPlan || branchPlan.route === removed ? null :
     { ...branchPlan, route: branchPlan.route - Number(branchPlan.route > removed) }
-  return selectTail({ ...draft, branchPlan: plan }, tails, next, active)
+  const result = selectTail({ ...draft, branchPlan: plan }, tails, next, active)
+  return preservePending ? { ...result, pendingStep: draft.pendingStep } : result
 }
 
 // Identify each route by the first shot that distinguishes it from its closest peer.
@@ -567,7 +563,9 @@ export function cancelFinalShot(draft, route) {
   const keep = draft.routeIndex !== route ? draft.routeIndex :
     peers.find(item => item.route > route)?.route ?? peers.at(-1)?.route ?? (route ? route - 1 : route + 1)
   const next = keep > route ? keep - 1 : keep
-  return removeTail(draft, tails, route, next, Math.min(draft.active, tails[keep].length))
+  return removeTail(draft, tails, route, next, Math.min(draft.active, tails[keep].length), {
+    preservePending: route !== draft.routeIndex,
+  })
 }
 
 export function removeRoute(draft) {

@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, shotActor, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
-import { matchReviewRouteIndex, maxSummaryLength, readReviewEntry, reviewKinds, reviewMatchesRoute, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
+import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewMatchesRoute, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 
@@ -517,10 +517,16 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
 function SavedRound({ item, itemId, round, recent, onSaved, onReplay, selected, showRouteBadge }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
-  const matchedRoute = showRouteBadge && round.rally ? matchReviewRouteIndex(item, round.rally) : -1
-  const routeTag = showRouteBadge && round.rally
-    ? (matchedRoute >= 0 ? ` · 线路 ${matchedRoute + 1}` : " · 原线路")
-    : ""
+  const matchInfo = showRouteBadge && round.rally ? resolveReviewRouteMatch(item, round.rally) : null
+  const routeTag = !matchInfo
+    ? ""
+    : matchInfo.status === "matched"
+      ? ` · 线路 ${matchInfo.routeIndex + 1}`
+      : matchInfo.status === "ambiguous"
+        ? " · 同内容多条线路（归属待确认）"
+        : matchInfo.status === "legacy"
+          ? " · 旧版记录（未锁定线路）"
+          : " · 原线路"
   const session = <><ReviewDate recordedAt={round.recordedAt}/>{routeTag}{round.games ? ` · ${round.games} 局` : ""}</>
   const excerpt = round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>
   const details = <>
