@@ -11,6 +11,7 @@ import SimulatorCourt from './simulator-court.jsx'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { rateColor, rateGradientFor } from './shot-rate.mjs'
+import { acceptExternalNote, beginNoteEdit, buildNoteSavePayload, continueNoteEdit, createNoteDraftState, isNoteDraftDirty, reconcileNoteDraftWithItem, requestCancelNoteEdit, updateNoteDraft } from './note-draft.mjs'
 import { LastReplyRate, QuickLogPanel, ReviewDate, ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
 import RoutinePointEstimate from './routine-point-estimate.jsx'
 
@@ -552,50 +553,40 @@ function PracticeView({ item, routeIndex, draft: currentDraft, focusStep, onFocu
   )
 }
 
-function RoutineNoteCard({ item, onSaved }) {
+function RoutineNoteCard({ item, state, setState, metadataEditing = false, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [savedTip, setSavedTip] = useState('')
   const savedNote = item.note ?? ''
-  const dirty = editing && draft.trim() !== savedNote.trim()
+  const dirty = isNoteDraftDirty(state)
 
   function startEdit() {
-    setDraft(savedNote)
-    setConfirmDiscard(false)
+    if (metadataEditing) return
     setError('')
     setSavedTip('')
-    setEditing(true)
+    setState(beginNoteEdit(item))
   }
 
   function requestCancel() {
-    if (dirty && !confirmDiscard) {
-      setConfirmDiscard(true)
-      return
-    }
-    setConfirmDiscard(false)
     setError('')
-    setEditing(false)
+    setState(prev => requestCancelNoteEdit(reconcileNoteDraftWithItem(prev, item)))
   }
 
-  async function submit(event) {
-    event.preventDefault()
+  async function saveWith({ forceOverwrite = false } = {}) {
     if (busy) return
-    if (draft.length > 1000) {
+    if (state.draft.length > 1000) {
       setError('套路笔记最多 1000 字。')
       return
     }
     setBusy(true)
     setError('')
     try {
-      const saved = await saveRoutine({ ...item, note: draft.trim() })
+      const payload = buildNoteSavePayload(item, state, { forceOverwrite })
+      const saved = await saveRoutine(payload)
       onSaved(saved)
-      setEditing(false)
-      setConfirmDiscard(false)
-      setSavedTip(draft.trim() ? '笔记已保存。' : '已清空笔记。')
+      setState(createNoteDraftState(saved))
+      setSavedTip(payload.note ? '笔记已保存。' : '已清空笔记。')
     } catch (problem) {
       setError(problem.message || '保存笔记失败，请重试。')
     } finally {
@@ -603,12 +594,24 @@ function RoutineNoteCard({ item, onSaved }) {
     }
   }
 
-  if (!editing) {
+  async function submit(event) {
+    event.preventDefault()
+    if (state.externalConflict) return
+    await saveWith({ forceOverwrite: false })
+  }
+
+  if (!state.editing) {
     return (
       <section className="notebook-note-card" aria-label="套路笔记">
         <div className="notebook-note-head">
           <h4>套路笔记</h4>
-          <button type="button" className="routine-text-button" onClick={startEdit}>
+          <button
+            type="button"
+            className="routine-text-button"
+            disabled={metadataEditing}
+            title={metadataEditing ? '请先完成上方名称与状态编辑' : undefined}
+            onClick={startEdit}
+          >
             {savedNote ? '编辑笔记' : '＋ 写笔记'}
           </button>
         </div>
@@ -626,14 +629,13 @@ function RoutineNoteCard({ item, onSaved }) {
     <form className="routine-form notebook-note-card is-editing" onSubmit={submit}>
       <div className="notebook-note-head">
         <h4>编辑套路笔记</h4>
-        <small className="notebook-note-counter">{draft.length} / 1000</small>
+        <small className="notebook-note-counter">{state.draft.length} / 1000</small>
       </div>
       <textarea
         aria-label="套路笔记"
-        value={draft}
+        value={state.draft}
         onChange={event => {
-          setDraft(event.target.value)
-          setConfirmDiscard(false)
+          setState(prev => updateNoteDraft(reconcileNoteDraftWithItem(prev, item), event.target.value))
           setError('')
         }}
         rows={4}
@@ -642,19 +644,28 @@ function RoutineNoteCard({ item, onSaved }) {
         autoFocus
         placeholder="记录对阵某位对手的战术心得、旋转变化或实战注意事项…"
       />
+      {state.externalConflict && (
+        <div className="notebook-discard-guard" role="alert">
+          <span>这条套路的笔记已在另一处更新，你的未保存草稿已保留，避免静默覆盖。</span>
+          <div className="routine-actions">
+            <button type="button" className="routine-button" disabled={busy} onClick={() => { setError(''); setState(acceptExternalNote(item)) }}>载入最新笔记</button>
+            <button type="button" className="routine-button routine-primary" disabled={busy} onClick={() => saveWith({ forceOverwrite: true })}>以当前草稿覆盖保存</button>
+          </div>
+        </div>
+      )}
       {error && <p className="routine-error" role="alert">{error}</p>}
-      {confirmDiscard ? (
+      {state.confirmDiscard ? (
         <div className="notebook-discard-guard" role="alert">
           <span>笔记尚未保存，确定放弃本次修改？</span>
           <div className="routine-actions">
-            <button type="button" className="routine-button" disabled={busy} onClick={() => setConfirmDiscard(false)}>继续编辑</button>
-            <button type="button" className="routine-button routine-danger" disabled={busy} onClick={() => { setEditing(false); setConfirmDiscard(false) }}>放弃修改</button>
+            <button type="button" className="routine-button" disabled={busy} onClick={() => setState(prev => continueNoteEdit(prev))}>继续编辑</button>
+            <button type="button" className="routine-button routine-danger" disabled={busy} onClick={() => { setError(''); setState(createNoteDraftState(item)) }}>放弃修改</button>
           </div>
         </div>
       ) : (
         <div className="routine-actions">
           <button type="button" className="routine-button" disabled={busy} onClick={requestCancel}>取消</button>
-          <button type="submit" className="routine-button routine-primary" disabled={busy || !dirty}>
+          <button type="submit" className="routine-button routine-primary" disabled={busy || !dirty || state.externalConflict}>
             {busy ? '保存中…' : '保存笔记'}
           </button>
         </div>
@@ -663,19 +674,46 @@ function RoutineNoteCard({ item, onSaved }) {
   )
 }
 
-function RoutineMetadata({ item, onSaved }) {
+function RoutineMetadata({ item, noteEditing = false, onEditingChange, onNoteDirtyChange, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [base, setBase] = useState(null)
   const [titleValue, setTitleValue] = useState('')
+  const [noteValue, setNoteValue] = useState('')
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const editing = Boolean(base)
+  const metaNoteDirty = editing && !noteEditing && noteValue.trim() !== (base?.note ?? '').trim()
+
+  useEffect(() => {
+    onEditingChange?.(editing)
+    return () => onEditingChange?.(false)
+  }, [editing, onEditingChange])
+
+  useEffect(() => {
+    onNoteDirtyChange?.(metaNoteDirty)
+    return () => onNoteDirtyChange?.(false)
+  }, [metaNoteDirty, onNoteDirtyChange])
+
   if (!base) return <button type="button" className="routine-text-button" onClick={() => {
     setError('')
+    setConfirmDiscard(false)
     setTitleValue(item.title || '')
+    setNoteValue(item.note || '')
     setBase(item)
-  }}>修改名称、状态与笔记</button>
+  }}>{noteEditing ? '修改名称与状态' : '修改名称、状态与笔记'}</button>
 
   const suggested = suggestRoutineTitle(base)
+
+  function requestClose() {
+    if (metaNoteDirty && !confirmDiscard) {
+      setConfirmDiscard(true)
+      return
+    }
+    setConfirmDiscard(false)
+    setError('')
+    setBase(null)
+  }
 
   async function submit(event) {
     event.preventDefault()
@@ -685,8 +723,10 @@ function RoutineMetadata({ item, onSaved }) {
     if (!title) return setError('请填写套路名称。')
     setBusy(true)
     try {
-      const saved = await saveRoutine({ ...base, title, status: form.get('status'), note: form.get('note') })
+      const nextNote = noteEditing ? (item.note ?? '') : noteValue.trim()
+      const saved = await saveRoutine({ ...base, title, status: form.get('status'), note: nextNote })
       onSaved(saved)
+      setConfirmDiscard(false)
       setBase(null)
     } catch (problem) {
       setError(problem.message)
@@ -710,16 +750,30 @@ function RoutineMetadata({ item, onSaved }) {
     <label className="routine-field">状态<select name="status" defaultValue={base.status} disabled={busy}>
       <option value="using">在用</option><option value="practice">想练</option>
     </select></label>
-    <label className="routine-field">套路笔记<textarea name="note" defaultValue={base.note} rows={3} maxLength={1000} disabled={busy}/></label>
+    {noteEditing ? (
+      <p className="routine-muted">下方正在编辑套路笔记，这里仅保存名称与状态，不会覆盖未保存的笔记草稿。</p>
+    ) : (
+      <label className="routine-field">套路笔记<textarea name="note" value={noteValue} onChange={event => { setNoteValue(event.target.value); setConfirmDiscard(false) }} rows={3} maxLength={1000} disabled={busy}/></label>
+    )}
     {error && <p className="routine-error" role="alert">{error}</p>}
-    <div className="routine-actions">
-      <button type="button" className="routine-button" disabled={busy} onClick={() => setBase(null)}>取消</button>
-      <button className="routine-button routine-primary" disabled={busy}>{busy ? '保存中…' : '保存修改'}</button>
-    </div>
+    {confirmDiscard ? (
+      <div className="notebook-discard-guard" role="alert">
+        <span>笔记尚未保存，确定放弃本次修改？</span>
+        <div className="routine-actions">
+          <button type="button" className="routine-button" disabled={busy} onClick={() => setConfirmDiscard(false)}>继续编辑</button>
+          <button type="button" className="routine-button routine-danger" disabled={busy} onClick={() => { setConfirmDiscard(false); setBase(null) }}>放弃修改</button>
+        </div>
+      </div>
+    ) : (
+      <div className="routine-actions">
+        <button type="button" className="routine-button" disabled={busy} onClick={requestClose}>取消</button>
+        <button className="routine-button routine-primary" disabled={busy}>{busy ? '保存中…' : '保存修改'}</button>
+      </div>
+    )}
   </form>
 }
 
-export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved }) {
+export default function NotebookDetail({ item, onMetadataSaved, cursor, setCursor, onEdit, onAction, onSaved, onUnsavedNoteChange }) {
   const { saveRoutine } = useRoutineStorage()
   const replayRef = useRef(null)
   const routes = useMemo(() => routineRoutes(item.steps), [item.steps])
@@ -736,6 +790,16 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
   })
   const [reordering, setReordering] = useState(false)
   const [reorderError, setReorderError] = useState('')
+  const [noteDraft, setNoteDraft] = useState(() => createNoteDraftState(item))
+  const [metadataEditing, setMetadataEditing] = useState(false)
+  const [metadataNoteDirty, setMetadataNoteDirty] = useState(false)
+  const effectiveNoteDraft = useMemo(() => reconcileNoteDraftWithItem(noteDraft, item), [noteDraft, item])
+  const noteDirty = isNoteDraftDirty(effectiveNoteDraft)
+  const hasUnsavedNote = noteDirty || metadataNoteDirty
+  useEffect(() => {
+    onUnsavedNoteChange?.(hasUnsavedNote)
+    return () => onUnsavedNoteChange?.(false)
+  }, [hasUnsavedNote, onUnsavedNoteChange])
   const normalizedSlots = useMemo(() => {
     if (slotState.itemId !== item.id) {
       const fresh = createPracticeSlots(routeKeys, match ? rawRoute : null)
@@ -860,7 +924,13 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           </div>
         </div>
       </div>
-      <RoutineMetadata item={item} onSaved={onMetadataSaved}/>
+      <RoutineMetadata
+        item={item}
+        noteEditing={effectiveNoteDraft.editing}
+        onEditingChange={setMetadataEditing}
+        onNoteDirtyChange={setMetadataNoteDirty}
+        onSaved={onMetadataSaved}
+      />
       <div className="notebook-detail-actions">
         <button type="button" className="routine-button routine-primary" onClick={() => onEdit(route, step)}>编辑套路</button>
         <button type="button" className="routine-button" onClick={() => onAction('share', route, step)}><Share2 size={15} aria-hidden="true"/>分享</button>
@@ -874,7 +944,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
       </div>
       <div className="notebook-tabs" role="group" aria-label="笔记本页签">
         <button type="button" aria-pressed={!match} onClick={() => choose('route')}>
-          套路
+          套路{match && noteDirty ? ' · 未保存笔记' : ''}
         </button>
         <button type="button" aria-pressed={match} onClick={() => choose('round')}>
           实战
@@ -926,7 +996,14 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           onSelect={selectPlanStep}
           showRates={showRates}
         />
-        <RoutineNoteCard key={item.id} item={item} onSaved={onMetadataSaved} />
+        <RoutineNoteCard
+          key={item.id}
+          item={item}
+          state={effectiveNoteDraft}
+          setState={setNoteDraft}
+          metadataEditing={metadataEditing}
+          onSaved={onMetadataSaved}
+        />
       </div>}
       {missingRoute && !orphanEntry && <p role="status">这条线路已移除，请选择其他线路。</p>}
       {practiceEntries.map(({ slotId, routeIndex, orphaned }) => (

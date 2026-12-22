@@ -298,6 +298,8 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
   const [organizing, setOrganizing] = useState(false)
   const organizeButton = useRef(null)
   const [backupError, setBackupError] = useState("")
+  const [unsavedNote, setUnsavedNote] = useState(false)
+  const [pendingNav, setPendingNav] = useState(null)
   const sequence = useRef(0)
   const reload = useCallback(async () => {
     const current = ++sequence.current
@@ -314,10 +316,32 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     const unsubscribe = subscribeRoutines(refresh)
     return () => { watching = false; unsubscribe() }
   }, [view, reload, subscribeRoutines])
-  function closeLibrary() {
+  useEffect(() => {
+    if (!view || !unsavedNote) return
+    function onBeforeUnload(event) {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [view, unsavedNote])
+  function guardNoteExit(label, run) {
+    if (!unsavedNote) {
+      setPendingNav(null)
+      run()
+      return
+    }
+    setPendingNav({ label, run })
+  }
+  function doCloseLibrary() {
+    setPendingNav(null)
+    setUnsavedNote(false)
     setSwipedId(null)
     setSelection(null); setNewCategory("")
     setOverlay(null); setFeedback(""); setBackupError(""); onClose()
+  }
+  function closeLibrary() {
+    guardNoteExit("关闭套路笔记本", doCloseLibrary)
   }
   const categories = useMemo(() => [...new Set(records.map(item => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh")), [records])
   const filtered = useMemo(() => {
@@ -337,11 +361,15 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     })
   }
   function toggleOrganizer() {
-    setCursor(null)
-    setFeedback("")
-    setBackupError("")
-    setNewCategory("")
-    setSelection(previous => previous ? null : new Set())
+    const run = () => {
+      setCursor(null)
+      setFeedback("")
+      setBackupError("")
+      setNewCategory("")
+      setSelection(previous => previous ? null : new Set())
+    }
+    if (selected) guardNoteExit("整理套路", run)
+    else run()
   }
   async function applyCategory(value) {
     if (!selectedItems.length || organizing) return
@@ -367,7 +395,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     } finally { setOrganizing(false) }
   }
   const selected = cursor && records.find(item=>item.id===cursor.id)
-  function selectItem(item) {
+  function doSelectItem(item) {
     setSwipedId(null)
     const dialog = directory.current?.closest("dialog")
     const scroller = directory.current?.closest(".notebook-spread") ?? dialog
@@ -375,7 +403,14 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     setCursor({ id: item.id, route: 0, step: 0, tab: "route" })
     requestAnimationFrame(() => { if (scroller) scroller.scrollTop = 0; dialog?.querySelector(".notebook-return")?.focus({ preventScroll: true }) })
   }
-  function backToDirectory() {
+  function selectItem(item) {
+    if (selected && selected.id !== item.id) {
+      guardNoteExit("切换到其他套路", () => doSelectItem(item))
+    } else {
+      doSelectItem(item)
+    }
+  }
+  function doBackToDirectory() {
     setCursor(null)
     requestAnimationFrame(() => {
       const row = [...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n => n.dataset.routineId === listPosition.current?.id)
@@ -384,6 +419,9 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
       const scroller = directory.current?.closest(".notebook-spread") ?? dialog
       if (scroller) scroller.scrollTop = listPosition.current?.top || 0
     })
+  }
+  function backToDirectory() {
+    guardNoteExit("返回套路目录", doBackToDirectory)
   }
   if (!view) return null
   function saved(item) {
@@ -412,6 +450,23 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
   }
   return <>
     <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
+      {pendingNav && (
+        <div className="notebook-nav-guard" role="alert">
+          <span>套路笔记尚未保存，确定放弃修改并{pendingNav.label}？</span>
+          <div className="routine-actions">
+            <button type="button" className="routine-button" onClick={() => {
+              setPendingNav(null)
+              if (cursor?.tab === "round") setCursor({ ...cursor, tab: "route" })
+            }}>继续编辑笔记</button>
+            <button type="button" className="routine-button routine-danger" onClick={() => {
+              const action = pendingNav.run
+              setPendingNav(null)
+              setUnsavedNote(false)
+              action()
+            }}>放弃修改并继续</button>
+          </div>
+        </div>
+      )}
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
           <p className="routine-muted">{storageCopy?.libraryHint ?? (accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。")}</p>
@@ -479,11 +534,16 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
                 revealed={swipedId === item.id} onReveal={open => setSwipedId(open ? item.id : null)}
                 onOpen={() => selectItem(item)} onDelete={() => { setSwipedId(null); setOverlay({type:"delete",item}) }}/>)}</section>
           })}
-          <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
+          <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>guardNoteExit("新建套路", ()=>onNew(mode))}><Plus size={17}/>新建套路</button>
         </section>
         {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
+          onUnsavedNoteChange={setUnsavedNote}
           onMetadataSaved={record => setRecords(previous => previous.map(r => r.id === record.id ? { ...r, ...record, reviews: r.reviews } : r))}
-          onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex,step)=>setOverlay({type,item:selected,routeIndex,step})}
+          onEdit={(route,step)=>guardNoteExit("进入编辑套路", ()=>onOpen(selected,route,step))}
+          onAction={(type,routeIndex,step)=>{
+            if (type === "delete") guardNoteExit("删除套路", ()=>setOverlay({type,item:selected,routeIndex,step}))
+            else setOverlay({type,item:selected,routeIndex,step})
+          }}
           onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>
     </Modal>

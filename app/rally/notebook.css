@@ -111,6 +111,8 @@
   background: var(--book-paper);
 }
 .notebook-filters {
+  position: relative;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--book-rule);
   margin-top: 5px;
 }
@@ -1390,7 +1392,7 @@
 
 /* Searchable category filter dropdown */
 .cat-filter-wrap {
-  position: relative;
+  position: static;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1401,7 +1403,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 240px;
+  min-width: 0;
+  max-width: min(240px, 100%);
   min-height: 40px;
   padding: 6px 10px;
   border: 1px solid var(--book-rule);
@@ -1411,11 +1414,15 @@
   font-size: 13.5px;
   cursor: pointer;
 }
+.cat-filter-trigger svg {
+  flex: none;
+}
 .cat-filter-trigger[aria-expanded='true'] {
   border-color: var(--book-action);
   background: var(--book-selected);
 }
 .cat-filter-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1430,16 +1437,28 @@
 .cat-filter-panel {
   position: absolute;
   z-index: 30;
+  left: 0;
   right: 0;
   top: calc(100% + 4px);
-  width: min(320px, calc(100vw - 32px));
-  display: grid;
+  width: auto;
+  max-width: 100%;
+  max-height: min(calc(var(--routine-viewport-height, 100dvh) - 180px), 440px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   gap: 6px;
   padding: 8px;
   border: 1px solid var(--book-rule);
   border-radius: 10px;
   background: var(--book-paper);
   box-shadow: 0 10px 28px rgba(17, 35, 28, 0.16);
+}
+@media (min-width: 640px) {
+  .cat-filter-panel {
+    left: auto;
+    right: 0;
+    width: min(320px, 100%);
+  }
 }
 .cat-panel-search {
   display: flex;
@@ -1484,6 +1503,8 @@
   border-bottom: 1px solid var(--book-rule);
 }
 .cat-panel-list-wrap {
+  flex: 1 1 auto;
+  min-height: 96px;
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1635,12 +1656,29 @@
   color: #7d251e;
   font-size: 13px;
 }
+.notebook-nav-guard {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  background: #fdf2f0;
+  border-bottom: 1px solid #e7b9b3;
+  color: #7d251e;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.notebook-nav-guard .routine-actions {
+  margin: 0;
+}
 @media (max-width: 520px) {
-  .cat-filter-panel {
-    left: 0;
-    right: auto;
+  .cat-filter-wrap {
+    flex: 1 1 auto;
+    justify-content: flex-end;
   }
   .cat-filter-trigger {
-    max-width: 190px;
+    max-width: 100%;
   }
 }
