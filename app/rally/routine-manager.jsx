@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { ArrowLeft, Bookmark, Copy, Download, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
+import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
 import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
+import { CategoryFilterMenu, CategoryManageContent, CategoryPicker } from "./category-picker.jsx"
+import { validateCategoryName } from "./category-utils.mjs"
 import RoutineCardPreview from "../routine-card.jsx"
 import NotebookDetail, { NotebookDirectoryRow, NotebookMenu, NotebookSummary } from "./notebook-detail.jsx"
 import RoutineImportForm from "../routine-import.jsx"
@@ -123,16 +125,11 @@ function RouteSummary({ item, onRoute }) {
   </div>}</>
 }
 
-function CategoryField({ value, onChange, categories, disabled = false }) {
-  const id = useId()
-  return <label className="routine-field"><span>分类</span><input aria-label="分类" value={value} list={id} maxLength={32} disabled={disabled} onChange={event => onChange(event.target.value)} placeholder="未分类 · 可输入新分类"/><datalist id={id}>{categories.map(category => <option key={category} value={category}/>)}</datalist></label>
-}
-
 export function titleSuggestion(item) {
   return suggestRoutineTitle(item)
 }
 
-export function SaveRoutineDialog({ item, categories, accountSync = false, storageCopy, close, onSaved }) {
+export function SaveRoutineDialog({ item, categories, records = [], accountSync = false, storageCopy, close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const suggestedTitle = useMemo(() => suggestRoutineTitle(item), [item])
   const [form, setForm] = useState(() => ({ title: item.title || suggestedTitle, category: item.category || "", status: item.status || "practice", note: item.note || "" }))
@@ -142,10 +139,12 @@ export function SaveRoutineDialog({ item, categories, accountSync = false, stora
   const newId = useRef(null)
   async function save(asNew) {
     if (busy || !form.title.trim()) return
+    const catCheck = validateCategoryName(form.category, { allowEmpty: true })
+    if (!catCheck.ok) { setError(catCheck.error); return }
     setBusy(true); setError("")
     try {
       if (asNew) newId.current ??= createRoutineId()
-      const saved = await saveRoutine({ ...item, ...form }, { newId: asNew ? newId.current : undefined })
+      const saved = await saveRoutine({ ...item, ...form, category: catCheck.value }, { newId: asNew ? newId.current : undefined })
       onSaved(saved)
     }
     catch (problem) { setError(problem.message); setBusy(false) }
@@ -164,7 +163,7 @@ export function SaveRoutineDialog({ item, categories, accountSync = false, stora
         </span>
         <input aria-label="套路名称" autoComplete="off" value={form.title} onChange={event => set("title", event.target.value)} required maxLength={60} disabled={busy} placeholder="如：勾手发中间短三套应对"/>
       </label>
-      <CategoryField value={form.category} onChange={value => set("category", value)} categories={categories} disabled={busy}/>
+      <CategoryPicker value={form.category} onChange={value => set("category", value)} records={records} categories={categories} disabled={busy}/>
       <fieldset className="routine-status-field"><legend>状态</legend><div className="routine-segments">{Object.entries(statuses).map(([value, label]) => <button key={value} type="button" disabled={busy} aria-pressed={form.status === value} onClick={() => set("status", value)}>{label}</button>)}</div></fieldset>
       <label className="routine-field"><span>套路笔记 <small>选填</small></span><textarea aria-label="套路笔记" value={form.note} onChange={event => set("note", event.target.value)} maxLength={1000} rows={3} disabled={busy} placeholder="什么时候用这套球？下次想怎么改？"/></label>
       <p className="routine-muted">{storageCopy?.saveHint ?? (accountSync ? "保存后随当前 ChatGPT 账号同步。" : "保存在当前浏览器本地，换设备可在笔记本导出 JSON 备份。")}</p>
@@ -216,18 +215,20 @@ export function ImportRoutineDialog({ close, onImported }) {
   </Modal>
 }
 
-function CategoryDialog({ item, categories, close, onSaved }) {
+function CategoryDialog({ item, categories, records = [], close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [category, setCategory] = useState(item.category || "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   async function submit(event) {
     event.preventDefault(); if (busy) return
+    const catCheck = validateCategoryName(category, { allowEmpty: true })
+    if (!catCheck.ok) { setError(catCheck.error); return }
     setBusy(true); setError("")
-    try { const record = await saveRoutine({ ...item, category }); onSaved(record) }
+    try { const record = await saveRoutine({ ...item, category: catCheck.value }); onSaved(record) }
     catch (problem) { setError(problem.message); setBusy(false) }
   }
-  return <Modal title="调整分类" close={close} busy={busy}><form className="routine-form" onSubmit={submit}><strong>{item.title}</strong><CategoryField value={category} onChange={setCategory} categories={categories} disabled={busy}/>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存分类"}</button></div></form></Modal>
+  return <Modal title="调整分类" close={close} busy={busy}><form className="routine-form" onSubmit={submit}><strong>{item.title}</strong><CategoryPicker value={category} onChange={setCategory} records={records} categories={categories} disabled={busy}/>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存分类"}</button></div></form></Modal>
 }
 
 function DeleteDialog({ item, close, onDeleted }) {
@@ -295,9 +296,10 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
   const [selection, setSelection] = useState(null)
   const [newCategory, setNewCategory] = useState("")
   const [organizing, setOrganizing] = useState(false)
-  const categoryOptions = useId()
   const organizeButton = useRef(null)
   const [backupError, setBackupError] = useState("")
+  const [unsavedNote, setUnsavedNote] = useState(false)
+  const [pendingNav, setPendingNav] = useState(null)
   const sequence = useRef(0)
   const reload = useCallback(async () => {
     const current = ++sequence.current
@@ -314,10 +316,32 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     const unsubscribe = subscribeRoutines(refresh)
     return () => { watching = false; unsubscribe() }
   }, [view, reload, subscribeRoutines])
-  function closeLibrary() {
+  useEffect(() => {
+    if (!view || !unsavedNote) return
+    function onBeforeUnload(event) {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [view, unsavedNote])
+  function guardNoteExit(label, run) {
+    if (!unsavedNote) {
+      setPendingNav(null)
+      run()
+      return
+    }
+    setPendingNav({ label, run })
+  }
+  function doCloseLibrary() {
+    setPendingNav(null)
+    setUnsavedNote(false)
     setSwipedId(null)
     setSelection(null); setNewCategory("")
     setOverlay(null); setFeedback(""); setBackupError(""); onClose()
+  }
+  function closeLibrary() {
+    guardNoteExit("关闭套路笔记本", doCloseLibrary)
   }
   const categories = useMemo(() => [...new Set(records.map(item => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh")), [records])
   const filtered = useMemo(() => {
@@ -337,11 +361,15 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     })
   }
   function toggleOrganizer() {
-    setCursor(null)
-    setFeedback("")
-    setBackupError("")
-    setNewCategory("")
-    setSelection(previous => previous ? null : new Set())
+    const run = () => {
+      setCursor(null)
+      setFeedback("")
+      setBackupError("")
+      setNewCategory("")
+      setSelection(previous => previous ? null : new Set())
+    }
+    if (selected) guardNoteExit("整理套路", run)
+    else run()
   }
   async function applyCategory(value) {
     if (!selectedItems.length || organizing) return
@@ -367,7 +395,7 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     } finally { setOrganizing(false) }
   }
   const selected = cursor && records.find(item=>item.id===cursor.id)
-  function selectItem(item) {
+  function doSelectItem(item) {
     setSwipedId(null)
     const dialog = directory.current?.closest("dialog")
     const scroller = directory.current?.closest(".notebook-spread") ?? dialog
@@ -375,7 +403,14 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     setCursor({ id: item.id, route: 0, step: 0, tab: "route" })
     requestAnimationFrame(() => { if (scroller) scroller.scrollTop = 0; dialog?.querySelector(".notebook-return")?.focus({ preventScroll: true }) })
   }
-  function backToDirectory() {
+  function selectItem(item) {
+    if (selected && selected.id !== item.id) {
+      guardNoteExit("切换到其他套路", () => doSelectItem(item))
+    } else {
+      doSelectItem(item)
+    }
+  }
+  function doBackToDirectory() {
     setCursor(null)
     requestAnimationFrame(() => {
       const row = [...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n => n.dataset.routineId === listPosition.current?.id)
@@ -385,13 +420,16 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
       if (scroller) scroller.scrollTop = listPosition.current?.top || 0
     })
   }
+  function backToDirectory() {
+    guardNoteExit("返回套路目录", doBackToDirectory)
+  }
   if (!view) return null
   function saved(item) {
     setRecords(previous=>[item,...previous.filter(r=>r.id!==item.id)])
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} accountSync={accountSync} storageCopy={storageCopy} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()
@@ -412,6 +450,23 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
   }
   return <>
     <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
+      {pendingNav && (
+        <div className="notebook-nav-guard" role="alert">
+          <span>套路笔记尚未保存，确定放弃修改并{pendingNav.label}？</span>
+          <div className="routine-actions">
+            <button type="button" className="routine-button" onClick={() => {
+              setPendingNav(null)
+              if (cursor?.tab === "round") setCursor({ ...cursor, tab: "route" })
+            }}>继续编辑笔记</button>
+            <button type="button" className="routine-button routine-danger" onClick={() => {
+              const action = pendingNav.run
+              setPendingNav(null)
+              setUnsavedNote(false)
+              action()
+            }}>放弃修改并继续</button>
+          </div>
+        </div>
+      )}
       <div className="notebook-spread" data-detail={Boolean(selected)}>
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
           <p className="routine-muted">{storageCopy?.libraryHint ?? (accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。")}</p>
@@ -421,7 +476,8 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
               aria-pressed={Boolean(selection)} disabled={!records.length || organizing} onClick={toggleOrganizer}>
               <ListChecks size={16} aria-hidden="true"/>{selection ? "完成整理" : "整理"}
             </button>
-            <NotebookMenu label="导入/导出">
+            <NotebookMenu label="更多">
+              <button type="button" disabled={!records.length} onClick={()=>{ setFeedback(""); setBackupError(""); setOverlay({type:"manage-categories"}) }}><Folder size={15}/>管理分类</button>
               <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
               <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出备份</button>
               <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
@@ -430,11 +486,14 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
           <div className="notebook-filters">
             <div className="notebook-tabs" role="group" aria-label="筛选套路模式">{[["all","全部"],["serve","我发球"],["receive","我接发"]].map(([value,name])=>
               <button type="button" key={value} aria-pressed={mode===value} onClick={()=>{ setMode(value); if (selection) setSelection(new Set()) }}>{name}</button>)}</div>
-            <select aria-label="按分类筛选" value={category} onChange={e=>{ setCategory(e.target.value); if (selection) setSelection(new Set()) }}>
-              <option value="*">全部分类</option><option value="">未分类</option>{categories.map(c=><option key={c}>{c}</option>)}
-            </select>
+            <CategoryFilterMenu
+              value={category}
+              records={records}
+              onChange={next => { setCategory(next); if (selection) setSelection(new Set()) }}
+              onManage={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "manage-categories" }) }}
+            />
           </div>
-          {selection && <form className="notebook-organizer" onSubmit={event => { event.preventDefault(); if (newCategory.trim()) applyCategory(newCategory.trim()) }}>
+          {selection && <form className="notebook-organizer" onSubmit={event => { event.preventDefault(); const check = validateCategoryName(newCategory, { allowEmpty: false }); if (check.ok) applyCategory(check.value); else setBackupError(check.error) }}>
             <div className="notebook-selection-tools">
               <strong aria-live="polite">已选 {selectedItems.length} 条</strong>
               <button className="routine-text-button" type="button" disabled={!filtered.length || organizing}
@@ -442,11 +501,15 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
               <button className="routine-text-button" type="button" disabled={!selectedItems.length || organizing}
                 onClick={() => setSelection(new Set())}>清空选择</button>
             </div>
-            <label className="routine-field"><span>分类名称</span>
-              <input list={categoryOptions} placeholder="选择已有分类或输入新分类" value={newCategory} maxLength={32}
-                disabled={organizing} onChange={event => setNewCategory(event.target.value)}/>
-              <datalist id={categoryOptions}>{categories.map(value => <option key={value} value={value}/>)}</datalist>
-            </label>
+            <CategoryPicker
+              label="目标分类"
+              value={newCategory}
+              onChange={setNewCategory}
+              records={records}
+              categories={categories}
+              disabled={organizing}
+              placeholder="选择已有分类或输入新分类"
+            />
             <div className="routine-actions">
               <button className="routine-button" type="button" disabled={!selectedItems.some(item => item.category) || organizing}
                 onClick={() => applyCategory("")}>移除分类</button>
@@ -471,11 +534,16 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
                 revealed={swipedId === item.id} onReveal={open => setSwipedId(open ? item.id : null)}
                 onOpen={() => selectItem(item)} onDelete={() => { setSwipedId(null); setOverlay({type:"delete",item}) }}/>)}</section>
           })}
-          <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>onNew(mode)}><Plus size={17}/>新建套路</button>
+          <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>guardNoteExit("新建套路", ()=>onNew(mode))}><Plus size={17}/>新建套路</button>
         </section>
         {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
+          onUnsavedNoteChange={setUnsavedNote}
           onMetadataSaved={record => setRecords(previous => previous.map(r => r.id === record.id ? { ...r, ...record, reviews: r.reviews } : r))}
-          onEdit={(route,step)=>onOpen(selected,route,step)} onAction={(type,routeIndex,step)=>setOverlay({type,item:selected,routeIndex,step})}
+          onEdit={(route,step)=>guardNoteExit("进入编辑套路", ()=>onOpen(selected,route,step))}
+          onAction={(type,routeIndex,step)=>{
+            if (type === "delete") guardNoteExit("删除套路", ()=>setOverlay({type,item:selected,routeIndex,step}))
+            else setOverlay({type,item:selected,routeIndex,step})
+          }}
           onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
       </div>
     </Modal>
@@ -484,7 +552,10 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
     </Modal>}
     {overlay?.type === "share" && <ShareRoutineDialog item={overlay.item} close={() => setOverlay(null)}/>}
     {overlay?.type === "import" && <ImportRoutineDialog close={() => setOverlay(null)} onImported={imported}/>}
-    {overlay?.type === "category" && <CategoryDialog item={overlay.item} categories={categories} close={() => setOverlay(null)} onSaved={() => { setOverlay(null); setFeedback("分类已更新。"); reload() }}/>}
+    {overlay?.type === "category" && <CategoryDialog item={overlay.item} categories={categories} records={records} close={() => setOverlay(null)} onSaved={() => { setOverlay(null); setFeedback("分类已更新。"); reload() }}/>}
+    {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)}>
+      <CategoryManageContent records={records} activeFilter={category} onMutated={async nextFilter => { setCategory(nextFilter); await reload() }}/>
+    </Modal>}
     {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setCursor(null); setFeedback("套路已删除。"); reload() }}/>}
   </>
 }

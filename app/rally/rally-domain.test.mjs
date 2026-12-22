@@ -317,7 +317,7 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
   function fields(draft, character) {
     const labeled = { ...draft, steps: draft.steps.map((shot, i) => i ? { ...shot, label: character.repeat(28) } : shot) }
     return toRoutinePayload(labeled, {
-      title: character.repeat(60), category: character.repeat(32), note: character.repeat(1000), status: 'practice',
+      title: character.repeat(60), category: character.repeat(60), note: character.repeat(1000), status: 'practice',
     })
   }
   function verifySchema(payload) {
@@ -351,7 +351,8 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
       assert.equal(imported.note.length, 1000)
       assert.ok(imported.steps.slice(1).every(shot => shot.label.length === 28))
       const bytes = Buffer.byteLength(json, 'utf8')
-      assert.ok(bytes < 8 * 1024, `${name}${stepCount(mode)}板分享为 ${bytes} B`)
+      // 分类上限由 32 放宽至 60 后，极限转义 \u0000 最多增加 28*6=168 B，4板总长仍远低于 64 KB 上限。
+      assert.ok(bytes < 9 * 1024, `${name}${stepCount(mode)}板分享为 ${bytes} B`)
       byteCounts[name] = bytes
     }
     t.diagnostic(`${stepCount(mode)}板 UTF-8：普通 ${ordinaryBytes} B；中文满长度 ${byteCounts['中文满长度']} B；转义字符满长度 ${byteCounts['转义字符满长度']} B`)
@@ -634,4 +635,22 @@ test('预览中换技术和微调不会写入第一条线路，切回已选线�
   assert.equal(restored.steps[2].label, '起板')
   assert.deepEqual(restored.steps[2].point, before.steps[2].point)
   assert.equal(finalShotRoutes(restored).length, 2)
+})
+
+test('F-5：toRoutinePayload 分类名称统一按 MAX_CATEGORY_LENGTH(60) 校验并做前后空格 trim', () => {
+  const draft = finish(opening())
+  for (const len of [32, 33, 59, 60]) {
+    const raw = `  ${'分'.repeat(len)}  `
+    const payload = toRoutinePayload(draft, { ...form, category: raw })
+    assert.equal(payload.category, '分'.repeat(len))
+    assert.equal(payload.category.length, len)
+  }
+  assert.throws(
+    () => toRoutinePayload(draft, { ...form, category: '分'.repeat(61) }),
+    /分类/,
+  )
+  assert.throws(
+    () => toRoutinePayload(draft, { ...form, category: `  ${'分'.repeat(61)}  ` }),
+    /分类/,
+  )
 })

@@ -3,7 +3,7 @@ import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { getChatGPTUser } from "../../chatgpt-auth";
 import { getDb } from "../../../db";
 import { routines } from "../../../db/schema";
-import { validateSteps } from "../../../lib/table-tennis/catalog.mjs";
+import { MAX_CATEGORY_LENGTH, validateSteps } from "../../../lib/table-tennis/catalog.mjs";
 
 import { changeRoundLastReply, changeRoundSummary, maxSummaryLength, reviewRevision, validateRoundReview } from "../../../lib/table-tennis/round-review.mjs";
 
@@ -32,7 +32,7 @@ async function save(request: Request, update: boolean) {
     (data.myHand !== undefined && data.myHand !== "left" && data.myHand !== "right") ||
     (data.status !== "using" && data.status !== "practice") ||
     typeof data.title !== "string" || !data.title.trim() || data.title.trim().length > 60 ||
-    (data.category !== undefined && (typeof data.category !== "string" || data.category.length > 32)) ||
+    (data.category !== undefined && (typeof data.category !== "string" || data.category.trim().length > MAX_CATEGORY_LENGTH)) ||
     typeof data.note !== "string" || data.note.length > 1000) {
     return respond({ error: "请检查套路名称、备注和线路。" }, 400);
   }
@@ -77,7 +77,7 @@ export async function PUT(request: Request) {
 }
 
 async function setCategories(owner: string, records: unknown, category: unknown) {
-  if (typeof category !== "string" || category.length > 32 ||
+  if (typeof category !== "string" || category.trim().length > MAX_CATEGORY_LENGTH ||
       !Array.isArray(records) || !records.length ||
       !records.every(item => typeof item?.id === "string" && idFormat.test(item.id) &&
         Number.isSafeInteger(item.revision) && item.revision > 0) ||

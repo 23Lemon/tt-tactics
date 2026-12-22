@@ -1,4 +1,4 @@
-import { validateSteps } from "../lib/table-tennis/catalog.mjs"
+import { MAX_CATEGORY_LENGTH, validateSteps } from "../lib/table-tennis/catalog.mjs"
 
 import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from "../lib/table-tennis/round-review.mjs"
 
@@ -45,6 +45,12 @@ export async function routineStore(method = "GET", body) {
     }
 
     if (method === "CATEGORIES") {
+      if (typeof body.category !== "string" || body.category.trim().length > MAX_CATEGORY_LENGTH) {
+        failure = new Error(`分类名称最多 ${MAX_CATEGORY_LENGTH} 个字。`)
+        transaction.abort()
+        return
+      }
+      const normalizedCategory = body.category.trim()
       const updatedAt = Date.now()
       for (const { id, revision } of body.records) {
         const request = store.get(id)
@@ -55,7 +61,7 @@ export async function routineStore(method = "GET", body) {
             transaction.abort()
             return
           }
-          store.put({ ...item, category: body.category, revision: revision + 1, updatedAt })
+          store.put({ ...item, category: normalizedCategory, revision: revision + 1, updatedAt })
         }
       }
       return
@@ -115,9 +121,17 @@ export async function routineStore(method = "GET", body) {
         return
       }
       const { id, mode, myHand = "right", hand, status } = body
+      const normalizedCategory = body.category !== undefined
+        ? (typeof body.category === "string" ? body.category.trim() : null)
+        : (existing?.category ?? "")
+      if (normalizedCategory === null || normalizedCategory.length > MAX_CATEGORY_LENGTH) {
+        failure = new Error(`分类名称最多 ${MAX_CATEGORY_LENGTH} 个字。`)
+        transaction.abort()
+        return
+      }
       const item = {
         id, mode, myHand, hand, status, steps, title: body.title.trim(), note: body.note.trim(),
-        category: body.category?.trim() ?? existing?.category ?? "",
+        category: normalizedCategory,
         ...(existing?.reviews ? { reviews: existing.reviews } : {}),
         ...(existing?.reviewRevision !== undefined ? { reviewRevision: existing.reviewRevision } : {}),
         revision: (existing?.revision ?? 0) + 1, updatedAt: Date.now(),

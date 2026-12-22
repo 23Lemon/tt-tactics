@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react"
 import { STROKES, STROKE_GROUPS, ZONES, shotActor, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
-import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewMatchesRoute, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviews } from "../../lib/table-tennis/round-review.mjs"
+import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviewHistory } from "../../lib/table-tennis/round-review.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 
@@ -554,29 +554,26 @@ function SavedRound({ item, itemId, round, recent, onSaved, onReplay, selected, 
   </article>
 }
 
-export function ReviewHistory({ item, activeRoute = 0, recentlySaved, activeRound, onSaved, onReplay, listRef }) {
+export function ReviewHistory({ item, activeRoute = 0, routeDetached = false, recentlySaved, activeRound, onSaved, onReplay, listRef }) {
   const reviews = item.reviews ?? []
   if (!reviews.length) return null
-  const multiRoute = Boolean(item.steps?.[0]?.alternatives?.length)
-  const totals = summarizeReviews(reviews)
-  const branchRounds = multiRoute ? reviews.filter(r => reviewMatchesRoute(item, r, activeRoute)) : reviews
-  const branchTotals = multiRoute ? summarizeReviews(branchRounds) : []
-  const rounds = [...reviews].sort((a, b) => b.recordedAt - a.recordedAt)
-  const measured = reviews.filter(r => r.games !== undefined)
-  const games = measured.reduce((sum, r) => sum + r.games, 0)
-  const chances = measured.reduce((sum, r) => sum + (r.opportunityGames ?? 0), 0)
+  const {
+    multiRoute, hasValidRoute, showBranchStats, detachedNotice,
+    totals, branchRounds, branchTotals, rounds, measured, games, chances, showRouteBadge,
+  } = summarizeReviewHistory(item, { activeRoute, routeDetached })
   return <section className="routine-review-history" aria-label="实战记录" tabIndex={-1} ref={listRef}>
-    <h3>全套路实战记录 · {rounds.length} 条{multiRoute ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
+    <h3>全套路实战记录 · {rounds.length} 条{showBranchStats ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
+    {detachedNotice && <p role="status" className="routine-muted">{detachedNotice}</p>}
     {games > 0 && <p className="routine-muted">全套路覆盖 {games} 局{measured.every(r => r.opportunityGames !== undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
-    {multiRoute && branchTotals.length > 0 && <details className="routine-review-totals">
+    {showBranchStats && branchTotals.length > 0 && <details className="routine-review-totals">
       <summary>这条线路的实战统计</summary>
       <ReviewEntries entries={branchTotals}/>
     </details>}
     {totals.length > 0 && <details className="routine-review-totals">
-      <summary>{multiRoute ? "整套球的实战统计" : "实战统计"} <small>（不含估计的成功率和评价）</small></summary>
+      <summary>{multiRoute || !hasValidRoute ? "整套球的实战统计" : "实战统计"} <small>（不含估计的成功率和评价）</small></summary>
       <ReviewEntries entries={totals}/>
     </details>}
     <div className="routine-review-rounds">{rounds.map(round => <SavedRound key={round.id} item={item} itemId={item.id} round={round}
-      recent={recentlySaved === round.id} selected={activeRound === round.id} showRouteBadge={multiRoute} onSaved={onSaved} onReplay={onReplay}/>)}</div>
+      recent={recentlySaved === round.id} selected={activeRound === round.id} showRouteBadge={showRouteBadge} onSaved={onSaved} onReplay={onReplay}/>)}</div>
   </section>
 }
