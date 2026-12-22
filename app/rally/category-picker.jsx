@@ -252,40 +252,40 @@ export function CategoryFilterMenu({ value, onChange, records = [], onManage }) 
             </label>
           )}
 
-          {!query && (
-            <div className="cat-panel-builtins">
-              <button type="button" className="cat-option" aria-pressed={value === "*"} onClick={() => pick("*")}>
-                <span className="cat-option-name">全部套路</span>
-                <small className="cat-option-count">{summary.totalCount}</small>
-              </button>
-              <button type="button" className="cat-option" aria-pressed={value === ""} onClick={() => pick("")}>
-                <span className="cat-option-name">未分类</span>
-                <small className="cat-option-count">{summary.uncategorizedCount}</small>
-              </button>
-            </div>
-          )}
-
-          {!query && showSearch && summary.recent.length > 0 && (
-            <div className="cat-panel-recent">
-              <small>最近使用</small>
-              <div className="cat-chip-row">
-                {summary.recent.map(item => (
-                  <button
-                    key={item.name}
-                    type="button"
-                    className="cat-chip"
-                    aria-pressed={value === item.name}
-                    onClick={() => pick(item.name)}
-                  >
-                    <span>{item.name}</span>
-                    <small>{item.count}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="cat-panel-list-wrap">
+            {!query && (
+              <div className="cat-panel-builtins">
+                <button type="button" className="cat-option" aria-pressed={value === "*"} onClick={() => pick("*")}>
+                  <span className="cat-option-name">全部套路</span>
+                  <small className="cat-option-count">{summary.totalCount}</small>
+                </button>
+                <button type="button" className="cat-option" aria-pressed={value === ""} onClick={() => pick("")}>
+                  <span className="cat-option-name">未分类</span>
+                  <small className="cat-option-count">{summary.uncategorizedCount}</small>
+                </button>
+              </div>
+            )}
+
+            {!query && showSearch && summary.recent.length > 0 && (
+              <div className="cat-panel-recent">
+                <small>最近使用</small>
+                <div className="cat-chip-row">
+                  {summary.recent.map(item => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      className="cat-chip"
+                      aria-pressed={value === item.name}
+                      onClick={() => pick(item.name)}
+                    >
+                      <span>{item.name}</span>
+                      <small>{item.count}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {filtered.length > 0 ? (
               <ul className="cat-option-list">
                 {filtered.map(item => (
