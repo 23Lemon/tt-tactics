@@ -42,28 +42,38 @@ function makeRoutine(overrides = {}) {
 test("MAX_CATEGORY_LENGTH is relaxed to 60 and enforced consistently across utils, sharing, and server contracts", () => {
   assert.equal(MAX_CATEGORY_LENGTH, 60)
 
+  const exact32 = "对".repeat(32)
+  const exact33 = "对".repeat(33)
+  const exact59 = "对".repeat(59)
   const exact60 = "对".repeat(60)
   const over61 = "对".repeat(61)
 
-  // category-utils validation
-  assert.deepEqual(validateCategoryName(exact60), { ok: true, value: exact60, error: "" })
+  // category-utils validation across 32/33/59/60/61 & whitespace trimming
+  for (const sample of [exact32, exact33, exact59, exact60]) {
+    assert.deepEqual(validateCategoryName(sample), { ok: true, value: sample, error: "" })
+    assert.deepEqual(validateCategoryName(`  ${sample}  `), { ok: true, value: sample, error: "" })
+  }
   assert.equal(validateCategoryName(over61).ok, false)
+  assert.equal(validateCategoryName(`  ${over61}  `).ok, false)
   assert.equal(validateCategoryName("   ", { allowEmpty: false }).ok, false)
   assert.deepEqual(validateCategoryName("   ", { allowEmpty: true }), { ok: true, value: "", error: "" })
   assert.equal(normalizeCategoryName("  20261219 大王训练赛  "), "20261219 大王训练赛")
 
-  // sharing backup & share roundtrip with 60-char category
-  const item = makeRoutine({ category: exact60 })
-  const backup = exportRoutineLibrary([item])
-  const imported = importRoutineLibrary(backup)
-  assert.equal(imported[0].category, exact60)
-  assert.equal(imported[0].note, "保留的笔记内容")
+  // sharing backup & share roundtrip with 33-char and 60-char category
+  for (const cat of [exact33, exact60]) {
+    const item = makeRoutine({ category: cat })
+    const backup = exportRoutineLibrary([item])
+    const imported = importRoutineLibrary(backup)
+    assert.equal(imported[0].category, cat)
+    assert.equal(imported[0].note, "保留的笔记内容")
 
-  const sharePayload = exportRoutine(item, true)
-  const importedShare = importRoutine(sharePayload)
-  assert.equal(importedShare.category, exact60)
+    const sharePayload = exportRoutine(item, true)
+    const importedShare = importRoutine(sharePayload)
+    assert.equal(importedShare.category, cat)
+  }
 
   // over-60 category rejected on import
+  const item = makeRoutine({ category: exact60 })
   const badBackup = JSON.stringify({
     format: "tt-tactics/routine-library",
     version: 7,
@@ -80,19 +90,21 @@ test("MAX_CATEGORY_LENGTH is relaxed to 60 and enforced consistently across util
   const importedLegacy = importRoutineLibrary(legacyBackup)
   assert.equal(importedLegacy[0].category, "张教练")
 
-  // server contracts
-  const okPayload = validateRoutinePayload({
-    title: "发球抢攻",
-    mode: "serve",
-    hand: "right",
-    myHand: "right",
-    status: "using",
-    category: exact60,
-    note: "",
-    steps: SAMPLE_STEPS,
-  })
-  assert.equal(okPayload.ok, true)
-  assert.equal(okPayload.value.category, exact60)
+  // server contracts (including 33, 60 with surrounding spaces, and 61 rejection)
+  for (const cat of [exact33, `  ${exact60}  `]) {
+    const okPayload = validateRoutinePayload({
+      title: "发球抢攻",
+      mode: "serve",
+      hand: "right",
+      myHand: "right",
+      status: "using",
+      category: cat,
+      note: "",
+      steps: SAMPLE_STEPS,
+    })
+    assert.equal(okPayload.ok, true)
+    assert.equal(okPayload.value.category, cat.trim())
+  }
 
   const overPayload = validateRoutinePayload({
     title: "发球抢攻",
@@ -107,10 +119,11 @@ test("MAX_CATEGORY_LENGTH is relaxed to 60 and enforced consistently across util
   assert.equal(overPayload.ok, false)
 
   const okCats = validateCategoriesPayload({
-    category: exact60,
+    category: `  ${exact60}  `,
     records: [{ id: "11111111-1111-4111-8111-111111111111", revision: 1 }],
   })
   assert.equal(okCats.ok, true)
+  assert.equal(okCats.value.category, exact60)
   assert.equal(
     validateCategoriesPayload({
       category: over61,

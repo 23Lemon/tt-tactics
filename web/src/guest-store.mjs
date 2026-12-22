@@ -1,5 +1,5 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
-import { validateSteps } from "../../lib/table-tennis/catalog.mjs"
+import { MAX_CATEGORY_LENGTH, validateSteps } from "../../lib/table-tennis/catalog.mjs"
 import {
   DEFAULT_MY_HAND,
   normalizeMyPlayerDefaults,
@@ -613,8 +613,11 @@ export function createGuestStore({
 
   async function setRoutineCategories(items, category) {
     try {
+      if (typeof category !== "string" || category.trim().length > MAX_CATEGORY_LENGTH) {
+        throw new Error(`分类名称最多 ${MAX_CATEGORY_LENGTH} 个字。`)
+      }
       const records = items.map(({ id, revision }) => ({ id, revision }))
-      await backend.updateCategories(records, category, now())
+      await backend.updateCategories(records, category.trim(), now())
       notify()
     } catch (error) {
       throw failure(error)

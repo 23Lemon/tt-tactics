@@ -556,10 +556,12 @@ test('E-FIX-04：重复线路排序后与旧版无快照复盘的归属判定在
   assert.equal(matchReviewRouteIndex(itemAfter, legacyReview.rally), -1)
   assert.equal(reviewMatchesRoute(itemAfter, legacyReview, 0), false)
 
-  // Single-route routine with legacy v4 round at route 0 still matches route 0
+  // F-4: Single-route routine with legacy v4 round (no rally.plan) must NOT be misattributed to route 0
   const singleItem = { mode: 'serve', myHand: 'right', hand: 'right', steps: planA, reviews: [legacyReview] }
-  assert.equal(resolveReviewRouteMatch(singleItem, legacyReview.rally).status, 'matched')
-  assert.equal(matchReviewRouteIndex(singleItem, legacyReview.rally), 0)
+  assert.equal(resolveReviewRouteMatch(singleItem, legacyReview.rally).status, 'legacy')
+  assert.equal(resolveReviewRouteMatch(singleItem, legacyReview.rally).routeIndex, -1)
+  assert.equal(matchReviewRouteIndex(singleItem, legacyReview.rally), -1)
+  assert.equal(reviewMatchesRoute(singleItem, legacyReview, 0), false)
 })
 
 test('24 条线路真实满容量保存/导入、第 25 条拒绝及 64 KB UTF-8 字节上限边界', () => {
@@ -907,4 +909,98 @@ test('PR #63 回归：跨标签删除/脱离线路不把未匹配或旧版复盘
   assert.equal(detachedSingle.showBranchStats, false)
   assert.ok(detachedSingle.detachedNotice, 'detached notice still shows even when routine shrank to 1 route')
   assert.equal(detachedSingle.rounds.length, 4)
+})
+
+test('F-4 回归：3条线路重排并删除原线路缩减为1条后，旧版无快照实战记录仍保持 legacy 且不污染剩余线路', () => {
+  let draft = baseServeDraft()
+  const rec = getSuggestions(draft, 1)[0]
+  draft = chooseStroke(draft, 1, rec)
+  const thirds = getSuggestions(draft, 2)
+  assert.ok(thirds.length >= 3, 'need >= 3 third-board options')
+
+  // Build 3 distinct routes: R0 (orig 0), R1 (orig 1), R2 (orig 2)
+  draft = chooseStroke(draft, 2, thirds[0])
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 2, thirds[1])
+  draft = addResponseRoute(draft)
+  draft = chooseStroke(draft, 2, thirds[2])
+
+  const saved = toRoutinePayload(draft, { title: 'F-4 三线缩一线测试', note: '', category: '', status: 'using' })
+  const origRoutes = routineRoutes(saved.steps)
+  assert.equal(origRoutes.length, 3)
+
+  // Legacy snapshot-less review originally recorded at route 0 (no rally.plan)
+  const legacyReview = validateRoundReview({
+    id: '20000000-0000-4000-8000-000000000001',
+    recordedAt: 1000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[0][2].tech, zone: origRoutes[0][2].zone, attempts: 8, successes: 2 }],
+    summary: '旧版无快照实战（原线路0）',
+    rally: {
+      mode: 'serve',
+      myHand: 'right',
+      hand: 'right',
+      route: 0,
+      shots: [null, null, { estimatedRate: 25 }],
+    },
+  })
+  // Snapshot-backed review recorded for original route 2
+  const r2Review = validateRoundReview({
+    id: '20000000-0000-4000-8000-000000000002',
+    recordedAt: 2000,
+    entries: [{ kind: 'response', board: 3, tech: origRoutes[2][2].tech, zone: origRoutes[2][2].zone, attempts: 5, successes: 4 }],
+    summary: '原线路2新实战',
+    rally: {
+      mode: 'serve',
+      myHand: 'right',
+      hand: 'right',
+      route: 2,
+      plan: origRoutes[2],
+      shots: [null, null, { estimatedRate: 85 }],
+    },
+  })
+  assert.ok(legacyReview && r2Review)
+  assert.equal(legacyReview.rally.plan, undefined, 'legacy review must have no rally.plan')
+
+  // Step 1: Reorder (move route 2 up to index 1, then index 0) -> order becomes [R2, R0, R1]
+  const moved1 = reorderRoutineSteps(saved, 2, 'up')
+  const moved2 = reorderRoutineSteps({ ...saved, steps: moved1.steps }, 1, 'up')
+
+  // Step 2: Delete original R0 (now at index 1) and R1 (now at index 1) -> only R2 remains at index 0
+  let shrinkDraft = fromRoutine({ ...saved, steps: moved2.steps }, 0)
+  shrinkDraft = removeRouteAt(shrinkDraft, 1)
+  shrinkDraft = removeRouteAt(shrinkDraft, 1)
+  const remainingSteps = buildRoutineSteps(shrinkDraft)
+  const remainingRoutes = routineRoutes(remainingSteps)
+  assert.equal(remainingRoutes.length, 1)
+  assert.deepEqual(remainingRoutes[0], origRoutes[2])
+
+  const item = { ...saved, steps: remainingSteps, reviews: [legacyReview, r2Review] }
+
+  // Legacy review MUST remain status: legacy, routeIndex: -1 (never misattributed to remaining R2 at index 0)
+  const legacyMatch = resolveReviewRouteMatch(item, legacyReview.rally)
+  assert.equal(legacyMatch.status, 'legacy')
+  assert.equal(legacyMatch.routeIndex, -1)
+  assert.equal(matchReviewRouteIndex(item, legacyReview.rally), -1)
+  assert.equal(reviewMatchesRoute(item, legacyReview, 0), false)
+  assert.equal(legacyReview.rally.plan, undefined, 'must never fabricate rally.plan for legacy review')
+
+  // Snapshot-backed R2 review matches remaining route 0 cleanly
+  const r2Match = resolveReviewRouteMatch(item, r2Review.rally)
+  assert.equal(r2Match.status, 'matched')
+  assert.equal(r2Match.routeIndex, 0)
+
+  // Full history & totals keep both records; showRouteBadge stays true so legacy status is surfaced
+  const summary = summarizeReviewHistory(item, { activeRoute: 0 })
+  assert.equal(summary.rounds.length, 2)
+  assert.equal(summary.totals.reduce((s, t) => s + t.attempts, 0), 13)
+  assert.equal(summary.showRouteBadge, true)
+  assert.equal(summary.branchRounds.length, 1)
+  assert.equal(summary.branchRounds[0].id, r2Review.id)
+  assert.equal(summary.branchTotals[0].attempts, 5)
+  assert.equal(summary.branchTotals[0].successes, 4)
+
+  // latestRatedRally on remaining route 0 must return R2's 85%, and must return null if only legacy review exists
+  assert.equal(latestRatedRally(item, 0, remainingRoutes[0]).shots[2].estimatedRate, 85)
+  const legacyOnlyItem = { ...item, reviews: [legacyReview] }
+  assert.equal(latestRatedRally(legacyOnlyItem, 0, remainingRoutes[0]), null)
 })

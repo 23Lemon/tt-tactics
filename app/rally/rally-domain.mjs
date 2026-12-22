@@ -1,5 +1,5 @@
 import {
-  DEFAULT_POSITION, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
+  DEFAULT_POSITION, MAX_CATEGORY_LENGTH, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
   defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
@@ -605,7 +605,7 @@ export function toRoutinePayload(draft, form) {
   const title = String(form.title ?? '').trim()
   const note = String(form.note ?? '').trim()
   const category = String(form.category ?? '').trim()
-  if (!title || title.length > 60 || note.length > 1000 || category.length > 32 || !['practice', 'using'].includes(form.status)) {
+  if (!title || title.length > 60 || note.length > 1000 || category.length > MAX_CATEGORY_LENGTH || !['practice', 'using'].includes(form.status)) {
     throw new TypeError('请检查套路名称、分类、状态和笔记。')
   }
   return { mode: draft.mode, myHand: draft.myHand, hand: draft.hand, steps, title, note, category, status: form.status }
