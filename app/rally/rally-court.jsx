@@ -4,7 +4,7 @@ import { clipRebound, courtLayers, directionArrow, flightInsets, pinOffsets, pro
 export { projectWorld }
 import { CourtHiddenLeg, CourtMarkings, CourtUndercarriage, WorkbenchNet } from './rally-court-art.jsx'
 import { resolveActorPalette, resolveShotActor } from './actor-palette.mjs'
-import { rateColor } from './shot-rate.mjs'
+import { courtRateColor } from './shot-rate.mjs'
 import { halfToPoint, pointToHalf } from './rally-domain.mjs'
 import { forehand, playerEquipment, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { COURT } from '../../lib/table-tennis/physics.mjs'
@@ -124,7 +124,7 @@ function Trails({ shots, first = 0, active, hands, origin, tracks, ratedShots, l
         const actor = resolveShotActor(shot, i, hands?.mode)
         const palette = resolveActorPalette(actor)
         const mine = actor === 'me'
-        const ink = ratedShots ? rateColor(rate, mine) : selected ? palette.courtActive : palette.courtLine
+        const ink = ratedShots ? courtRateColor(rate, mine) : selected ? palette.courtActive : palette.courtLine
         const arrow = directionArrow(path)
         const pts = path.map((p) => p.join(',')).join(' ')
         // Keep the entire planned route visible, even across gaps in actual observations.
@@ -356,7 +356,7 @@ export function RallyCourt({
           left: (portrait ? p[1] / height : (p[0] - from) / span) * 100 + '%',
           top: (portrait ? 1 - p[0] / span : p[1] / height) * 100 + '%',
           ...(showRates
-            ? { '--tt-pin-color': rateColor(rate, mine) }
+            ? { '--tt-pin-color': courtRateColor(rate, mine), '--tt-pin-ink': palette.courtInk }
             : { '--tt-pin-color': selected ? palette.courtActive : palette.courtLine, '--tt-pin-ink': palette.courtInk }),
         },
         'data-actor': actor,
@@ -404,6 +404,7 @@ export function RallyCourt({
       data-orientation={portrait ? 'vertical' : undefined}
       data-active={hasActive ? active : 'all'}
       data-overview-pins={!hasActive || undefined}
+      data-show-rates={showRates || undefined}
       data-static-export={staticExport || undefined}
       data-preview={preview || undefined}
       data-presentation={presentation}

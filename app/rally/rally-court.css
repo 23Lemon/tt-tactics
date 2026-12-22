@@ -482,12 +482,13 @@
 .tt-board .tt-pin-percent {
   position: absolute;
   bottom: calc(50% + 12px);
-  min-width: 2.3em;
-  padding: 1px 3px;
-  border-radius: 3px;
-  background: var(--tt-cloth);
+  min-width: 2.4em;
+  padding: 1px 4px;
+  border: 1px solid var(--tt-pin-color);
+  border-radius: 4px;
+  background: #132c24;
   color: var(--tt-pin-color);
-  font: 600 11px/1.25 system-ui, sans-serif;
+  font: 700 11px/1.25 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -525,7 +526,7 @@
 .tt-board[data-orientation='vertical'] .tt-lanes.me span[data-inset] { transform: translateY(30px); }
 .tt-board[data-orientation='vertical'] .tt-lanes.opponent span[data-inset] { transform: translateY(-30px); }
 .tt-board[data-orientation='vertical'] .tt-foot { justify-content: center; }
-.tt-board .tt-pin[data-zero='true'] span { --tt-pin-color: #ffba68; }
+.tt-board .tt-pin[data-zero='true'] span { border-style: dashed; }
 
 .rally-review-steps {
   display: flex;

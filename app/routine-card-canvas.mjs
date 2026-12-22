@@ -1,5 +1,6 @@
 import { zoneName } from "../lib/table-tennis/catalog.mjs"
 import { ACTOR_PALETTE, resolveActorPalette, resolveShotActor } from "./rally/actor-palette.mjs"
+import { courtRateColor } from "./rally/shot-rate.mjs"
 
 const font = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
 const width = 720
@@ -142,6 +143,85 @@ export function layoutCardPins(pins, bounds) {
   return items
 }
 
+/**
+ * Position percentage pill labels near pins while preventing pill-to-pill overlap,
+ * pill-to-pin badge overlap, and board clipping.
+ */
+export function layoutRatePills(pins, bounds) {
+  const pillW = 42
+  const pillH = 19
+  const padX = pillW / 2 + 4
+  const padY = pillH / 2 + 3
+  const clamp = (x, y) => ({
+    x: Math.max(bounds.left + padX, Math.min(bounds.right - padX, x)),
+    y: Math.max(bounds.top + padY, Math.min(bounds.bottom - padY, y)),
+  })
+  const overlapsPin = (px, py, pin) => {
+    const pinR = (pin.selected ? 13 : 11.5) + 3
+    return Math.abs(px - pin.dx) < pillW / 2 + pinR && Math.abs(py - pin.dy) < pillH / 2 + pinR
+  }
+  const pills = pins
+    .filter(pin => Boolean(pin.rate))
+    .map(pin => {
+      const preferredDy = pin.above ? -24 : 24
+      const candidates = [
+        clamp(pin.dx, pin.dy + preferredDy),
+        clamp(pin.dx, pin.dy - preferredDy),
+        clamp(pin.dx + 36, pin.dy),
+        clamp(pin.dx - 36, pin.dy),
+        clamp(pin.dx + 32, pin.dy + preferredDy),
+        clamp(pin.dx - 32, pin.dy + preferredDy),
+      ]
+      // Pick the first candidate that doesn't cover any pin badge (including neighbor pins).
+      let chosen = candidates[0]
+      for (const cand of candidates) {
+        if (!pins.some(other => overlapsPin(cand.x, cand.y, other))) {
+          chosen = cand
+          break
+        }
+      }
+      return { shotIndex: pin.shotIndex, x: chosen.x, y: chosen.y, pin }
+    })
+  for (let pass = 0; pass < 8; pass++) {
+    for (let i = 0; i < pills.length; i++) {
+      for (let j = i + 1; j < pills.length; j++) {
+        const a = pills[i]
+        const b = pills[j]
+        const overlapX = pillW + 3 - Math.abs(b.x - a.x)
+        const overlapY = pillH + 2 - Math.abs(b.y - a.y)
+        if (overlapX <= 0 || overlapY <= 0) continue
+        if (overlapY <= overlapX) {
+          const shift = overlapY / 2 + 0.5
+          if (a.y <= b.y) { a.y -= shift; b.y += shift }
+          else { a.y += shift; b.y -= shift }
+        } else {
+          const shift = overlapX / 2 + 0.5
+          if (a.x <= b.x) { a.x -= shift; b.x += shift }
+          else { a.x += shift; b.x -= shift }
+        }
+        Object.assign(a, clamp(a.x, a.y))
+        Object.assign(b, clamp(b.x, b.y))
+      }
+    }
+    // Keep pills clear of every pin badge after pill-to-pill separation.
+    for (const pill of pills) {
+      for (const pin of pins) {
+        const pinR = (pin.selected ? 13 : 11.5) + 3
+        const ox = pillW / 2 + pinR - Math.abs(pill.x - pin.dx)
+        const oy = pillH / 2 + pinR - Math.abs(pill.y - pin.dy)
+        if (ox <= 0 || oy <= 0) continue
+        if (oy <= ox) {
+          pill.y += pill.y >= pin.dy ? oy + 1 : -(oy + 1)
+        } else {
+          pill.x += pill.x >= pin.dx ? ox + 1 : -(ox + 1)
+        }
+        Object.assign(pill, clamp(pill.x, pill.y))
+      }
+    }
+  }
+  return new Map(pills.map(item => [item.shotIndex, { x: item.x, y: item.y }]))
+}
+
 async function courtImage(svg) {
   const copy = svg.cloneNode(true)
   const sources = svg.querySelectorAll("*")
@@ -198,19 +278,21 @@ export async function drawRoutineCard(source, { title, subtitle, mode, shots, sh
     const shotIndex = Number(node.dataset.shot ?? idx)
     const actor = node.dataset.actor || resolveShotActor(shots[shotIndex], shotIndex, mode)
     const palette = resolveActorPalette(actor)
-    const mark = getComputedStyle(node.querySelector("span"))
     const percent = node.querySelector(".tt-pin-percent")
     const selected = active >= 0 && shotIndex === active
+    const estimatedRate = shots[shotIndex]?.estimatedRate
+    const rateFill = courtRateColor(estimatedRate, actor === "me")
     return {
       shotIndex,
       actor,
       x: padding + parseFloat(node.style.left) * boardWidth / 100,
       y: boardY + parseFloat(node.style.top) * boardHeight / 100,
       name: node.querySelector("span").textContent,
-      fill: showRates ? mark.backgroundColor : (selected ? palette.courtActive : palette.courtLine),
-      stroke: "#142b22",
-      ink: showRates ? mark.color : palette.courtInk,
+      fill: showRates ? rateFill : (selected ? palette.courtActive : palette.courtLine),
+      stroke: "#11241c",
+      ink: palette.courtInk,
       selected,
+      isZeroRate: showRates && estimatedRate === 0,
       approximate: node.dataset.approx === "true",
       rate: showRates && percent?.textContent,
       above: percent?.dataset.below !== "true",
@@ -279,6 +361,9 @@ export async function drawRoutineCard(source, { title, subtitle, mode, shots, sh
   }
 
   // Draw pins (non-selected first, selected last on top)
+  const pillPositions = showRates
+    ? layoutRatePills(pins, { left: padding, right: padding + boardWidth, top: boardY, bottom: boardY + boardHeight })
+    : new Map()
   const orderedPins = [...pins].sort((a, b) => Number(a.selected) - Number(b.selected))
   for (const pin of orderedPins) {
     const moved = Math.hypot(pin.dx - pin.x, pin.dy - pin.y) > 4
@@ -300,17 +385,26 @@ export async function drawRoutineCard(source, { title, subtitle, mode, shots, sh
     drawActorBadge(ctx, pin.dx, pin.dy, radius, pin.actor, {
       fill: pin.fill,
       stroke: pin.selected ? "#ffffff" : pin.stroke,
-      lineWidth: pin.selected ? 2.2 : 1.5,
-      dashed: pin.approximate && !pin.selected,
+      lineWidth: pin.selected ? 2.2 : 1.6,
+      dashed: (pin.approximate || pin.isZeroRate) && !pin.selected,
       ringColor: pin.selected ? "#ffffff" : null,
     })
     write(ctx, pin.name, pin.dx, pin.dy + 0.5, pin.selected ? 13.5 : 12.5, pin.ink, { weight: 700, align: "center" })
-    if (pin.rate) {
-      const ry = Math.max(boardY + 12, Math.min(boardY + boardHeight - 12, pin.dy + (pin.above ? -24 : 24)))
-      ctx.fillStyle = felt
-      drawRoundedRect(ctx, pin.dx - 20, ry - 9, 40, 18, 4)
+  }
+  if (showRates) {
+    for (const pin of orderedPins) {
+      if (!pin.rate) continue
+      const pos = pillPositions.get(pin.shotIndex)
+      if (!pos) continue
+      ctx.save()
+      ctx.fillStyle = "#132c24"
+      drawRoundedRect(ctx, pos.x - 21, pos.y - 9.5, 42, 19, 5)
       ctx.fill()
-      write(ctx, pin.rate, pin.dx, ry, 11.5, pin.fill, { weight: 650, align: "center" })
+      ctx.strokeStyle = pin.fill
+      ctx.lineWidth = 1.1
+      ctx.stroke()
+      ctx.restore()
+      write(ctx, pin.rate, pos.x, pos.y + 0.5, 11.5, pin.fill, { weight: 700, align: "center" })
     }
   }
 
