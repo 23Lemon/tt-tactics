@@ -137,10 +137,18 @@ function createBatch6Harness(t, options = {}) {
     return { status: res.status, json, headers: res.headers, text }
   }
 
-  async function registerVerifyAndSignIn({ name, email, password, userAgent = "Device/1.0" }) {
-    const signUp = await req("/api/auth/sign-up/email", {
+  let b6Seq = 0
+  async function registerVerifyAndSignIn({ username, name, email, password, userAgent = "Device/1.0" }) {
+    b6Seq += 1
+    const resolvedUsername =
+      username ??
+      `u_${String(email ?? "b6")
+        .split("@")[0]
+        .replace(/[^A-Za-z0-9_-]/g, "_")
+        .slice(0, 15)}_${b6Seq}`
+    const signUp = await req("/api/auth/sign-up/username", {
       method: "POST",
-      body: { name, email, password },
+      body: { username: resolvedUsername, name, email, password },
     })
     assert.equal(signUp.status, 200)
     const verifyMail = mailer.latestFor(email, "verify-email")
@@ -719,8 +727,11 @@ test("independent revocation ledger prevents resurrection of deleted accounts AN
   // - deletedUser: will be deleted after hot backup
   // - survivingUser (also configured admin): will change password, revoke a session, logout short admin session, consume recovery code, consume reset token
   // - emailChangeUser: will change email old->new after hot backup
+  let createVerSeq = 0
   async function createVerified(name, email, password) {
-    const s = await req1("/api/auth/sign-up/email", { method: "POST", body: { name, email, password } })
+    createVerSeq += 1
+    const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${createVerSeq}`
+    const s = await req1("/api/auth/sign-up/username", { method: "POST", body: { username, name, email, password } })
     assert.equal(s.status, 200)
     const v = await req1(`/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor(email, "verify-email").token)}`)
     assert.equal(v.status, 200)
@@ -1199,9 +1210,9 @@ test("admin short-session-only logout does not resurrect after hot-backup rollba
   }
 
   let r1 = call(app1)
-  const su = await r1("/api/auth/sign-up/email", {
+  const su = await r1("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "管理员", email: "admin-b6@example.test", password: "AdminPass!123" },
+    body: { username: "b6_mgr_01", name: "管理员", email: "admin-b6@example.test", password: "AdminPass!123" },
   })
   assert.equal(su.status, 200)
   const adminId = su.json.user.id
@@ -1335,8 +1346,11 @@ test("deletion lifecycle hot-backup rollbacks: cancel survives grace-period back
   const app1 = createApp({ db: db1.db, auth: auth1, now })
   const req1 = makeCall(app1)
 
+  let rollbackSeq = 0
   async function setupUser(name, email, password, routineTitle) {
-    assert.equal((await req1("/api/auth/sign-up/email", { method: "POST", body: { name, email, password } })).status, 200)
+    rollbackSeq += 1
+    const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${rollbackSeq}`
+    assert.equal((await req1("/api/auth/sign-up/username", { method: "POST", body: { username, name, email, password } })).status, 200)
     const vToken = mailer.latestFor(email, "verify-email").token
     assert.equal((await req1(`/api/auth/verify-email?token=${encodeURIComponent(vToken)}`)).status, 200)
     const jar = makeJar()
@@ -1495,7 +1509,7 @@ test("deletion lifecycle hot-backup rollbacks: cancel survives grace-period back
   const appPre1 = createApp({ db: dbPre1.db, auth: authPre1, now: nowPre })
   const reqPre1 = makeCall(appPre1)
 
-  assert.equal((await reqPre1("/api/auth/sign-up/email", { method: "POST", body: { name: "反向回滚", email: "prereq@example.test", password: "PreReqPass!123" } })).status, 200)
+  assert.equal((await reqPre1("/api/auth/sign-up/username", { method: "POST", body: { username: "prereq_user_01", name: "反向回滚", email: "prereq@example.test", password: "PreReqPass!123" } })).status, 200)
   await reqPre1(`/api/auth/verify-email?token=${encodeURIComponent(mailerPre.latestFor("prereq@example.test", "verify-email").token)}`)
   const jarPre = makeJar()
   assert.equal((await reqPre1("/api/auth/sign-in/email", { method: "POST", jar: jarPre, body: { email: "prereq@example.test", password: "PreReqPass!123" } })).status, 200)

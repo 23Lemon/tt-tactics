@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { MAX_CATEGORY_LENGTH, validateSteps } from "../../lib/table-tennis/catalog.mjs"
+import { MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, validateSteps } from "../../lib/table-tennis/catalog.mjs"
 import { noReceiveGroups, validReceiveGroups } from "../../lib/table-tennis/repertoire.mjs"
 import {
   changeRoundLastReply,
@@ -133,7 +133,7 @@ export function validateRoutinePayload(
     !STATUSES.has(input.status) ||
     typeof input.title !== "string" ||
     !input.title.trim() ||
-    input.title.trim().length > 60 ||
+    input.title.trim().length > MAX_ROUTINE_TITLE_LENGTH ||
     typeof category !== "string" ||
     category.trim().length > MAX_CATEGORY_LENGTH ||
     typeof note !== "string" ||

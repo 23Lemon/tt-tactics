@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRoutineStorage } from './routine-storage-context.js'
 import { ArrowLeft, Folder, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
-import { STROKES, patternKey, pointZone, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { MAX_ROUTINE_TITLE_LENGTH, STROKES, patternKey, pointZone, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { lastOpponentReplyIndex, maxObservedShots, resolveReviewRouteMatch, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
 import { describeCurrentRoute, fromRoutine, receiverAt, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './rally-domain.mjs'
 import { buildPracticeEntries, createPracticeSlots, markSlotVisited, reconcilePracticeSlots, setSlotReplay, setSlotReplayById, swapPracticeSlots } from './practice-slots.mjs'
@@ -64,7 +64,7 @@ export function formatRoutineHeadline(item) {
       ? `接${describeShot(item, first[0], 0)}${zoneName(first[0].zone)}`
       : `${describeShot(item, first[0], 0)}发${zoneName(first[0].zone)}`)
     : ''
-  const title = item.title?.trim() || serveText || '未命名套路'
+  const title = item.title?.trim().slice(0, MAX_ROUTINE_TITLE_LENGTH) || serveText || '未命名套路'
   const countInfo = routeCountSummary(item.steps, item.mode)
   return { title, serveText, countInfo, multiroute: routes.length > 1 }
 }
@@ -721,6 +721,7 @@ function RoutineMetadata({ item, noteEditing = false, onEditingChange, onNoteDir
     const form = new FormData(event.currentTarget)
     const title = titleValue.trim()
     if (!title) return setError('请填写套路名称。')
+    if (title.length > MAX_ROUTINE_TITLE_LENGTH) return setError(`套路名称最多 ${MAX_ROUTINE_TITLE_LENGTH} 个字。`)
     setBusy(true)
     try {
       const nextNote = noteEditing ? (item.note ?? '') : noteValue.trim()

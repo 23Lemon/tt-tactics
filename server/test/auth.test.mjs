@@ -8,7 +8,7 @@ import path from "node:path"
 import test from "node:test"
 import * as OTPAuth from "otpauth"
 import { createApp } from "../src/app.mjs"
-import { createAuthService } from "../src/auth.mjs"
+import { DEFAULT_FAILED_LOGIN_WINDOW_MS, FAILED_LOGIN_ALERT_THRESHOLD, createAuthService } from "../src/auth.mjs"
 import { resolveAuthConfig } from "../src/config.mjs"
 import { openDatabase } from "../src/db/client.mjs"
 import { session as sessionTable } from "../src/db/schema.mjs"
@@ -137,10 +137,18 @@ function createAuthTestHarness(t, options = {}) {
     return { status: res.status, json, headers: res.headers, text }
   }
 
-  async function registerAndVerify({ name, email, password, inviteCode }) {
-    const signUpRes = await req("/api/auth/sign-up/email", {
+  let signUpSeq = 0
+  async function registerAndVerify({ username, name, email, password, inviteCode }) {
+    signUpSeq += 1
+    const resolvedUsername =
+      username ??
+      `u_${String(email ?? "player")
+        .split("@")[0]
+        .replace(/[^A-Za-z0-9_-]/g, "_")
+        .slice(0, 15)}_${signUpSeq}`
+    const signUpRes = await req("/api/auth/sign-up/username", {
       method: "POST",
-      body: { name, email, password, inviteCode },
+      body: { username: resolvedUsername, name, email, password, inviteCode },
     })
     assert.equal(signUpRes.status, 200)
     const verifyMail = mailer.latestFor(email, "verify-email")
@@ -271,22 +279,23 @@ test("incremental migration 0001 upgrades an existing Batch 2 (0000-only) databa
   }
 })
 
-test("invite-only registration enforces expiry, disable, maxUses concurrency, and allows duplicate nicknames", async (t) => {
+test("invite-only registration enforces expiry, disable, maxUses concurrency, allows duplicate nicknames, and blocks closed direct email sign-up", async (t) => {
   const h = createAuthTestHarness(t)
 
   // Missing and bogus invite codes are rejected.
-  const noInvite = await h.req("/api/auth/sign-up/email", {
+  const noInvite = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "球友", email: "no-invite@example.test", password: "Password!1234" },
+    body: { username: "no_invite_01", name: "球友", email: "no-invite@example.test", password: "Password!1234" },
   })
   assert.equal(noInvite.status, 403)
 
   // Disabled invite is rejected.
   const disabledInvite = h.authService.invites.createInvite({ maxUses: 5, expiresInMs: 60_000 })
   h.authService.invites.disableInvite(disabledInvite.id)
-  const disabledRes = await h.req("/api/auth/sign-up/email", {
+  const disabledRes = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "disabled_inv_01",
       name: "球友",
       email: "disabled@example.test",
       password: "Password!1234",
@@ -298,9 +307,10 @@ test("invite-only registration enforces expiry, disable, maxUses concurrency, an
   // Expired invite is rejected.
   const expiringInvite = h.authService.invites.createInvite({ maxUses: 5, expiresInMs: 5_000 })
   h.advanceTime(6_000)
-  const expiredRes = await h.req("/api/auth/sign-up/email", {
+  const expiredRes = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "expired_inv_01",
       name: "球友",
       email: "expired@example.test",
       password: "Password!1234",
@@ -309,13 +319,29 @@ test("invite-only registration enforces expiry, disable, maxUses concurrency, an
   })
   assert.equal(expiredRes.status, 403)
 
-  // Concurrent race on a single-use invite: strictly 1 succeeds, rest fail with 403.
+  // Legacy direct email-only sign-up is permanently closed and never consumes a valid invite.
   const singleUse = h.authService.invites.createInvite({ maxUses: 1, expiresInMs: 600_000 })
+  const closedDirectEmail = await h.req("/api/auth/sign-up/email", {
+    method: "POST",
+    body: {
+      name: "旧直注",
+      email: "legacy-direct@example.test",
+      password: "Password!1234",
+      inviteCode: singleUse.code,
+    },
+  })
+  assert.equal(closedDirectEmail.status, 400)
+  assert.equal(closedDirectEmail.json.code, "EMAIL_SIGNUP_DISABLED")
+  assert.equal(h.authService.invites.getInviteById(singleUse.id).usedCount, 0)
+  assert.equal(h.mailer.latestFor("legacy-direct@example.test", "verify-email"), null)
+
+  // Concurrent race on a single-use invite: strictly 1 succeeds, rest fail with 403.
   const raceResults = await Promise.all(
     [1, 2, 3, 4, 5].map((idx) =>
-      h.req("/api/auth/sign-up/email", {
+      h.req("/api/auth/sign-up/username", {
         method: "POST",
         body: {
+          username: `race_player_${idx}`,
           name: "重复昵称球友",
           email: `race-${idx}@example.test`,
           password: "Password!1234",
@@ -330,11 +356,12 @@ test("invite-only registration enforces expiry, disable, maxUses concurrency, an
   assert.equal(rejected.length, 4)
   assert.equal(h.authService.invites.getInviteById(singleUse.id).usedCount, 1)
 
-  // Duplicate nickname with a second email succeeds with another valid invite.
+  // Duplicate nickname with a distinct username succeeds with another valid invite.
   const secondInvite = h.authService.invites.createInvite({ maxUses: 2, expiresInMs: 600_000 })
-  const dupNick = await h.req("/api/auth/sign-up/email", {
+  const dupNick = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "second_nick_02",
       name: "重复昵称球友",
       email: "second-nick@example.test",
       password: "Password!1234",
@@ -350,12 +377,13 @@ test("sign-up auto-signs in and unlocks cloud sync immediately; email verificati
   const h = createAuthTestHarness(t)
   const invite = h.authService.invites.createInvite({ maxUses: 3, expiresInMs: 600_000 })
 
-  // Register user A with email -> auto-signs in immediately and can sync cloud data while emailVerified remains false.
+  // Register user A with required username + optional email -> auto-signs in immediately and can sync cloud data while email stays pending/unverified.
   const jarA = makeCookieJar()
-  const signUpA = await h.req("/api/auth/sign-up/email", {
+  const signUpA = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     jar: jarA,
     body: {
+      username: "alice_tt_01",
       name: "选手甲",
       email: "alice@example.test",
       password: "AlicePassword!1",
@@ -363,6 +391,9 @@ test("sign-up auto-signs in and unlocks cloud sync immediately; email verificati
     },
   })
   assert.equal(signUpA.status, 200)
+  assert.equal(signUpA.json.user.username, "alice_tt_01")
+  assert.equal(signUpA.json.user.email, null)
+  assert.equal(signUpA.json.user.pendingEmail, "alice@example.test")
   assert.equal(signUpA.json.user.emailVerified, false)
   assert.ok(jarA.header().includes("better-auth.session_token="))
 
@@ -1127,4 +1158,140 @@ test("POST /api/auth/sign-out honors X-TT-Expected-Account and refuses to revoke
   assert.equal(okSignOut.status, 200)
   const afterSignOut = await h.req("/api/auth/get-session", { jar })
   assert.equal(afterSignOut.json, null)
+})
+
+test("failed-login anomaly alerts use a 30-minute sliding window, reset on successful login, prune expired entries, and keep rate limits", async (t) => {
+  assert.equal(DEFAULT_FAILED_LOGIN_WINDOW_MS, 30 * 60 * 1000)
+  assert.equal(FAILED_LOGIN_ALERT_THRESHOLD, 3)
+
+  const h = createAuthTestHarness(t, {
+    registrationMode: "open",
+    initialNow: 1_800_000_000_000,
+    rateLimits: {
+      signIn: { windowMs: 15 * 60 * 1000, max: 5 },
+    },
+  })
+
+  // Create and verify target user + an idle user whose stale bucket must be pruned
+  for (const [username, email] of [
+    ["window_user", "window@example.test"],
+    ["stale_user", "stale@example.test"],
+  ]) {
+    const su = await h.req("/api/auth/sign-up/username", {
+      method: "POST",
+      body: { username, email, password: "WindowPassword!123" },
+    })
+    assert.equal(su.status, 200)
+    const verifyMail = h.mailer.latestFor(email, "verify-email")
+    const vr = await h.req(`/api/auth/verify-email?token=${encodeURIComponent(verifyMail.token)}`)
+    assert.equal(vr.status, 200)
+  }
+
+  const burstAlerts = () =>
+    h.mailer
+      .listFor("window@example.test", "security-alert")
+      .filter((m) => m.meta?.event === "failed_login_burst")
+
+  // Stale user fails once at t=0
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "stale_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+
+  // Target user fails at t=0m and t=12m (2 failures < threshold 3)
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+  h.advanceTime(12 * 60 * 1000)
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+  assert.equal(burstAlerts().length, 0)
+  assert.equal(h.authService.getFailedLoginWindowStats().trackedUsers, 2)
+
+  // Advance to t=31m (>30m since t=0m!): stale_user's t=0m entry expires & is pruned,
+  // and window_user's t=0m failure slides out, so failing at t=31m makes only 2 active failures ([12m, 31m]) -> NO alert!
+  h.advanceTime(19 * 60 * 1000)
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+  assert.equal(burstAlerts().length, 0, "cross-window 3rd failure after 1st expired must not fire alert")
+  assert.equal(h.authService.getFailedLoginWindowStats().trackedUsers, 1, "expired stale_user bucket must be pruned")
+
+  // Failing at t=35m reaches 3 failures within [5m, 35m] ([12m, 31m, 35m]) -> triggers Alert #1!
+  h.advanceTime(4 * 60 * 1000)
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+  assert.equal(burstAlerts().length, 1)
+  assert.equal(burstAlerts()[0].meta.attempts, 3)
+
+  // Advancing to t=43m (12m slides out, leaving [31m, 35m] already alerted) + 1 failure -> must NOT re-alert on single failure
+  h.advanceTime(8 * 60 * 1000)
+  assert.equal(
+    (await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })).status,
+    401,
+  )
+  assert.equal(burstAlerts().length, 1)
+
+  // Successful login resets the user's failed-login counter immediately
+  h.advanceTime(20 * 60 * 1000)
+  const okLogin = await h.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    body: { identifier: "window_user", password: "WindowPassword!123" },
+  })
+  assert.equal(okLogin.status, 200)
+  assert.equal(h.authService.getFailedLoginWindowStats().trackedUsers, 0)
+
+  // 2 more failures after successful reset do NOT trigger an alert
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(
+      (await h.req("/api/auth/sign-in/identifier", {
+        method: "POST",
+        body: { identifier: "window_user", password: "WrongPassword!000" },
+      })).status,
+      401,
+    )
+  }
+  assert.equal(burstAlerts().length, 1)
+
+  // Rate limiting still triggers 429 when exceeding max (5 per 15m: 1 okLogin + 2 fails + 2 fails = 5, 6th -> 429)
+  for (let i = 0; i < 2; i += 1) {
+    await h.req("/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "window_user", password: "WrongPassword!000" },
+    })
+  }
+  const limited = await h.req("/api/auth/sign-in/identifier", {
+    method: "POST",
+    body: { identifier: "window_user", password: "WrongPassword!000" },
+  })
+  assert.equal(limited.status, 429)
+
+  // After >30m idle, all buckets expire and are cleaned up
+  h.advanceTime(31 * 60 * 1000)
+  h.authService.pruneExpiredFailedLogins(true)
+  assert.equal(h.authService.getFailedLoginWindowStats().trackedUsers, 0)
 })

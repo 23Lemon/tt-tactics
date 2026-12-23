@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildRoutineSteps, chooseStroke, createDraft, getSuggestions, updateServe } from "../../app/rally/rally-domain.mjs"
+import { reviewRevision } from "../../lib/table-tennis/round-review.mjs"
 import { importRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { createMemoryAccountBackendFactory } from "../src/account-cache.mjs"
 import {
@@ -72,6 +73,7 @@ function makeFakeCloud({
   let disposed = false
   let authMismatchHandler = () => {}
   let appendCalls = 0
+  let deleteCalls = 0
   let prefs = { account: accountId, groups: ["push"], revision: 1 }
 
   function networkErr() {
@@ -87,6 +89,7 @@ function makeFakeCloud({
     imports,
     setOnline(value) { isOnline = value },
     getAppendCalls: () => appendCalls,
+    getDeleteCalls: () => deleteCalls,
     setAuthMismatchHandler(fn) { authMismatchHandler = fn ?? (() => {}) },
     dispose() { disposed = true },
     isDisposed: () => disposed,
@@ -171,6 +174,16 @@ function makeFakeCloud({
 
     async deleteRoutine(item) {
       if (!isOnline) throw networkErr()
+      deleteCalls += 1
+      const current = routines.get(item.id)
+      const currentRevHash = await reviewRevision(current?.reviews ?? [])
+      const clientRevHash = await reviewRevision(item.reviews ?? [])
+      if (!current || current.revision !== item.revision || currentRevHash !== clientRevHash) {
+        const err = new Error("确认删除前有新的实战改动。请关闭此窗口，重新打开套路后再确认。")
+        err.status = 409
+        err.code = "REVIEW_REVISION_CONFLICT"
+        throw err
+      }
       routines.delete(item.id)
     },
 
@@ -1433,4 +1446,125 @@ test("round-2 regression: slow signOut race across SYNC, EXPORT, and DISCARD pre
     assert.equal(inspectWebDrafts(accountId, local).hasUnsaved, true, `${mode}: sibling tab draft MUST survive slow signOut`)
     assert.equal(isLastAccountSessionExpired(readLastAccount(local), Date.now()), true, `${mode}: account MUST be locked against offline reopen`)
   }
+})
+
+test("deleteRoutine blocks when queued or failed local reviews exist, succeeds after sync recovery, handles flush races, and preserves server 409 conflict protection", async () => {
+  const local = memoryStorage()
+  const backendFactory = createMemoryAccountBackendFactory()
+  const rA = makeRoutine("serve", "含待补传复盘的套路")
+  let failAppend = null
+  let releaseAppend = null
+  let appendGate = null
+  let appendEntered = null
+  const cloud = makeFakeCloud({
+    accountId: "user-del-guard",
+    initialRoutines: [rA],
+    online: true,
+    onAppendCall: async () => {
+      if (appendEntered) appendEntered()
+      if (appendGate) await appendGate
+      if (failAppend) throw failAppend
+    },
+  })
+
+  let onlineFlag = true
+  let trashedCount = 0
+  const store = createOfflineAccountStorage({
+    accountId: "user-del-guard",
+    cloudStorage: cloud,
+    accountBackend: backendFactory.createForAccount("user-del-guard"),
+    getLocalStorage: () => local,
+    getLocks: () => null,
+    targetWindow: () => null,
+    targetDocument: () => null,
+    BroadcastChannelImpl: () => undefined,
+    isNavigatorOnline: () => onlineFlag,
+    onRoutineTrashed: () => { trashedCount += 1 },
+  })
+  await store.listRoutines()
+
+  // 1) Offline queued review -> deleteRoutine must block locally without hitting cloud DELETE or stranding queue
+  onlineFlag = false
+  cloud.setOnline(false)
+  await store.saveRoundReview(rA.id, {
+    id: "f1111111-1111-4111-8111-111111111111",
+    recordedAt: 1700000500000,
+    summary: "离线待传复盘",
+    entries: [],
+  })
+  const [overlaidOffline] = await store.listRoutines()
+  assert.equal(overlaidOffline.reviews.length, 1)
+
+  onlineFlag = true
+  cloud.setOnline(true)
+  // Even once network flag flips back before flush runs, deleting with a pending queue entry is blocked locally
+  await assert.rejects(
+    () => store.deleteRoutine(overlaidOffline),
+    (err) => err.code === "LOCAL_UNSYNCED_REVIEWS" && err.status === 409 && /待补传|同步/.test(err.message),
+  )
+  // Also blocks if caller passed stale pre-overlay rA (preventing cloud delete + orphaned queue!)
+  await assert.rejects(
+    () => store.deleteRoutine(rA),
+    (err) => err.code === "LOCAL_UNSYNCED_REVIEWS" && err.status === 409,
+  )
+  assert.equal(cloud.getDeleteCalls(), 0)
+  assert.equal(cloud.routines.has(rA.id), true)
+
+  // 2) Failed upload state -> deleteRoutine prompts clearly about failed unsynced review
+  const badErr = new Error("模拟补传校验拒绝")
+  badErr.status = 422
+  failAppend = badErr
+  const failedFlush = await store.flushQueue({ manual: false })
+  assert.equal(failedFlush.failedCount, 1)
+  await assert.rejects(
+    () => store.deleteRoutine(overlaidOffline),
+    (err) => err.code === "LOCAL_UNSYNCED_REVIEWS" && /补传失败|立即重试/.test(err.message),
+  )
+  assert.equal(cloud.getDeleteCalls(), 0)
+
+  // 3) Race: manual flush is in-flight concurrently with deleteRoutine -> waits for flush, then deletes cleanly!
+  failAppend = null
+  appendGate = new Promise((resolve) => { releaseAppend = resolve })
+  const enteredPromise = new Promise((resolve) => { appendEntered = resolve })
+  const inflightFlush = store.flushQueue({ manual: true })
+  await enteredPromise
+
+  const concurrentDelete = store.deleteRoutine(overlaidOffline)
+  // Must NOT have called cloud.deleteRoutine while append is still in-flight!
+  assert.equal(cloud.getDeleteCalls(), 0)
+  releaseAppend()
+  await Promise.all([inflightFlush, concurrentDelete])
+
+  assert.equal(cloud.getDeleteCalls(), 1)
+  assert.equal(cloud.routines.has(rA.id), false)
+  assert.equal((await store.getSyncStatus()).totalCount, 0)
+  assert.equal(trashedCount, 1)
+
+  // 4) Cross-tab lock busy race: another tab holds the account exclusive lock -> rejects with SYNC_IN_PROGRESS
+  const rB = { ...makeRoutine("receive", "并发锁测试套路"), id: "22222222-2222-4222-8222-222222222222" }
+  cloud.routines.set(rB.id, structuredClone(rB))
+  await store.listRoutines()
+  local.setItem("tt-tactics:web:account-op-lock:v1:user-del-guard", JSON.stringify({ token: "other-tab", expiresAt: Date.now() + 30_000 }))
+  await assert.rejects(
+    () => store.deleteRoutine(rB),
+    (err) => err.code === "SYNC_IN_PROGRESS" && err.status === 409,
+  )
+  local.removeItem("tt-tactics:web:account-op-lock:v1:user-del-guard")
+
+  // 5) Preserves server 409 concurrent conflict protection when another device added a review on cloud
+  cloud.routines.get(rB.id).reviews.push({
+    id: "f2222222-2222-4222-8222-222222222222",
+    recordedAt: 1700000510000,
+    summary: "另一台设备新增的实战",
+    entries: [],
+  })
+  await assert.rejects(
+    () => store.deleteRoutine(rB),
+    (err) => err.status === 409 && err.code === "REVIEW_REVISION_CONFLICT",
+  )
+  assert.equal(cloud.routines.has(rB.id), true)
+  const [refreshedB] = await store.listRoutines()
+  await store.deleteRoutine(refreshedB)
+  assert.equal(cloud.routines.has(rB.id), false)
+  store.dispose()
 })

@@ -190,10 +190,18 @@ function createBatch7Harness(
     return { status: res.status, headers: res.headers, json, text }
   }
 
-  async function registerUser({ name, email, password, inviteCode, verify = true }) {
-    const su = await req("/api/auth/sign-up/email", {
+  let b7Seq = 0
+  async function registerUser({ username, name, email, password, inviteCode, verify = true }) {
+    b7Seq += 1
+    const resolvedUsername =
+      username ??
+      `u_${String(email ?? "b7")
+        .split("@")[0]
+        .replace(/[^A-Za-z0-9_-]/g, "_")
+        .slice(0, 15)}_${b7Seq}`
+    const su = await req("/api/auth/sign-up/username", {
       method: "POST",
-      body: { name, email, password, ...(inviteCode ? { inviteCode } : {}) },
+      body: { username: resolvedUsername, name, email, password, ...(inviteCode ? { inviteCode } : {}) },
     })
     assert.equal(su.status, 200, `sign-up failed for ${email}: ${JSON.stringify(su.json)}`)
     const verifyMail = mailer.latestFor(email, "verify-email")
@@ -691,9 +699,9 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
   await h.enrollAdminTotp(adminJar, "AdminPassword!123")
 
   // 1. Default mode is invite-only: signup without invite is rejected
-  const noInviteRes = await h.req("/api/auth/sign-up/email", {
+  const noInviteRes = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "无码球友", email: "noinv@example.test", password: "StrongPassword!123" },
+    body: { username: "noinv_b7_01", name: "无码球友", email: "noinv@example.test", password: "StrongPassword!123" },
   })
   assert.equal(noInviteRes.status, 403)
 
@@ -740,9 +748,10 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
   assert.equal(disableInv.status, 200)
   assert.equal(disableInv.json.invite.status, "disabled")
 
-  const blockedByDisabledInv = await h.req("/api/auth/sign-up/email", {
+  const blockedByDisabledInv = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "beta2_b7",
       name: "内测二号",
       email: "beta2@example.test",
       password: "BetaPassword!123",
@@ -761,9 +770,9 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
   assert.equal(toOpen.status, 200)
   assert.equal(toOpen.json.registration.mode, "open")
 
-  const openSignUp = await h.req("/api/auth/sign-up/email", {
+  const openSignUp = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "开放注册球友", email: "openuser@example.test", password: "OpenPassword!123" },
+    body: { username: "open_user_b7", name: "开放注册球友", email: "openuser@example.test", password: "OpenPassword!123" },
   })
   assert.equal(openSignUp.status, 200)
 
@@ -783,9 +792,10 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
   assert.equal(toClosed.status, 200)
   assert.equal(toClosed.json.registration.mode, "closed")
 
-  const closedSignUp = await h.req("/api/auth/sign-up/email", {
+  const closedSignUp = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "closed_user_b7",
       name: "关闭期球友",
       email: "closeduser@example.test",
       password: "ClosedPassword!123",
@@ -797,9 +807,9 @@ test("invite code create/query/disable and 3 registration modes (invite-only, op
 
   // 5. Persistence across server remount/restart (env says open, DB setting says closed -> DB wins!)
   h.remountWithAdmins([adminUser.id], { registrationMode: "open" })
-  const persistedClosed = await h.req("/api/auth/sign-up/email", {
+  const persistedClosed = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "重启后注册", email: "afterrestart@example.test", password: "AfterPassword!123" },
+    body: { username: "restart_user_b7", name: "重启后注册", email: "afterrestart@example.test", password: "AfterPassword!123" },
   })
   assert.equal(persistedClosed.status, 403)
   assert.equal(persistedClosed.json.code, "REGISTRATION_CLOSED")
@@ -1131,18 +1141,18 @@ test("auth.mjs getRegistrationMode and isAccountDisabled fail closed on DB read 
        VALUES ('registration_mode', 'corrupted-mode', ?, 'test')`,
     )
     .run(h.getNow())
-  const corruptedRegSignup = await h.req("/api/auth/sign-up/email", {
+  const corruptedRegSignup = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "异常配置注册", email: "corrupt-reg@example.test", password: "StrongPassword!123" },
+    body: { username: "corrupt_reg_01", name: "异常配置注册", email: "corrupt-reg@example.test", password: "StrongPassword!123" },
   })
   assert.equal(corruptedRegSignup.status, 503)
   assert.equal(corruptedRegSignup.json.code, "AUTH_STORAGE_UNAVAILABLE")
 
   // 3. DB read error on site_settings (table missing/broken) -> fail closed (503 AUTH_STORAGE_UNAVAILABLE), NEVER allow open signup!
   h.database.sqlite.exec("DROP TABLE site_settings")
-  const brokenSiteSettingsSignup = await h.req("/api/auth/sign-up/email", {
+  const brokenSiteSettingsSignup = await h.req("/api/auth/sign-up/username", {
     method: "POST",
-    body: { name: "断库注册", email: "broken-reg@example.test", password: "StrongPassword!123" },
+    body: { username: "broken_reg_01", name: "断库注册", email: "broken-reg@example.test", password: "StrongPassword!123" },
   })
   assert.equal(brokenSiteSettingsSignup.status, 503)
   assert.equal(brokenSiteSettingsSignup.json.code, "AUTH_STORAGE_UNAVAILABLE")

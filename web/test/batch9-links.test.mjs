@@ -81,10 +81,10 @@ test("web/build.mjs emits non-sensitive versioned build-meta.json and preview se
   assert.equal((await metaRes.json()).version, "v0.9.0-test")
 
   // 4. Sign up, verify email via generated standalone action URL (follow 302 -> HTML shell!)
-  const signUp = await fetch(`${preview.origin}/api/auth/sign-up/email`, {
+  const signUp = await fetch(`${preview.origin}/api/auth/sign-up/username`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: preview.origin },
-    body: JSON.stringify({ name: "链接联测用户", email: "link-user@local.test", password: "LinkUser!1234" }),
+    body: JSON.stringify({ username: "link_user_01", name: "链接联测用户", email: "link-user@local.test", password: "LinkUser!1234" }),
   })
   assert.equal(signUp.status, 200)
   const verifyMail = mailer.latestFor("link-user@local.test", "verify-email")

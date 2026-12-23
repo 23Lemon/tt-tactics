@@ -278,11 +278,14 @@ async function runBrowserAdminWalkthrough() {
     authService = createAuthService({ db: database.db, authConfig, mailer, now })
     let app = createApp({ db: database.db, auth: authService, now })
 
+    let b7SeedSeq = 0
     async function seedUser(name, email, password) {
-      const su = await app.request(`${webOrigin}/api/auth/sign-up/email`, {
+      b7SeedSeq += 1
+      const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${b7SeedSeq}`
+      const su = await app.request(`${webOrigin}/api/auth/sign-up/username`, {
         method: "POST",
         headers: { Origin: webOrigin, "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ username, name, email, password }),
       })
       assert.equal(su.status, 200)
       const token = mailer.latestFor(email, "verify-email").token

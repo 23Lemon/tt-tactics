@@ -3,7 +3,7 @@ import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { getChatGPTUser } from "../../chatgpt-auth";
 import { getDb } from "../../../db";
 import { routines } from "../../../db/schema";
-import { MAX_CATEGORY_LENGTH, validateSteps } from "../../../lib/table-tennis/catalog.mjs";
+import { MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, validateSteps } from "../../../lib/table-tennis/catalog.mjs";
 
 import { changeRoundLastReply, changeRoundSummary, maxSummaryLength, reviewRevision, validateRoundReview } from "../../../lib/table-tennis/round-review.mjs";
 
@@ -31,7 +31,7 @@ async function save(request: Request, update: boolean) {
     (data.hand !== "left" && data.hand !== "right") ||
     (data.myHand !== undefined && data.myHand !== "left" && data.myHand !== "right") ||
     (data.status !== "using" && data.status !== "practice") ||
-    typeof data.title !== "string" || !data.title.trim() || data.title.trim().length > 60 ||
+    typeof data.title !== "string" || !data.title.trim() || data.title.trim().length > MAX_ROUTINE_TITLE_LENGTH ||
     (data.category !== undefined && (typeof data.category !== "string" || data.category.trim().length > MAX_CATEGORY_LENGTH)) ||
     typeof data.note !== "string" || data.note.length > 1000) {
     return respond({ error: "请检查套路名称、备注和线路。" }, 400);

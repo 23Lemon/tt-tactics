@@ -703,7 +703,7 @@ test("no-email admin TOTP, admin user listing/disable, and no-email account dele
   assert.equal((await h.req("/api/admin/overview", { jar: freshAdminBrowser })).status, 403)
 })
 
-test("Round 1 regressions: pending-email login hint, bind-email currentPassword + target rate limit, stale verification links rejected after verify/reset, legacy sign-up/email anti-squatting, and verify-email template copy", async (t) => {
+test("Round 1 regressions: pending-email login hint, bind-email currentPassword + target rate limit, stale verification links rejected after verify/reset, closed direct email sign-up, legacy email anti-squatting, and verify-email template copy", async (t) => {
   const h = createHarness(t, {
     registrationMode: "open",
     rateLimits: {
@@ -798,15 +798,57 @@ test("Round 1 regressions: pending-email login hint, bind-email currentPassword 
   assert.equal(clickStale2.json.code, "TOKEN_ALREADY_USED")
   assert.equal(staleJar.header(), "")
 
-  // 4. Stale LEGACY verify-email link: send 2 links -> click #1 -> reset password -> click #2 MUST fail & issue NO session
+  // 4. Legacy direct email sign-up is permanently closed; pre-0005 legacy verify-email links stay single-use
   const hLegacy = createHarness(t, { registrationMode: "open" })
+  const closedDirectRes = await hLegacy.req("/api/auth/sign-up/email", {
+    method: "POST",
+    body: { name: "旧路径", email: "closed-direct@example.test", password: "LegacyPass!123" },
+  })
+  assert.equal(closedDirectRes.status, 400)
+  assert.equal(closedDirectRes.json.code, "EMAIL_SIGNUP_DISABLED")
+  assert.equal(hLegacy.mailer.latestFor("closed-direct@example.test", "verify-email"), null)
+
+  const { hashPassword } = await import("better-auth/crypto")
+  async function seedPre0005EmailOnlyUser({ name, email, password, emailVerified = 0 }) {
+    const id = randomUUID()
+    const ts = Date.now()
+    const pwHash = await hashPassword(password)
+    hLegacy.database.sqlite
+      .prepare(
+        "INSERT INTO user (id, name, username, username_normalized, email, pending_email, email_verified, created_at, updated_at) VALUES (?, ?, NULL, NULL, ?, NULL, ?, ?, ?)",
+      )
+      .run(id, name, email.toLowerCase(), emailVerified ? 1 : 0, ts, ts)
+    hLegacy.database.sqlite
+      .prepare(
+        "INSERT INTO account (id, account_id, provider_id, user_id, password, created_at, updated_at) VALUES (?, ?, 'credential', ?, ?, ?, ?)",
+      )
+      .run(randomUUID(), id, id, pwHash, ts, ts)
+    return id
+  }
+
+  await seedPre0005EmailOnlyUser({
+    name: "旧路径",
+    email: "legacy-stale@example.test",
+    password: "LegacyPass!123",
+    emailVerified: 0,
+  })
   const legacyJar = makeCookieJar()
   assert.equal(
     (
-      await hLegacy.req("/api/auth/sign-up/email", {
+      await hLegacy.req("/api/auth/sign-in/identifier", {
         method: "POST",
         jar: legacyJar,
-        body: { name: "旧路径", email: "legacy-stale@example.test", password: "LegacyPass!123" },
+        body: { identifier: "legacy-stale@example.test", password: "LegacyPass!123" },
+      })
+    ).status,
+    200,
+  )
+  assert.equal(
+    (
+      await hLegacy.req("/api/auth/send-verification-email", {
+        method: "POST",
+        jar: legacyJar,
+        body: { email: "legacy-stale@example.test" },
       })
     ).status,
     200,
@@ -833,14 +875,12 @@ test("Round 1 regressions: pending-email login hint, bind-email currentPassword 
   assert.equal(staleLegacyJar.header(), "")
 
   // 5. Legacy no-username unverified account's user.email is PROTECTED (never cleared/transferred on conflict!)
-  const legacyUnvJar = makeCookieJar()
-  const legacyUnvReg = await hLegacy.req("/api/auth/sign-up/email", {
-    method: "POST",
-    jar: legacyUnvJar,
-    body: { name: "旧未验球友", email: "legacy-protected@example.test", password: "LegacyUser!123" },
+  const legacyUnvId = await seedPre0005EmailOnlyUser({
+    name: "旧未验球友",
+    email: "legacy-protected@example.test",
+    password: "LegacyUser!123",
+    emailVerified: 0,
   })
-  assert.equal(legacyUnvReg.status, 200)
-  const legacyUnvId = legacyUnvReg.json.user.id
   // Seed a routine belonging to this legacy unverified account to prove data is preserved
   hLegacy.database.sqlite
     .prepare(
@@ -918,15 +958,12 @@ test("Round 1 regressions: pending-email login hint, bind-email currentPassword 
   )
   const raceMail = hLegacy.mailer.latestFor("race-protected@example.test", "verify-email")
   const raceUrl = new URL(raceMail.url)
-  assert.equal(
-    (
-      await hLegacy.req("/api/auth/sign-up/email", {
-        method: "POST",
-        body: { name: "竞态旧号", email: "race-protected@example.test", password: "RaceLegacy!123" },
-      })
-    ).status,
-    200,
-  )
+  await seedPre0005EmailOnlyUser({
+    name: "竞态旧号",
+    email: "race-protected@example.test",
+    password: "RaceLegacy!123",
+    emailVerified: 0,
+  })
   const raceClickJar = makeCookieJar()
   const raceClick = await hLegacy.req(`${raceUrl.pathname}${raceUrl.search}`, { jar: raceClickJar })
   assert.equal(raceClick.status, 409)

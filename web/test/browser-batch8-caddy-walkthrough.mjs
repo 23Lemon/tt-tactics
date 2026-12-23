@@ -215,7 +215,7 @@ async function startLocalCaddy({ caddyBin, listenAddr, webDistDir, apiUpstream, 
   const env = {
     ...process.env,
     CADDY_LISTEN_ADDR: listenAddr,
-    WEB_DIST_DIR: webDistDir,
+    WEB_DIST_DIR: JSON.stringify(webDistDir),
     API_UPSTREAM: apiUpstream,
     XDG_DATA_HOME: path.join(dataDir, "xdg-data"),
     XDG_CONFIG_HOME: path.join(dataDir, "xdg-config"),
@@ -323,11 +323,14 @@ async function runWalkthrough() {
       backupStatusPath,
     })
 
+    let b8SeedSeq = 0
     async function seedUser(name, email, password) {
-      const r = await fetch(`${apiServer.origin}/api/auth/sign-up/email`, {
+      b8SeedSeq += 1
+      const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${b8SeedSeq}`
+      const r = await fetch(`${apiServer.origin}/api/auth/sign-up/username`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: caddyOrigin },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ username, name, email, password }),
       })
       assert.equal(r.status, 200)
       const userId = (await r.json()).user.id
@@ -421,7 +424,7 @@ async function runWalkthrough() {
     function inspectRecord(rec) {
       if (!rec.url) return
       const lower = rec.headers
-      if (rec.url.endsWith("/api/auth/sign-in/email") && rec.method === "POST") {
+      if (rec.url.endsWith("/api/auth/sign-in/identifier") && rec.method === "POST") {
         if (lower.origin) observed.signInOrigin = lower.origin
         if (rec.status) observed.signInStatus = rec.status
         if (rec.setCookie && rec.setCookie.includes("better-auth.session_token=")) {
@@ -486,10 +489,10 @@ async function runWalkthrough() {
 
     // Open auth modal and submit player credentials in real browser UI.
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), {
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), {
       label: "login email input",
     })
-    await setReactInputValue(cdp, 'input[type="email"]', "caddy-player@local.test")
+    await setReactInputValue(cdp, 'input[autocomplete="username"]', "caddy-player@local.test")
     await setReactInputValue(cdp, 'input[type="password"]', "PlayerCaddy!123")
     await cdp.eval(`(() => {
       const form = document.querySelector("form")
@@ -533,7 +536,7 @@ async function runWalkthrough() {
       { label: "cloud routine persists after browser reload via Caddy" },
     )
 
-    assert.equal(observed.signInOrigin, caddyOrigin, "Browser POST /api/auth/sign-in/email must send Caddy Origin")
+    assert.equal(observed.signInOrigin, caddyOrigin, "Browser POST /api/auth/sign-in/identifier must send Caddy Origin")
     assert.equal(observed.signInStatus, 200)
     assert.equal(observed.signInSetCookiePresent, true, "Caddy must forward Set-Cookie to Chrome")
     assert.equal(observed.getSessionCookieSent, true, "Chrome must send Cookie back through Caddy")
@@ -553,10 +556,10 @@ async function runWalkthrough() {
     assert.equal(okBackup.statusWriteOk, true)
 
     await cdp.send("Page.navigate", { url: `${caddyOrigin}/admin` })
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), {
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), {
       label: "admin login gate",
     })
-    await setReactInputValue(cdp, 'input[type="email"]', "caddy-admin@local.test")
+    await setReactInputValue(cdp, 'input[autocomplete="username"]', "caddy-admin@local.test")
     await setReactInputValue(cdp, 'input[type="password"]', "AdminCaddy!123")
     await cdp.eval(`document.querySelector("form").requestSubmit()`)
 

@@ -238,10 +238,10 @@ async function runBrowserWalkthrough() {
     // Seed verified user + one routine directly via backend app so browser signs in cleanly.
     const email = "narrow-b6@local.test"
     const password = "NarrowPass!123"
-    const suRes = await app.request(`${webOrigin}/api/auth/sign-up/email`, {
+    const suRes = await app.request(`${webOrigin}/api/auth/sign-up/username`, {
       method: "POST",
       headers: { Origin: webOrigin, "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "窄屏实测球友", email, password }),
+      body: JSON.stringify({ username: "narrow_b6_01", name: "窄屏实测球友", email, password }),
     })
     assert.equal(suRes.status, 200)
     const verifyToken = mailer.latestFor(email, "verify-email").token

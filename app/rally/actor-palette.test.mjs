@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { serveShot } from '../../lib/table-tennis/catalog.mjs'
+import fs from 'node:fs'
+import { MAX_ROUTINE_STEPS, serveShot } from '../../lib/table-tennis/catalog.mjs'
 import { buildRoutineCard } from '../../lib/table-tennis/routine-card.mjs'
-import { ACTOR_PALETTE, resolveActorPalette, resolveShotActor } from './actor-palette.mjs'
+import { ACTOR_PALETTE, numberBadgeStyle, resolveActorPalette, resolveBadgeActor, resolveShotActor } from './actor-palette.mjs'
 import { layoutCardPins } from '../routine-card-canvas.mjs'
 
 test('击球方按发球/接发模式准确判定，而非固定奇偶板或仅看落点半台', () => {
@@ -81,4 +82,25 @@ test('静态卡片编号布局避让重合落点并将靠边编号收敛在球�
   const shiftSelected = Math.hypot(laid[1].dx - 300, laid[1].dy - 300)
   const shiftOther = Math.hypot(laid[2].dx - 302, laid[2].dy - 301)
   assert.ok(shiftSelected < shiftOther, 'selected pin should stay closer to its exact landing point')
+})
+
+test('NumberBadge 按双方配色与形状支持 1–8 板（含 5–8 续板），且已移除废弃的 app/court.jsx', () => {
+  assert.equal(fs.existsSync(new URL('../court.jsx', import.meta.url)), false, 'deprecated app/court.jsx must be removed')
+  const controlsSource = fs.readFileSync(new URL('../routine-controls.jsx', import.meta.url), 'utf8')
+  assert.ok(!controlsSource.includes('./court'), 'routine-controls.jsx must not import ./court')
+  assert.ok(controlsSource.includes('export function NumberBadge'), 'NumberBadge should be exported from routine-controls.jsx')
+
+  for (const mode of ['serve', 'receive']) {
+    for (let index = 0; index < MAX_ROUTINE_STEPS; index++) {
+      const actor = resolveBadgeActor(index, undefined, mode)
+      const expectedActor = (index % 2 === 0) === (mode === 'serve') ? 'me' : 'opponent'
+      assert.equal(actor, expectedActor, `board ${index + 1} (${mode}) actor mismatch`)
+      const style = numberBadgeStyle(actor)
+      const palette = ACTOR_PALETTE[expectedActor]
+      assert.equal(style.background, palette.uiSoft, `board ${index + 1} (${mode}) background must be defined`)
+      assert.equal(style.color, palette.uiAccent, `board ${index + 1} (${mode}) color must be defined`)
+      assert.equal(style.borderRadius, expectedActor === 'opponent' ? '6px' : '50%')
+      assert.ok(style.border.includes(palette.uiBorder))
+    }
+  }
 })

@@ -286,10 +286,10 @@ async function run() {
     const seedInv = seedAuth.invites.createInvite({ maxUses: 5, expiresInMs: 3_600_000, label: "qr-seed" })
 
     const signUpRes = await seedApp.fetch(
-      new Request(`${webOrigin}/api/auth/sign-up/email`, {
+      new Request(`${webOrigin}/api/auth/sign-up/username`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: webOrigin },
-        body: JSON.stringify({ name: "本地测试管理员", email: adminEmail, password: adminPass, inviteCode: seedInv.code }),
+        body: JSON.stringify({ username: "qr_mgr_01", name: "本地测试管理员", email: adminEmail, password: adminPass, inviteCode: seedInv.code }),
       }),
     )
     assert.equal(signUpRes.status, 200)

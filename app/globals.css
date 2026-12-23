@@ -49,7 +49,8 @@ button.court-zone.aimed span { transform: translateY(-16px); }
 .status.practice { color: #825925; background: #fff2d9; }
 .routine-note { font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
 .route-summary { list-style: none; display: flex; flex-wrap: wrap; gap: 9px 17px; margin: 0; padding: 0; }
-.route-summary li { display: flex; align-items: center; gap: 6px; }
+.route-summary li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.route-summary li > span:last-child { min-width: 0; }
 .route-summary li strong, .route-summary li small { display: block; }
 .route-summary li strong { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .route-summary li small { font-size: 11px; color: var(--faint); }

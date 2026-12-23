@@ -81,7 +81,7 @@ export function inspectWebDrafts(accountId, storage = globalThis.localStorage) {
         if (steps) {
           const baseTitle = draft.saved?.title?.trim() || (mode === "serve" ? "未保存发球草稿" : "未保存接发草稿")
           completeRoutines.push({
-            title: draft.saved?.title?.trim() ? `${baseTitle}（本机草稿）`.slice(0, 60) : baseTitle,
+            title: (draft.saved?.title?.trim() ? `${baseTitle}（本机草稿）`.slice(0, 60).trim() : baseTitle.slice(0, 60).trim()) || "未保存草稿",
             mode,
             myHand: draft.myHand ?? "right",
             hand: draft.hand ?? "right",
