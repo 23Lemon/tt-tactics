@@ -77,10 +77,14 @@ async function call(app, pathname, { method = "GET", body, jar = null, headers =
   return { status: res.status, json }
 }
 
-async function registerVerifiedUser(app, mailer, { name, email, password }) {
-  const reg = await call(app, "/api/auth/sign-up/email", {
+let restoreUserSeq = 0
+async function registerVerifiedUser(app, mailer, { username, name, email, password }) {
+  restoreUserSeq += 1
+  const resolvedUsername =
+    username ?? `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${restoreUserSeq}`
+  const reg = await call(app, "/api/auth/sign-up/username", {
     method: "POST",
-    body: { name, email, password },
+    body: { username: resolvedUsername, name, email, password },
   })
   assert.equal(reg.status, 200, `sign-up failed for ${email}`)
   const token = mailer.latestFor(email, "verify-email").token

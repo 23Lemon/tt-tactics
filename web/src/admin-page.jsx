@@ -111,7 +111,7 @@ const REGISTRATION_MODE_OPTIONS = [
   {
     value: "open",
     title: "开放注册（open）",
-    desc: "允许公众直接使用邮箱注册（仍须完成邮箱验证后才启用云端同步）。",
+    desc: "允许公众无需邀请码直接以用户名注册（注册即启用云端同步；选填邮箱验证后生效）。",
   },
   {
     value: "closed",
@@ -553,7 +553,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       publishAuthScopeChange(signedIn.user.id, { reason: "sign-in" })
       await evaluateGate({ reason: "sign-in" })
     } catch (problem) {
-      setGateError(problem instanceof Error ? problem.message : "登录失败，请检查邮箱与密码。")
+      setGateError(problem instanceof Error ? problem.message : "登录失败，请检查用户名或邮箱与密码。")
     } finally {
       setGateBusy(false)
     }

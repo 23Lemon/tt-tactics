@@ -41,7 +41,9 @@ import {
 } from "./revocation-ledger.mjs"
 
 const SESSION_TOKEN_DIGEST_PREFIX = "sha256:"
-const FAILED_LOGIN_ALERT_THRESHOLD = 3
+export const FAILED_LOGIN_ALERT_THRESHOLD = 3
+export const DEFAULT_FAILED_LOGIN_WINDOW_MS = 30 * 60 * 1000
+const FAILED_LOGIN_PRUNE_INTERVAL_MS = 60 * 1000
 const VALID_REGISTRATION_MODES = new Set(["open", "invite-only", "closed"])
 
 export class AuthStorageError extends Error {
@@ -237,6 +239,7 @@ export function createAuthService({
   mailFetch = undefined,
   mailSleep = undefined,
   rateLimits = {},
+  failedLoginWindowMs = DEFAULT_FAILED_LOGIN_WINDOW_MS,
   now = () => Date.now(),
   onLog = null,
   revocationLedger = null,
@@ -384,7 +387,28 @@ export function createAuthService({
   const auditKey = deriveSubkey(authConfig.secret, "security-audit-hmac")
   const signupContextStorage = new AsyncLocalStorage()
   const signInContextStorage = new AsyncLocalStorage()
-  const failedLoginCounts = new Map()
+  const effectiveFailedLoginWindowMs =
+    Number.isSafeInteger(failedLoginWindowMs) && failedLoginWindowMs > 0
+      ? failedLoginWindowMs
+      : DEFAULT_FAILED_LOGIN_WINDOW_MS
+  const failedLoginWindows = new Map()
+  let lastFailedLoginPruneAt = now()
+
+  function pruneExpiredFailedLogins(currentTime = now(), { force = false } = {}) {
+    if (!force && currentTime - lastFailedLoginPruneAt < FAILED_LOGIN_PRUNE_INTERVAL_MS && failedLoginWindows.size < 256) {
+      return
+    }
+    lastFailedLoginPruneAt = currentTime
+    for (const [key, entry] of failedLoginWindows.entries()) {
+      const timestamps = entry.timestamps.filter((ts) => currentTime - ts < effectiveFailedLoginWindowMs)
+      const unalerted = entry.unalerted.filter((ts) => currentTime - ts < effectiveFailedLoginWindowMs)
+      if (timestamps.length === 0) {
+        failedLoginWindows.delete(key)
+      } else if (timestamps.length !== entry.timestamps.length || unalerted.length !== entry.unalerted.length) {
+        failedLoginWindows.set(key, { timestamps, unalerted })
+      }
+    }
+  }
 
   function hashAuditValue(value) {
     const normalized = String(value ?? "").trim()
@@ -572,7 +596,7 @@ export function createAuthService({
       },
     },
     emailVerification: {
-      sendOnSignUp: true,
+      sendOnSignUp: false,
       sendOnSignIn: false,
       autoSignInAfterVerification: false,
       expiresIn: authConfig.emailVerificationTtlSeconds,
@@ -1479,11 +1503,28 @@ export function createAuthService({
 
   async function recordFailedLoginAttemptByUserId(userId) {
     if (!userId) return
+    const currentTime = now()
+    pruneExpiredFailedLogins(currentTime)
     const key = hashAuditValue(`uid:${userId}`)
-    const count = (failedLoginCounts.get(key) ?? 0) + 1
-    failedLoginCounts.set(key, count)
+    const existingEntry = failedLoginWindows.get(key)
+    const timestamps = (existingEntry?.timestamps ?? []).filter(
+      (ts) => currentTime - ts < effectiveFailedLoginWindowMs,
+    )
+    const unalerted = (existingEntry?.unalerted ?? []).filter(
+      (ts) => currentTime - ts < effectiveFailedLoginWindowMs,
+    )
+    timestamps.push(currentTime)
+    unalerted.push(currentTime)
+    if (timestamps.length > 120) timestamps.splice(0, timestamps.length - 120)
 
-    if (count >= FAILED_LOGIN_ALERT_THRESHOLD && count % FAILED_LOGIN_ALERT_THRESHOLD === 0) {
+    const shouldAlert = unalerted.length >= FAILED_LOGIN_ALERT_THRESHOLD
+    failedLoginWindows.set(key, {
+      timestamps,
+      unalerted: shouldAlert ? [] : unalerted,
+    })
+
+    if (shouldAlert) {
+      const count = timestamps.length
       const existing = db
         .select({ id: userTable.id, email: userTable.email, emailVerified: userTable.emailVerified })
         .from(userTable)
@@ -1496,7 +1537,7 @@ export function createAuthService({
           to: existing.email,
           subject: "安全提醒：检测到多次登录失败尝试",
           text: "您的账号近期连续出现多次密码错误或异常登录尝试。如非本人操作请及时检查密码安全。",
-          meta: { event: "failed_login_burst", attempts: count },
+          meta: { event: "failed_login_burst", attempts: count, windowMs: effectiveFailedLoginWindowMs },
         })
       }
     }
@@ -1504,7 +1545,8 @@ export function createAuthService({
 
   function clearFailedLoginAttemptsByUserId(userId) {
     if (!userId) return
-    failedLoginCounts.delete(hashAuditValue(`uid:${userId}`))
+    pruneExpiredFailedLogins(now())
+    failedLoginWindows.delete(hashAuditValue(`uid:${userId}`))
   }
 
   async function recordFailedLoginAttempt(email) {
@@ -1850,6 +1892,12 @@ export function createAuthService({
     recordFailedLoginAttemptByUserId,
     clearFailedLoginAttempts,
     clearFailedLoginAttemptsByUserId,
+    pruneExpiredFailedLogins: (force = true) => pruneExpiredFailedLogins(now(), { force }),
+    getFailedLoginWindowStats: () => ({
+      trackedUsers: failedLoginWindows.size,
+      windowMs: effectiveFailedLoginWindowMs,
+      threshold: FAILED_LOGIN_ALERT_THRESHOLD,
+    }),
     resolveSession,
     listUserSessions,
     revokeSingleSession,

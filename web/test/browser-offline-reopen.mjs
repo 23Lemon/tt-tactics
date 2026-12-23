@@ -220,11 +220,14 @@ async function runBrowserOfflineIntegration() {
     const invite = authService.invites.createInvite({ maxUses: 5, expiresInMs: 300_000, label: "b5-browser" })
 
     // Helper to register & verify a user directly against the real backend origin
+    let b5SeedSeq = 0
     async function registerUser(name, email, password) {
-      const res = await fetch(`${previewOrigin}/api/auth/sign-up/email`, {
+      b5SeedSeq += 1
+      const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${b5SeedSeq}`
+      const res = await fetch(`${previewOrigin}/api/auth/sign-up/username`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: previewOrigin },
-        body: JSON.stringify({ name, email, password, inviteCode: invite.code }),
+        body: JSON.stringify({ username, name, email, password, inviteCode: invite.code }),
       })
       assert.equal(res.status, 200, `signUp failed for ${email}`)
       const mail = mailer.latestFor(email, "verify-email")
@@ -262,14 +265,14 @@ async function runBrowserOfflineIntegration() {
 
     // 2. Sign in as Account A through the real UI modal
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-a@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -500,14 +503,14 @@ async function runBrowserOfflineIntegration() {
 
     // Sign in as Account B -> verify zero leakage of Account A's routines or queue
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for B" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal for B" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-b@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-b@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!456");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -528,14 +531,14 @@ async function runBrowserOfflineIntegration() {
 
     // Re-login as original Account A -> locked queue auto-resumes and uploads to SQLite!
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A re-login" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal for A re-login" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-a@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -610,14 +613,14 @@ async function runBrowserOfflineIntegration() {
       uploadThroughput: -1,
     })
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for B deferred check" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal for B deferred check" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-b@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-b@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!456");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -641,14 +644,14 @@ async function runBrowserOfflineIntegration() {
     await waitFor(() => cdp.eval(`document.querySelector(".web-account-button")?.dataset.signedIn === "false"`), { label: "B signed out" })
 
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A after expiry lock" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal for A after expiry lock" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-a@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -729,14 +732,14 @@ async function runBrowserOfflineIntegration() {
 
     // 9. ROUND-2 BROWSER REGRESSION A: Open offline page stays open past sessionExpiresAt -> auto-locks WITHOUT reload or click!
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "login modal for A round-2" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "login modal for A round-2" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-a@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)
@@ -892,14 +895,14 @@ async function runBrowserOfflineIntegration() {
       uploadThroughput: -1,
     })
     await cdp.eval(`document.querySelector(".web-account-button").click()`)
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[type="email"]'))`), { label: "re-login modal after slow signOut" })
+    await waitFor(() => cdp.eval(`Boolean(document.querySelector('input[autocomplete="username"]'))`), { label: "re-login modal after slow signOut" })
     await cdp.eval(`(() => {
       const setVal = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
         setter.call(el, val);
         el.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      setVal(document.querySelector('input[type="email"]'), "browser-a@example.test");
+      setVal(document.querySelector('input[autocomplete="username"]'), "browser-a@example.test");
       setVal(document.querySelector('input[type="password"]'), "StrongPassword!123");
     })()`)
     await cdp.eval(`document.querySelector('form.web-form button[type="submit"]').click()`)

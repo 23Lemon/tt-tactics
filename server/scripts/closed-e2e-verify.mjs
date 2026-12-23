@@ -169,9 +169,9 @@ export async function runClosedE2EVerification() {
     checks.push("health_and_unauth_denial")
 
     // Seed admin account
-    const adminSignUp = await httpReq(origin1, "/api/auth/sign-up/email", {
+    const adminSignUp = await httpReq(origin1, "/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "封闭测试管理员", email: "closed-admin@local.test", password: "AdminClosed!123" },
+      body: { username: "closed_mgr_01", name: "封闭测试管理员", email: "closed-admin@local.test", password: "AdminClosed!123" },
     })
     assert.equal(adminSignUp.status, 200)
     const adminUserId = adminSignUp.json.user.id
@@ -253,19 +253,37 @@ export async function runClosedE2EVerification() {
     assert.ok(inviteCode)
     capturedTokens.push(inviteCode)
 
-    // 2. Real HTTP Invite Registration -> Blocked Unverified -> Mock Verify -> Login -> Logout
-    const noInviteReg = await httpReq(origin, "/api/auth/sign-up/email", {
+    // 2. Real HTTP Invite Registration -> Closed Direct Email Blocked -> Pending Email Login Blocked -> Mock Verify -> Login -> Logout
+    const closedDirectReg = await httpReq(origin, "/api/auth/sign-up/email", {
       method: "POST",
-      body: { name: "球友甲", email: "player1@local.test", password: "PlayerPass!123" },
+      body: { name: "旧直注", email: "legacy-closed@local.test", password: "PlayerPass!123", inviteCode },
+    })
+    assert.equal(closedDirectReg.status, 400)
+    assert.equal(closedDirectReg.json?.code, "EMAIL_SIGNUP_DISABLED")
+
+    const noInviteReg = await httpReq(origin, "/api/auth/sign-up/username", {
+      method: "POST",
+      body: { username: "no_inv_closed", name: "球友甲", email: "player1@local.test", password: "PlayerPass!123" },
     })
     assert.equal(noInviteReg.status, 403)
 
-    const playerReg = await httpReq(origin, "/api/auth/sign-up/email", {
+    const playerReg = await httpReq(origin, "/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "球友甲", email: "player1@local.test", password: "PlayerPass!123", inviteCode },
+      body: { username: "player_closed_01", name: "球友甲", email: "player1@local.test", password: "PlayerPass!123", inviteCode },
     })
     assert.equal(playerReg.status, 200)
     const playerUserId = playerReg.json.user.id
+    assert.equal(playerReg.json.user.username, "player_closed_01")
+    assert.equal(playerReg.json.user.email, null)
+    assert.equal(playerReg.json.user.pendingEmail, "player1@local.test")
+    assert.equal(playerReg.json.user.emailVerified, false)
+
+    // Unverified pending email cannot sign in by email yet, while username login works immediately
+    const unverifiedEmailLogin = await httpReq(origin, "/api/auth/sign-in/identifier", {
+      method: "POST",
+      body: { identifier: "player1@local.test", password: "PlayerPass!123" },
+    })
+    assert.equal(unverifiedEmailLogin.status, 401)
 
     // Unverified email cannot trigger password reset
     const unverifiedReset = await httpReq(origin, "/api/auth/request-password-reset", {

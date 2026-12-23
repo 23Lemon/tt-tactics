@@ -90,9 +90,10 @@ async function runLocalClosedSimulation() {
 
     // 1. Register user with invite code; auto-login enabled, unverified email cannot trigger password reset
     const deviceA = createCookieJar()
-    const signUpA = await httpJson(origin, deviceA, "/api/auth/sign-up/email", {
+    const signUpA = await httpJson(origin, deviceA, "/api/auth/sign-up/username", {
       method: "POST",
       body: {
+        username: "sim_player_01",
         name: "直拍小球友",
         email: "sim-player@example.test",
         password: "StrongPassword!123",

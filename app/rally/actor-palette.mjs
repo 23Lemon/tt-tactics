@@ -44,3 +44,19 @@ export function resolveShotActor(shot, index, mode) {
 export function resolveActorPalette(actor) {
   return actor === 'opponent' ? ACTOR_PALETTE.opponent : ACTOR_PALETTE.me
 }
+
+export function resolveBadgeActor(index, actor, mode) {
+  if (actor === 'me' || actor === 'opponent') return actor
+  if (mode === 'serve' || mode === 'receive') return shotActor(mode, index)
+  return shotActor('serve', Number.isInteger(index) && index >= 0 ? index : 0)
+}
+
+export function numberBadgeStyle(actor = 'me') {
+  const palette = resolveActorPalette(actor)
+  return {
+    background: palette.uiSoft,
+    color: palette.uiAccent,
+    border: `1px solid ${palette.uiBorder}`,
+    borderRadius: palette.shape === 'square' ? '6px' : '50%',
+  }
+}

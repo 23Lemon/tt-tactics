@@ -133,10 +133,10 @@ test("Batch 8 full-stack ops E2E: same-origin proxy, login Origin/Cookie, and re
       backupStatusPath,
     })
 
-    const reg = await fetch(`${apiServer.origin}/api/auth/sign-up/email`, {
+    const reg = await fetch(`${apiServer.origin}/api/auth/sign-up/username`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: apiServer.origin },
-      body: JSON.stringify({ name: "运维管理员", email: "ops-admin@local.test", password: "OpsPassword!123" }),
+      body: JSON.stringify({ username: "ops_mgr_01", name: "运维管理员", email: "ops-admin@local.test", password: "OpsPassword!123" }),
     })
     assert.equal(reg.status, 200)
     const adminId = (await reg.json()).user.id

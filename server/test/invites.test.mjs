@@ -289,9 +289,10 @@ test("admin custom code (PING88), duplicate conflict (409), case-insensitive sig
     .run()
 
   // 1. Register admin using the legacy hyphenated code in LOWERCASE (verifies legacy compat + case-insensitivity)
-  const adminSignUp = await h.req("/api/auth/sign-up/email", {
+  const adminSignUp = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "club_mgr_01",
       name: "管理员",
       email: "admin-custom@example.test",
       password: "AdminPassword!123",
@@ -367,9 +368,10 @@ test("admin custom code (PING88), duplicate conflict (409), case-insensitive sig
   assert.equal(JSON.stringify(listRes.json).includes("PING88"), false)
 
   // 3. Player signs up with lowercase "ping88" -> succeeds and consumes maxUses=1
-  const playerSignUp = await h.req("/api/auth/sign-up/email", {
+  const playerSignUp = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "player_p1",
       name: "球友一号",
       email: "p1@example.test",
       password: "PlayerPassword!123",
@@ -379,9 +381,10 @@ test("admin custom code (PING88), duplicate conflict (409), case-insensitive sig
   assert.equal(playerSignUp.status, 200)
 
   // Second signup with exhausted PING88 -> 403 INVITE_EXHAUSTED
-  const exhaustedRes = await h.req("/api/auth/sign-up/email", {
+  const exhaustedRes = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "player_p2",
       name: "球友二号",
       email: "p2@example.test",
       password: "PlayerPassword!123",
@@ -411,9 +414,10 @@ test("admin custom code (PING88), duplicate conflict (409), case-insensitive sig
   assert.match(autoCode, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/)
   assert.ok(/[A-Z]/.test(autoCode) && /[0-9]/.test(autoCode))
 
-  const autoSignUp = await h.req("/api/auth/sign-up/email", {
+  const autoSignUp = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "player_p3",
       name: "球友三号",
       email: "p3@example.test",
       password: "PlayerPassword!123",
@@ -438,9 +442,10 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
 
   // 5 invalid guesses from same IP -> 403 INVALID_INVITE
   for (let i = 1; i <= 5; i += 1) {
-    const res = await h.req("/api/auth/sign-up/email", {
+    const res = await h.req("/api/auth/sign-up/username", {
       method: "POST",
       body: {
+        username: `guesser_${i}`,
         name: "猜码者",
         email: `guess-${i}@example.test`,
         password: "Password!1234",
@@ -452,9 +457,10 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
   }
 
   // 6th attempt — even with a REAL valid code — is blocked with 429 INVITE_RATE_LIMITED + Retry-After!
-  const blocked = await h.req("/api/auth/sign-up/email", {
+  const blocked = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "guesser_real",
       name: "猜码者",
       email: "guess-real@example.test",
       password: "Password!1234",
@@ -468,9 +474,10 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
   // Advance past 15-min window: 2 more invalid guesses hit daily cap (5 + 2 = 7)
   h.advanceTime(16 * 60 * 1000)
   for (let i = 6; i <= 7; i += 1) {
-    const res = await h.req("/api/auth/sign-up/email", {
+    const res = await h.req("/api/auth/sign-up/username", {
       method: "POST",
       body: {
+        username: `guesser_${i}`,
         name: "猜码者",
         email: `guess-${i}@example.test`,
         password: "Password!1234",
@@ -480,9 +487,10 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
     assert.equal(res.status, 403)
   }
 
-  const dailyBlocked = await h.req("/api/auth/sign-up/email", {
+  const dailyBlocked = await h.req("/api/auth/sign-up/username", {
     method: "POST",
     body: {
+      username: "guesser_daily",
       name: "猜码者",
       email: "guess-daily@example.test",
       password: "Password!1234",
@@ -508,11 +516,12 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
 
   // 6 distinct IPs each make 1 wrong guess (none hits per-IP limit, but global limit=6 is reached)
   for (let i = 1; i <= 6; i += 1) {
-    const res = await hGlobal.req("/api/auth/sign-up/email", {
+    const res = await hGlobal.req("/api/auth/sign-up/username", {
       method: "POST",
       remoteAddress: "127.0.0.1",
       headers: { "X-Real-IP": `203.0.113.${i}` },
       body: {
+        username: `dist_guess_${i}`,
         name: "分布式猜码",
         email: `dist-${i}@example.test`,
         password: "Password!1234",
@@ -523,11 +532,12 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
   }
 
   // 7th distinct IP is throttled by global invalid-invite guard even before checking code
-  const globalBlocked = await hGlobal.req("/api/auth/sign-up/email", {
+  const globalBlocked = await hGlobal.req("/api/auth/sign-up/username", {
     method: "POST",
     remoteAddress: "127.0.0.1",
     headers: { "X-Real-IP": "203.0.113.99" },
     body: {
+      username: "dist_guess_7",
       name: "第七个IP",
       email: "dist-7@example.test",
       password: "Password!1234",
@@ -540,11 +550,12 @@ test("anti-guessing protection enforces per-IP 15m/24h invalid-invite lockouts a
 
   // After 15-min window elapses, valid invite succeeds cleanly
   hGlobal.advanceTime(16 * 60 * 1000)
-  const recovered = await hGlobal.req("/api/auth/sign-up/email", {
+  const recovered = await hGlobal.req("/api/auth/sign-up/username", {
     method: "POST",
     remoteAddress: "127.0.0.1",
     headers: { "X-Real-IP": "203.0.113.99" },
     body: {
+      username: "dist_recovered_99",
       name: "恢复注册",
       email: "dist-ok@example.test",
       password: "Password!1234",

@@ -235,9 +235,9 @@ test("failed latest backup explicitly reports status='failed' even when older su
     )
     let authService = createAuthService({ db: dbHandle.db, authConfig: baseCfg, mailer, now })
     let app = createApp({ db: dbHandle.db, auth: authService, now, backupDir })
-    const reg = await req(app, "/api/auth/sign-up/email", {
+    const reg = await req(app, "/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "管理员", email: "admin-b8@local.test", password: "AdminPass!123" },
+      body: { username: "b8_mgr_01", name: "管理员", email: "admin-b8@local.test", password: "AdminPass!123" },
     })
     assert.equal(reg.status, 200)
     const adminId = reg.json.user.id
@@ -527,8 +527,11 @@ test("restoring old hot backup blocks resurrection of deleted accounts, disabled
     authService = createAuthService({ db: dbHandle.db, authConfig: baseCfg, mailer, now })
     const initApp = createApp({ db: dbHandle.db, auth: authService, now })
 
+    let b8Seq = 0
     async function makeVerified(email, password, name) {
-      const r = await req(initApp, "/api/auth/sign-up/email", { method: "POST", body: { name, email, password } })
+      b8Seq += 1
+      const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${b8Seq}`
+      const r = await req(initApp, "/api/auth/sign-up/username", { method: "POST", body: { username, name, email, password } })
       assert.equal(r.status, 200)
       await req(initApp, `/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor(email, "verify-email").token)}`)
       return r.json.user.id
@@ -796,9 +799,9 @@ test("real filesystem failures (chmod 0500/0000, mkdir EACCES, dual-volume EACCE
     )
     authService = createAuthService({ db: dbHandle.db, authConfig: baseCfg, mailer, now })
     const bootApp = createApp({ db: dbHandle.db, auth: authService, now })
-    const reg = await req(bootApp, "/api/auth/sign-up/email", {
+    const reg = await req(bootApp, "/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "实测管理员", email: "fs-admin@local.test", password: "FsAdmin!123" },
+      body: { username: "fs_mgr_01", name: "实测管理员", email: "fs-admin@local.test", password: "FsAdmin!123" },
     })
     const adminId = reg.json.user.id
     await req(bootApp, `/api/auth/verify-email?token=${encodeURIComponent(mailer.latestFor("fs-admin@local.test", "verify-email").token)}`)

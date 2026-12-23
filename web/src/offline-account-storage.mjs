@@ -925,12 +925,64 @@ export function createOfflineAccountStorage({
     }
   }
 
+  function buildUnsyncedDeleteError(blockingEntries) {
+    const count = blockingEntries.length
+    let message
+    if (blockingEntries.some((entry) => entry.status === QUEUE_STATUS.FAILED)) {
+      message = `这条套路有 ${count} 条尚未同步成功的本地实战记录（补传失败）。请先点击「立即重试」同步、导出 JSON 备份或处理待传记录后再删除，避免数据丢失。`
+    } else if (blockingEntries.some((entry) => entry.status === QUEUE_STATUS.AUTH_PAUSED)) {
+      message = `这条套路有 ${count} 条待重新登录后补传的本地实战记录。请先重新登录完成同步或导出 JSON 备份后再删除。`
+    } else if (blockingEntries.some((entry) => entry.status === QUEUE_STATUS.SOURCE_DELETED)) {
+      message = "这条套路存在待恢复或导出的本地离线实战记录，请先在同步提示栏处理后再删除。"
+    } else if (!isNavigatorOnline() || isOffline) {
+      message = `当前处于离线状态，且这条套路有 ${count} 条本地待补传实战记录。请恢复联网并完成同步（或先导出 JSON 备份）后再删除。`
+    } else {
+      message = `这条套路有 ${count} 条本地待补传实战记录尚未同步到云端。请先完成同步（或先导出 JSON 备份）后再删除，避免版本冲突与数据丢失。`
+    }
+    const error = new Error(message)
+    error.status = 409
+    error.code = "LOCAL_UNSYNCED_REVIEWS"
+    return error
+  }
+
   async function deleteRoutine(item) {
     assertSessionNotKnownExpired()
+    if (!item?.id) {
+      throw new Error("请从套路库重新打开这条套路后再删除。")
+    }
+    if (activeFlushPromise) {
+      await activeFlushPromise.catch(() => {})
+      assertSessionNotKnownExpired()
+    }
+
     try {
-      await cloud.deleteRoutine(item)
-      assertActive()
-      await backend.deleteRoutineById(item.id)
+      const lockOutcome = await withAccountExclusiveLock(() =>
+        withAccountWriteLock(async () => {
+          assertSessionNotKnownExpired()
+          const queueItems = await backend.listQueue()
+          assertActive()
+          const blocking = queueItems.filter((entry) => entry.routineId === item.id)
+          if (blocking.length > 0) {
+            throw buildUnsyncedDeleteError(blocking)
+          }
+          await cloud.deleteRoutine(item)
+          assertActive()
+          await backend.deleteRoutineById(item.id)
+        }),
+      )
+
+      if (!lockOutcome.acquired) {
+        const queueItems = await backend.listQueue().catch(() => [])
+        const blocking = queueItems.filter((entry) => entry.routineId === item.id)
+        if (blocking.length > 0) {
+          throw buildUnsyncedDeleteError(blocking)
+        }
+        const busyError = new Error("当前账号正在同步实战记录，请稍候同步完成后再删除。")
+        busyError.status = 409
+        busyError.code = "SYNC_IN_PROGRESS"
+        throw busyError
+      }
+
       notifyLocalChange()
       await emitSyncState()
       routineTrashedHandler?.(item)
@@ -1342,7 +1394,7 @@ export function createOfflineAccountStorage({
     const mergedReviews = mergeReviewsById(snapshot.reviews, rounds)
     const restoredRoutine = {
       ...snapshot,
-      title: snapshot.title?.trim() || "已恢复套路",
+      title: (snapshot.title?.trim() || "已恢复套路").slice(0, 60).trim() || "已恢复套路",
       reviews: mergedReviews,
     }
     const backupJson = exportRoutineLibrary([restoredRoutine])
@@ -1387,7 +1439,7 @@ export function createOfflineAccountStorage({
     if (snapshot) {
       const mergedRoutine = {
         ...snapshot,
-        title: snapshot.title?.trim() || "已恢复套路",
+        title: (snapshot.title?.trim() || "已恢复套路").slice(0, 60).trim() || "已恢复套路",
         reviews: mergeReviewsById(snapshot.reviews, rounds),
       }
       return {

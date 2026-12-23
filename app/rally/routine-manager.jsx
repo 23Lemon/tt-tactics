@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
-import { playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { MAX_ROUTINE_TITLE_LENGTH, playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
 import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
@@ -138,13 +138,15 @@ export function SaveRoutineDialog({ item, categories, records = [], accountSync 
   function set(key, value) { setForm(previous => ({ ...previous, [key]: value })) }
   const newId = useRef(null)
   async function save(asNew) {
-    if (busy || !form.title.trim()) return
+    const trimmedTitle = form.title.trim()
+    if (busy || !trimmedTitle) return
+    if (trimmedTitle.length > MAX_ROUTINE_TITLE_LENGTH) { setError(`套路名称最多 ${MAX_ROUTINE_TITLE_LENGTH} 个字。`); return }
     const catCheck = validateCategoryName(form.category, { allowEmpty: true })
     if (!catCheck.ok) { setError(catCheck.error); return }
     setBusy(true); setError("")
     try {
       if (asNew) newId.current ??= createRoutineId()
-      const saved = await saveRoutine({ ...item, ...form, category: catCheck.value }, { newId: asNew ? newId.current : undefined })
+      const saved = await saveRoutine({ ...item, ...form, title: trimmedTitle, category: catCheck.value }, { newId: asNew ? newId.current : undefined })
       onSaved(saved)
     }
     catch (problem) { setError(problem.message); setBusy(false) }

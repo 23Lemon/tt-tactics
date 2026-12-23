@@ -328,12 +328,15 @@ async function main() {
     const seedApp = createApp({ db: database.db, auth: seedAuth })
     const seedInv = seedAuth.invites.createInvite({ maxUses: 5, expiresInMs: 3_600_000, label: "vis-seed" })
 
+    let visSeedSeq = 0
     async function seedSignUp(name, email, password) {
+      visSeedSeq += 1
+      const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${visSeedSeq}`
       const res = await seedApp.fetch(
-        new Request(`${origin}/api/auth/sign-up/email`, {
+        new Request(`${origin}/api/auth/sign-up/username`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: origin },
-          body: JSON.stringify({ name, email, password, inviteCode: seedInv.code }),
+          body: JSON.stringify({ username, name, email, password, inviteCode: seedInv.code }),
         }),
       )
       assert.equal(res.status, 200)

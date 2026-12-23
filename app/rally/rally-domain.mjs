@@ -1,6 +1,6 @@
 import {
-  DEFAULT_POSITION, MAX_CATEGORY_LENGTH, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  DEFAULT_POSITION, MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
+  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
@@ -229,22 +229,30 @@ export function getBoardRoleAnalysis(draft, index = draft.active, preferences = 
   if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return null
   const incoming = index > 0 ? results[index - 1] : null
   const previousShot = index > 1 ? results[index - 2] : null
+  const myPreviousShot = actorAt(draft, index) === 'opponent'
+    ? results[index - 1] ?? null
+    : (index > 1 ? results[index - 2] ?? null : null)
   return analyzeBoardRole(draft.mode, index, incoming, draft, {
     preferences,
     records,
     opening: draft.steps[0],
     previousOrigin: previousShot?.origin ?? null,
     previousShot,
-    myPreviousShot: index > 1 ? results[index - 2] : results[0],
+    myPreviousShot,
     ...opts,
   })
 }
 
 export { assessReviewTransferability, buildTwoByTwoRollout, predictOpponentResponses }
 
-export function assessChoice(draft, index, tech, results = getAnalysis(draft), face, playerContext) {
+export function assessChoice(draft, index, tech, results = getAnalysis(draft), face, playerContext, contactTime) {
   const previousShot = results[index - 2]
-  return assessStroke(results[index - 1], tech, draft, previousShot?.origin, { ...(face ? { face } : {}), previousShot, playerContext })
+  return assessStroke(results[index - 1], tech, draft, previousShot?.origin, {
+    ...(face ? { face } : {}),
+    ...(contactTime !== undefined ? { contactTime } : {}),
+    previousShot,
+    playerContext,
+  })
 }
 
 // Synchronized explanation for any selected or manually re-targeted shot on the workbench
@@ -255,7 +263,7 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   const incoming = results[index - 1]
   const result = results[index]
   if (!incoming?.valid) return null
-  const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext)
+  const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext, shot.contactTime)
   return explainShotChoice(incoming, shot, result, draft, {
     assessment,
     positioning: assessment?.positioning,
@@ -272,18 +280,28 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const sameTechnique = previous?.tech === value.tech
   const face = own(value, 'face') ? value.face : sameTechnique ? previous.face : undefined
   const twiddledFace = face && face !== strokeFace(value.tech) ? face : undefined
-  const assessment = assessChoice(draft, index, value.tech, getAnalysis(draft), twiddledFace)
+  const results = getAnalysis(draft)
+  const assessment = assessChoice(draft, index, value.tech, results, twiddledFace)
   if (!assessment.allowed) throw new TypeError(assessment.reason)
   const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
   const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    optionsFor(getAnalysis(draft)[index - 1], draft, [], { expanded: true, previousOrigin: getAnalysis(draft)[index - 2]?.origin, previousShot: getAnalysis(draft)[index - 2] })
+    optionsFor(results[index - 1], draft, [], { expanded: true, previousOrigin: results[index - 2]?.origin, previousShot: results[index - 2] })
       .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
   const defaultContactT = assessment.contactTime
-  const explicitContactT = value.contactTime != null && Number.isFinite(value.contactTime) &&
-    (defaultContactT == null || Math.abs(value.contactTime - defaultContactT) > 1e-4)
-    ? Math.round(value.contactTime * 1000) / 1000 : undefined
+  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : undefined)
+  let explicitContactT
+  if (rawContactT != null) {
+    if (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT)) {
+      throw new TypeError('指定的触球时刻无效。')
+    }
+    const explicitAssessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
+    if (!explicitAssessment.allowed) throw new TypeError(explicitAssessment.reason)
+    if (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4) {
+      explicitContactT = normalizeContactTime(rawContactT)
+    }
+  }
   const shot = {
     tech: value.tech, zone: target,
     ...(twiddledFace ? { face: twiddledFace } : {}),
@@ -297,7 +315,8 @@ export function chooseStroke(draft, index, techOrOption, zone) {
     shot.zone = pointZone(shot.point)
   }
   if (sameShot(previous, shot)) return draft.active === index ? draft : { ...draft, active: index }
-  const unchangedFlight = sameTechnique && previous.face === shot.face && previous.zone === shot.zone && samePoint(previous.point, shot.point)
+  const unchangedFlight = sameTechnique && previous.face === shot.face && previous.zone === shot.zone &&
+    samePoint(previous.point, shot.point) && previous.contactTime === shot.contactTime
   const steps = [...draft.steps.slice(0, index), shot, ...(unchangedFlight ? draft.steps.slice(index + 1) : [])]
   return { ...draft, active: index, steps, pendingStep: unchangedFlight && draft.pendingStep,
     branchPlan: draft.branchPlan?.route === draft.routeIndex && steps.length >= draft.branchPlan.count ? null : draft.branchPlan }
@@ -373,7 +392,7 @@ function placementIssue(draft, index, results) {
 export function canVisit(draft, index, results = getAnalysis(draft)) {
   if (!Number.isInteger(index) || index < 0 || index >= boardCount(draft)) return false
   for (let i = 0; i < index; i++) {
-    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && (!assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face).allowed || placementIssue(draft, i, results)))) return false
+    if (!draft.steps[i] || !results[i]?.valid || (i > 0 && (!assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face, undefined, draft.steps[i].contactTime).allowed || placementIssue(draft, i, results)))) return false
   }
   return true
 }
@@ -384,11 +403,11 @@ export function goTo(draft, index) {
 
 export function getStatus(draft, results = getAnalysis(draft)) {
   const assessment = draft.active > 0 && draft.steps[draft.active]
-    ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face) : null
+    ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face, undefined, draft.steps[draft.active].contactTime) : null
   let invalidIndex = -1
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
-    const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face) : null
+    const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face, undefined, draft.steps[i].contactTime) : null
     const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
     if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
@@ -605,7 +624,7 @@ export function toRoutinePayload(draft, form) {
   const title = String(form.title ?? '').trim()
   const note = String(form.note ?? '').trim()
   const category = String(form.category ?? '').trim()
-  if (!title || title.length > 60 || note.length > 1000 || category.length > MAX_CATEGORY_LENGTH || !['practice', 'using'].includes(form.status)) {
+  if (!title || title.length > MAX_ROUTINE_TITLE_LENGTH || note.length > 1000 || category.length > MAX_CATEGORY_LENGTH || !['practice', 'using'].includes(form.status)) {
     throw new TypeError('请检查套路名称、分类、状态和笔记。')
   }
   return { mode: draft.mode, myHand: draft.myHand, hand: draft.hand, steps, title, note, category, status: form.status }

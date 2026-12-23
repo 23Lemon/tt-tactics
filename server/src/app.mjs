@@ -618,7 +618,7 @@ export function createApp({
     try {
       const response = await authService.mailErrorStorage.run(mailCtx, handlerFn)
       if (mailCtx.error instanceof MailDeliveryError) {
-        return { mailError: mailCtx.error, response: null }
+        return { mailError: mailCtx.error, response }
       }
       return { mailError: null, response }
     } catch (error) {
@@ -927,98 +927,6 @@ export function createApp({
       }
 
       try {
-        const { response } = await runAuthHandlerWithMailGuard(c, () =>
-          authService.signupContextStorage.run(signupCtx, () =>
-            authService.auth.handler(
-              buildForwardedJsonRequest(c.req.raw, forwardPayload, {
-                expectedOrigin,
-                clientIp: getClientIp(c),
-              }),
-            ),
-          ),
-        )
-        if (signupCtx.storageError) {
-          return c.json(
-            {
-              error: signupCtx.storageError.message || "注册策略存储暂不可用，已安全拒绝注册。",
-              code: "AUTH_STORAGE_UNAVAILABLE",
-            },
-            503,
-          )
-        }
-        if (signupCtx.inviteError) {
-          recordInviteGuessFailure(c, signupCtx.inviteError)
-          return c.json(
-            {
-              error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
-              code: signupCtx.inviteError,
-            },
-            403,
-          )
-        }
-        return wrapBetterAuthResponse(response)
-      } finally {
-        if (signupCtx.claimedInviteId && !signupCtx.committed) {
-          authService.invites.releaseInvite(signupCtx.claimedInviteId)
-        }
-      }
-    }
-
-    // Sign-up with invite-code enforcement and duplicate-nickname support
-    if (pathname === "/api/auth/sign-up/email" && method === "POST") {
-      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
-        expectedOrigin,
-        requireOriginOnCookie: true,
-        rejectOwnerFields: true,
-      })
-      if (!body.ok) return c.json({ error: body.error }, body.status)
-      if (hasForbiddenAuthField(body.data)) {
-        return c.json({ error: "请求包含不允许由客户端设置的字段。" }, 400)
-      }
-
-      const registrationMode = authService.getRegistrationMode()
-      if (registrationMode === "closed") {
-        return c.json({ error: "当前暂停新用户注册。", code: "REGISTRATION_CLOSED" }, 403)
-      }
-
-      const { inviteCode, ...forwardPayload } = body.data
-      if (typeof forwardPayload.email === "string" && forwardPayload.email.trim()) {
-        const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", forwardPayload.email)
-        if (targetEmailLimited) return targetEmailLimited
-      }
-      if (forwardPayload.callbackURL !== undefined) {
-        const cbCheck = validateSameOriginRedirect(forwardPayload.callbackURL, expectedOrigin)
-        if (!cbCheck.ok) {
-          return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
-        }
-        forwardPayload.callbackURL = cbCheck.value
-      }
-      if (registrationMode === "invite-only") {
-        const inviteLimited = checkInviteGuessRateLimit(c)
-        if (inviteLimited) return inviteLimited
-
-        const preCheck = authService.invites.canUseInvite(inviteCode)
-        if (!preCheck.ok) {
-          recordInviteGuessFailure(c, preCheck.reason)
-          return c.json(
-            {
-              error: "邀请码无效、已过期、已停用或已达到使用次数上限。",
-              code: preCheck.reason,
-            },
-            403,
-          )
-        }
-      }
-
-      const signupCtx = {
-        inviteCode: typeof inviteCode === "string" ? inviteCode : "",
-        claimedInviteId: null,
-        committed: false,
-        inviteError: null,
-        storageError: null,
-      }
-
-      try {
         const { response, mailError } = await runAuthHandlerWithMailGuard(c, () =>
           authService.signupContextStorage.run(signupCtx, () =>
             authService.auth.handler(
@@ -1048,7 +956,7 @@ export function createApp({
             403,
           )
         }
-        if (mailError) {
+        if (mailError && (!response || response.status >= 500)) {
           return buildMailErrorResponse(c, mailError)
         }
         return wrapBetterAuthResponse(response)
@@ -1057,6 +965,23 @@ export function createApp({
           authService.invites.releaseInvite(signupCtx.claimedInviteId)
         }
       }
+    }
+
+    // Legacy direct email-only sign-up is closed; all new registrations must use /api/auth/sign-up/username.
+    if (pathname === "/api/auth/sign-up/email" && method === "POST") {
+      const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
+        expectedOrigin,
+        requireOriginOnCookie: true,
+        rejectOwnerFields: true,
+      })
+      if (!body.ok) return c.json({ error: body.error }, body.status)
+      return c.json(
+        {
+          error: "已关闭仅用邮箱直接注册，请填写必填用户名注册新账号（邮箱为选填，验证通过后生效）。",
+          code: "EMAIL_SIGNUP_DISABLED",
+        },
+        400,
+      )
     }
 
     // Get session with live independent revocation ledger & 7-day deletion boundary enforcement
@@ -1886,11 +1811,27 @@ export function createApp({
       if (rawCallback !== undefined) {
         const cbCheck = validateSameOriginRedirect(rawCallback, expectedOrigin)
         if (!cbCheck.ok) {
+          applyPrivateHeaders(c)
           return c.json({ error: cbCheck.error, code: cbCheck.code }, cbCheck.status)
         }
       }
-      const rawResetToken = decodeURIComponent(pathname.slice("/api/auth/reset-password/".length)).trim()
-      if (!rawCallback && expectedOrigin && rawResetToken) {
+      let rawResetToken = ""
+      try {
+        rawResetToken = decodeURIComponent(pathname.slice("/api/auth/reset-password/".length)).trim()
+      } catch {
+        applyPrivateHeaders(c)
+        return c.json({ error: "密码重置链接无效或编码格式错误，请重新申请重置密码。", code: "INVALID_TOKEN" }, 400)
+      }
+      if (
+        !rawResetToken ||
+        rawResetToken.includes("/") ||
+        rawResetToken.length > 512 ||
+        /[\u0000-\u001f\u007f]/.test(rawResetToken)
+      ) {
+        applyPrivateHeaders(c)
+        return c.json({ error: "密码重置链接无效，请重新申请重置密码。", code: "INVALID_TOKEN" }, 400)
+      }
+      if (!rawCallback && expectedOrigin) {
         const redirectTarget = new URL("/", expectedOrigin)
         redirectTarget.hash = `resetToken=${encodeURIComponent(rawResetToken)}`
         applyPrivateHeaders(c)

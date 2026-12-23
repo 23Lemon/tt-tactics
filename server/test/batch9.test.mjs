@@ -799,9 +799,9 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(badRedirect.json.code, "INVALID_REDIRECT_URL")
 
     // 4. Sign-up via Resend -> actionable verification URL -> browser-nav click redirects cleanly
-    const reg = await prodReq("/api/auth/sign-up/email", {
+    const reg = await prodReq("/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "生产测试用户", email: "prod-user@example.com", password: "ProdUser!1234" },
+      body: { username: "prod_user_01", name: "生产测试用户", email: "prod-user@example.com", password: "ProdUser!1234" },
     })
     assert.equal(reg.status, 200)
     const userId = reg.json.user.id
@@ -823,17 +823,35 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(replayVerify.status, 302)
     assert.match(replayVerify.headers.get("location") ?? "", /authAction=verify-email&status=error&code=TOKEN_ALREADY_USED/)
 
-    // 5. Resend 429 during signup returns sanitized 429 + Retry-After (recoverable, no leak)
+    // 5. Resend 429 during optional-email signup degrades gracefully (auto-login + no leak),
+    // and Resend 429 on resend returns sanitized 429 + Retry-After (recoverable, no leak)
+    const retryJar = makeCookieJar()
     failNextResend = true
-    const reg2 = await prodReq("/api/auth/sign-up/email", {
+    const reg2 = await prodReq("/api/auth/sign-up/username", {
       method: "POST",
-      body: { name: "限频恢复用户", email: "retry-user@example.com", password: "RetryUser!1234" },
+      jar: retryJar,
+      body: { username: "retry_user_01", name: "限频恢复用户", email: "retry-user@example.com", password: "RetryUser!1234" },
     })
-    assert.equal(reg2.status, 429)
-    assert.equal(reg2.json.code, "MAIL_RATE_LIMITED")
+    assert.equal(reg2.status, 200)
+    assert.equal(reg2.json.emailVerificationSent, false)
+    assert.equal(typeof reg2.json.emailVerificationError, "string")
     assert.equal(reg2.text.includes(synthKey), false)
+    assert.ok(retryJar.header().includes("session_token="))
+
+    failNextResend = true
+    const resendRateLimited = await prodReq("/api/auth/send-verification-email", {
+      method: "POST",
+      jar: retryJar,
+      body: { email: "retry-user@example.com" },
+    })
+    assert.equal(resendRateLimited.status, 429)
+    assert.equal(resendRateLimited.json.code, "MAIL_RATE_LIMITED")
+    assert.ok(Number(resendRateLimited.headers.get("retry-after")) >= 1)
+    assert.equal(resendRateLimited.text.includes(synthKey), false)
+
     const recoverResend = await prodReq("/api/auth/send-verification-email", {
       method: "POST",
+      jar: retryJar,
       body: { email: "retry-user@example.com" },
     })
     assert.equal(recoverResend.status, 200)
@@ -853,6 +871,23 @@ test("production mode end-to-end: Host/Origin/Proxy anti-spoofing, HTTPS Secure 
     assert.equal(legacyResetRedirect.status, 302)
     assert.equal(legacyResetRedirect.headers.get("location"), `${PROD_ORIGIN}/#resetToken=${encodeURIComponent(resetToken)}`)
     assert.equal(legacyResetRedirect.headers.get("referrer-policy"), "no-referrer")
+
+    // Malformed percent-encoding, empty/whitespace, slash-injected, and control-char reset links must return controlled 400 (never 500!)
+    for (const badPath of [
+      "/api/auth/reset-password/%E0%A4%A",
+      "/api/auth/reset-password/%ZZ",
+      "/api/auth/reset-password/%",
+      "/api/auth/reset-password/%E0%A4%A?callbackURL=%2F",
+      "/api/auth/reset-password/%20%20",
+      "/api/auth/reset-password/tok%2Fextra",
+      "/api/auth/reset-password/tok%00null",
+    ]) {
+      const badRes = await prodReq(badPath)
+      assert.equal(badRes.status, 400, `expected 400 on ${badPath}, got ${badRes.status}`)
+      assert.equal(badRes.headers.get("referrer-policy"), "no-referrer")
+      assert.equal(badRes.json?.code, "INVALID_TOKEN")
+    }
+    assert.equal(safeLogs.some((l) => l.includes("unhandled_api_error")), false)
 
     const doReset = await prodReq("/api/auth/reset-password", {
       method: "POST",

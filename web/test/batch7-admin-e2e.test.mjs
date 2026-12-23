@@ -118,11 +118,14 @@ test("Batch 7 E2E: web admin client gate, TOTP setup/verify, user disable/enable
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
 
+  let seedSeq = 0
   async function seedVerifiedUser(name, email, password) {
-    const su = await app.request(`${ORIGIN}/api/auth/sign-up/email`, {
+    seedSeq += 1
+    const username = `u_${email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 15)}_${seedSeq}`
+    const su = await app.request(`${ORIGIN}/api/auth/sign-up/username`, {
       method: "POST",
       headers: { Origin: ORIGIN, "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ username, name, email, password }),
     })
     assert.equal(su.status, 200)
     const token = mailer.latestFor(email, "verify-email").token

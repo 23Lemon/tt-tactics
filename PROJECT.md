@@ -54,7 +54,7 @@
 | [lib/table-tennis/sharing.mjs](lib/table-tennis/sharing.mjs) | 单条分享（v1–v3）及套路库备份（v1–v7）的 JSON 导入、导出与校验。 |
 | [lib/table-tennis/round-review.mjs](lib/table-tennis/round-review.mjs) · [routine-point-estimate.mjs](lib/table-tennis/routine-point-estimate.mjs) · [routine-card.mjs](lib/table-tennis/routine-card.mjs) | 局后复盘校验、实测发球归因核对（`resolveObservedServeAttribution`）、按动作/单组合/方向三维汇总（`summarizeObservationCounts`）、跨对手/换手/换胶迁移检查（`assessReviewTransferability`）、第二板观察索引、逐板胜率树估算与套路分享卡片布局数据。 |
 | [app/rally/rally-domain.mjs](app/rally/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存与复盘排序叠加。 |
-| [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/rally/rally-court.jsx](app/rally/rally-court.jsx) · [app/rally/rally-diagram.jsx](app/rally/rally-diagram.jsx) | 逐板视图、半台交互、实时站位预览与球路详情，完整球台由两版共用（根目录 `app/court.jsx` 为未引用的历史文件）。 |
+| [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/rally/rally-court.jsx](app/rally/rally-court.jsx) · [app/rally/rally-diagram.jsx](app/rally/rally-diagram.jsx) · [app/routine-controls.jsx](app/routine-controls.jsx) | 逐板视图、半台交互、实时站位预览、球路详情与按双方配色支持 1–8 板的编号摘要，完整球台由两版共用（已移除废弃的 `app/court.jsx`）。 |
 | [app/rally/routine-manager.jsx](app/rally/routine-manager.jsx) · [app/rally/notebook-detail.jsx](app/rally/notebook-detail.jsx) | 共用套路笔记本、实战回看和保存交互。 |
 | [pages/storage.mjs](pages/storage.mjs) · [pages/routine-store.mjs](pages/routine-store.mjs) · [app/site-routine-storage.mjs](app/site-routine-storage.mjs) | Pages 的 IndexedDB 事务和 Site 的账号 HTTP 请求适配。 |
 | [app/api/routines/route.ts](app/api/routines/route.ts) · [app/api/preferences/route.ts](app/api/preferences/route.ts) · [app/chatgpt-auth.ts](app/chatgpt-auth.ts) | Site 账号写入、读取、冲突检测和 Sign in with ChatGPT。 |
@@ -72,13 +72,13 @@
 
 **GitHub Pages 跨标签页编辑。** 编辑过的已存套路与新草稿一样，在同一模式下新建时需要确认覆盖。删除同时检查套路版本和实战记录版本。如果打开确认后另一处补记或修改了实战，请重新打开删除确认。
 
-**坐标和步骤。** `steps[0]` 保存发球手法、旋转、强度、站位、球速、距离和目标区。后续每板保存技术 ID、目标区和可选个人叫法。任一板可存 `point: { lateral, depth }`，以**接球方**为坐标系，`lateral` 正值朝其正手，`depth` 从网（0）向端线（1）。有连续坐标时按坐标派生分区，旧套路无坐标时使用该区的预设落点。模拟轨迹、点击历史和中间结果由界面和引擎计算，每板只储存最终落点。
+**坐标和步骤。** `steps[0]` 保存发球手法、旋转、强度、站位、球速、距离和目标区。后续每板保存技术 ID、目标区、可选个人叫法、倒板触球面 `face`（仅异于默认击球面时保存）及多窗口非默认触球时刻 `contactTime`（仅异于默认触球窗口时以 `0.1 ms` 精度保存，读写与模拟均校验动作时段与球台净空，不单独升级分享/备份版本号）。套路标题统一先 `trim()` 再按 60 字上限校验。任一板可存 `point: { lateral, depth }`，以**接球方**为坐标系，`lateral` 正值朝其正手，`depth` 从网（0）向端线（1）。有连续坐标时按坐标派生分区，旧套路无坐标时使用该区的预设落点。模拟轨迹、点击历史和中间结果由界面和引擎计算，每板只储存最终落点。
 
 **兼容。** `distance` 在旧存储及 v1 JSON 中仍为 25–45，缺省为 30。实际水平触球距离使用 `contactSetbackCm` 换算，界面修改再用 `storedServeDistance` 转回。旧的重叠发球族、缺省球速、站位和我方手别由目录兼容。新站位滑条上限为 `.50`，读取旧记录允许到 `.94`。技术和偏好以稳定 ID 保存，改中文名称可保留原 ID。
 
 非反胶配置随发球步骤的可选 `rubbers` 字段保存。双方各击球面缺省为反胶，双反记录沿用原 v1 字段，账号库继续使用步骤 JSON。
 
-多线路套路在 `steps[0].alternatives` 保存其他线路从接发开始的各板，数组顺序即用户自定义的战术优先顺序（仅影响展示与备选排列，不改变物理引擎、技术推荐算法及系统排序规则）。每条线路共享第一板、手别和胶面，板数可不同（单条最多 8 板，每套路最多 24 条线路），分别验证后统一保存。标准板数的多线路分享和备份使用 v2。含续板的单条分享使用 v3。原有定性和次数复盘使用整库备份 v3。含每次实战小结、局数或实测线路的旧备份使用 v4。含逐板估计或当时计划的备份使用 v5。含逐板精确次数的备份使用 v6。含续板套路、相应的实战计划快照或第五板及以后精确次数的备份使用 v7，仍可读入 v1–v6。每板用一个可选的整数保存估计，0 表示已评为零。实战页使用会话内稳定槽位身份管理未保存的实战草稿与历史回看状态，排序或从首页「记实战」直达时草稿与回看随原线路移动而不丢失不串线。历史复盘与估率通过统一规则（`resolveReviewRouteMatch`）按 `rally.plan` 内容匹配线路；若存在多条同内容重复线路且排序后原下标已移位，则统一标记为「同内容多条线路（归属待确认）」而不猜测归属；旧版 v4 无计划快照记录在多线路套路中保留全套路汇总与可读历史并标记「旧版记录（未锁定线路）」，不误标为确定单线估率。单条分享不含复盘。
+多线路套路在 `steps[0].alternatives` 保存其他线路从接发开始的各板，数组顺序即用户自定义的战术优先顺序（仅影响展示与备选排列，不改变物理引擎、技术推荐算法及系统排序规则）。每条线路共享第一板、手别和胶面，板数可不同（单条最多 8 板，每套路最多 24 条线路），分别验证后统一保存。标准板数的多线路分享和备份使用 v2。含续板的单条分享使用 v3。原有定性和次数复盘使用整库备份 v3。含每次实战小结、局数或实测线路的旧备份使用 v4。含逐板估计或当时计划的备份使用 v5。含逐板精确次数的备份使用 v6。含续板套路、相应的实战计划快照、超出模式标准板数的精确次数（如我发球第 4 板、我接发第 5 板及以后）或计划外续板观察的备份使用 v7，仍可读入 v1–v6。每板用一个可选的整数保存估计，0 表示已评为零。实战页使用会话内稳定槽位身份管理未保存的实战草稿与历史回看状态，排序或从首页「记实战」直达时草稿与回看随原线路移动而不丢失不串线。历史复盘与估率通过统一规则（`resolveReviewRouteMatch`）按 `rally.plan` 内容匹配线路；若存在多条同内容重复线路且排序后原下标已移位，则统一标记为「同内容多条线路（归属待确认）」而不猜测归属；旧版 v4 无计划快照记录在多线路套路中保留全套路汇总与可读历史并标记「旧版记录（未锁定线路）」，不误标为确定单线估率。单条分享不含复盘。
 
 **分享与同步。** 单条分享 JSON 形如 `{ format: "tt-tactics/routine", version: 1|2|3, routine: { … } }`（标准单线路用 v1、多线路用 v2、含续板用 v3），单条导入上限按 64 KB UTF-8 字节数（`65,536` 字节）校验，包含名称、模式、双方手别、状态、分类、笔记和完整步骤。默认分享省略笔记内容，用户可主动勾选。导入生成独立套路，分享不携带账号、记录 ID 或 revision。Site 的 D1 套路表和偏好表按服务器确认的 ChatGPT 用户 ID 隔离，写操作用 revision 处理跨设备并发。账号尚未设置对手偏好时可一次性导入该浏览器的旧接法偏好。个人默认在浏览器和账号间分别保留，既有套路格式保持兼容。Site D1 在发布此功能前应用增量迁移 `0005_player_profile_defaults.sql`，保留已有接法偏好和 revision。
 

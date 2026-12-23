@@ -2,14 +2,19 @@
 import { useEffect, useRef } from "react"
 import { X } from "lucide-react"
 import { shotActor, shotName, zoneName } from "../lib/table-tennis/catalog.mjs"
-import { NumberBadge } from "./court"
+import { numberBadgeStyle, resolveBadgeActor } from "./rally/actor-palette.mjs"
+
+export function NumberBadge({ index, actor, mode }) {
+  const resolvedActor = resolveBadgeActor(index, actor, mode)
+  return <span className="ball-number" data-actor={resolvedActor} style={numberBadgeStyle(resolvedActor)}>{index + 1}</span>
+}
 
 export function RouteSummary({ mode, hands, steps }) {
   return <ol className="route-summary">
     {steps.map((step, index) => {
       const actor = shotActor(mode, index)
-      return <li key={index}>
-        <NumberBadge index={index} />
+      return <li key={index} data-actor={actor}>
+        <NumberBadge index={index} actor={actor} />
         <span><strong>{shotName(step, actor, hands)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"}{zoneName(step.zone)}</small></span>
       </li>
     })}

@@ -18,7 +18,8 @@ const SERVE_SPIN_SHORT = {
 
 function shotKey(shot) {
   if (!shot) return ''
-  return `${shot.tech ?? ''}:${shot.zone ?? ''}:${shot.face ?? ''}:${shot.label?.trim() ?? ''}`
+  const ct = shot.contactTime !== undefined ? `:${shot.contactTime}` : ''
+  return `${shot.tech ?? ''}:${shot.zone ?? ''}:${shot.face ?? ''}:${shot.label?.trim() ?? ''}${ct}`
 }
 
 function serveBrief(serve, mode) {

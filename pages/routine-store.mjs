@@ -1,4 +1,4 @@
-import { MAX_CATEGORY_LENGTH, validateSteps } from "../lib/table-tennis/catalog.mjs"
+import { MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, validateSteps } from "../lib/table-tennis/catalog.mjs"
 
 import { changeRoundLastReply, changeRoundSummary, validateRoundReview } from "../lib/table-tennis/round-review.mjs"
 
@@ -121,6 +121,12 @@ export async function routineStore(method = "GET", body) {
         return
       }
       const { id, mode, myHand = "right", hand, status } = body
+      const normalizedTitle = typeof body.title === "string" ? body.title.trim() : ""
+      if (!normalizedTitle || normalizedTitle.length > MAX_ROUTINE_TITLE_LENGTH) {
+        failure = new Error(`请填写 ${MAX_ROUTINE_TITLE_LENGTH} 字以内的套路名称。`)
+        transaction.abort()
+        return
+      }
       const normalizedCategory = body.category !== undefined
         ? (typeof body.category === "string" ? body.category.trim() : null)
         : (existing?.category ?? "")
@@ -130,7 +136,7 @@ export async function routineStore(method = "GET", body) {
         return
       }
       const item = {
-        id, mode, myHand, hand, status, steps, title: body.title.trim(), note: body.note.trim(),
+        id, mode, myHand, hand, status, steps, title: normalizedTitle, note: (body.note ?? "").trim(),
         category: normalizedCategory,
         ...(existing?.reviews ? { reviews: existing.reviews } : {}),
         ...(existing?.reviewRevision !== undefined ? { reviewRevision: existing.reviewRevision } : {}),
