@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Verify local deployment CI gate offline
+        run: node --test deploy/test/git-ci.test.mjs
+
       - name: Install root dependencies
         run: npm ci
 
