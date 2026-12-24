@@ -1,6 +1,6 @@
 {
-  "name": "乒乓球发接发技战术分析平台",
-  "short_name": "发接发分析",
+  "name": "柠的套路",
+  "short_name": "柠的套路",
   "description": "一三板与二四板可视化套路分析，支持本机游客模式与云端同步。",
   "lang": "zh-CN",
   "start_url": "./",
@@ -10,10 +10,28 @@
   "theme_color": "#2c5b49",
   "icons": [
     {
-      "src": "./favicon.svg",
+      "src": "./icon-v4.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    },
+    {
+      "src": "./icon-192-v4.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512-v4.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512-v4.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

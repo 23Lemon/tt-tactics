@@ -115,7 +115,10 @@ export function startWebPreviewServer({
           "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
           "X-Content-Type-Options": "nosniff",
           "Cache-Control":
-            target.endsWith("sw.js") || target.endsWith("index.html") || target.endsWith("build-meta.json")
+            target.endsWith("sw.js") ||
+            target.endsWith("index.html") ||
+            target.endsWith("build-meta.json") ||
+            target.endsWith("manifest.webmanifest")
               ? "no-cache"
               : "public, max-age=3600",
         }

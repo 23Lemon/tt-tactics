@@ -11,6 +11,7 @@ import { validateCategoryName } from "./category-utils.mjs"
 import RoutineCardPreview from "../routine-card.jsx"
 import NotebookDetail, { NotebookDirectoryRow, NotebookMenu, NotebookSummary } from "./notebook-detail.jsx"
 import RoutineImportForm from "../routine-import.jsx"
+import { DefaultNotebookSwitch } from "./default-notebook-switch.jsx"
 import "./routines.css"
 import "./notebook.css"
 
@@ -245,7 +246,7 @@ function DeleteDialog({ item, close, onDeleted }) {
   return <Modal title="删除这条套路？" close={close} busy={busy}><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
 }
 
-function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
+function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn, defaultNotebook, defaultNotebookError, onToggleDefaultNotebook }) {
   const [error, setError] = useState("")
   function beforeSignIn(event) {
     if (!saving) return
@@ -264,18 +265,71 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn }) {
         {error && <p className="routine-error" role="alert">{error}</p>}
         <a className="routine-button routine-primary" href={signInHref} target="_top" onClick={beforeSignIn}>登录 ChatGPT</a>
       </div>
+      {!saving && onToggleDefaultNotebook && (
+        <div className="notebook-startup-pref is-signin">
+          <DefaultNotebookSwitch
+            checked={defaultNotebook}
+            error={defaultNotebookError}
+            onToggle={onToggleDefaultNotebook}
+          />
+        </div>
+      )}
     </Modal>
   )
 }
 
-export default function RoutineManager({ open, initialTarget, signIn, storageCopy, onBeforeSignIn, ...props }) {
+export default function RoutineManager({
+  open,
+  initialTarget,
+  signIn,
+  storageCopy,
+  defaultNotebook = false,
+  defaultNotebookError = "",
+  onToggleDefaultNotebook,
+  onBeforeSignIn,
+  ...props
+}) {
   if (signIn && !signIn.signedIn) return open ? (
-    <SignInRoutineDialog saving={open === "save"} signInHref={signIn.href} onClose={props.onClose} onBeforeSignIn={onBeforeSignIn}/>
+    <SignInRoutineDialog
+      saving={open === "save"}
+      signInHref={signIn.href}
+      onClose={props.onClose}
+      onBeforeSignIn={onBeforeSignIn}
+      defaultNotebook={defaultNotebook}
+      defaultNotebookError={defaultNotebookError}
+      onToggleDefaultNotebook={onToggleDefaultNotebook}
+    />
   ) : null
-  return <RoutineLibrary open={open} initialTarget={initialTarget} accountSync={Boolean(signIn)} storageCopy={storageCopy} {...props}/>
+  return (
+    <RoutineLibrary
+      open={open}
+      initialTarget={initialTarget}
+      accountSync={Boolean(signIn)}
+      storageCopy={storageCopy}
+      defaultNotebook={defaultNotebook}
+      defaultNotebookError={defaultNotebookError}
+      onToggleDefaultNotebook={onToggleDefaultNotebook}
+      {...props}
+    />
+  )
 }
 
-function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose, onOpen, onNew, draftToSave, savedRoute, savedStep, onSaved }) {
+function RoutineLibrary({
+  open,
+  initialTarget,
+  accountSync,
+  storageCopy,
+  defaultNotebook,
+  defaultNotebookError,
+  onToggleDefaultNotebook,
+  onClose,
+  onOpen,
+  onNew,
+  draftToSave,
+  savedRoute,
+  savedStep,
+  onSaved,
+}) {
   const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
   const [records, setRecords] = useState([])
@@ -537,6 +591,15 @@ function RoutineLibrary({ open, initialTarget, accountSync, storageCopy, onClose
                 onOpen={() => selectItem(item)} onDelete={() => { setSwipedId(null); setOverlay({type:"delete",item}) }}/>)}</section>
           })}
           <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>guardNoteExit("新建套路", ()=>onNew(mode))}><Plus size={17}/>新建套路</button>
+          {onToggleDefaultNotebook && !selection && (
+            <div className="notebook-startup-pref">
+              <DefaultNotebookSwitch
+                checked={defaultNotebook}
+                error={defaultNotebookError}
+                onToggle={onToggleDefaultNotebook}
+              />
+            </div>
+          )}
         </section>
         {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
           onUnsavedNoteChange={setUnsavedNote}

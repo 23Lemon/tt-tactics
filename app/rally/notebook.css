@@ -188,6 +188,17 @@
   width: 100%;
   margin-top: 13px;
 }
+.notebook-startup-pref {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--book-rule);
+}
+.notebook-startup-pref .rally-switch-row {
+  padding-inline: 4px;
+}
+.notebook-startup-pref.is-signin {
+  margin-top: 16px;
+}
 .notebook-more {
   position: relative;
   flex: none;

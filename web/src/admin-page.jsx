@@ -240,7 +240,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   // Enforce private page title & noindex robots meta tag; never register SW on /admin.
   useEffect(() => {
     const prevTitle = document.title
-    document.title = "私有管理台 · 乒乓球技战术分析平台"
+    document.title = "私有管理台 · 柠的套路"
     let robotsMeta = document.querySelector('meta[name="robots"]')
     const createdMeta = !robotsMeta
     const prevContent = robotsMeta?.getAttribute("content") ?? ""

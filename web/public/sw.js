@@ -1,5 +1,16 @@
 const SHELL_CACHE = "tt-tactics-web-shell-v3"
-const CORE_SHELL_URLS = ["./", "./index.html", "./favicon.svg", "./manifest.webmanifest"]
+const CORE_SHELL_URLS = [
+  "./",
+  "./index.html",
+  "./favicon.svg",
+  "./icon-v4.svg",
+  "./apple-touch-icon-180-v4.png",
+  "./icon-192-v4.png",
+  "./icon-512-v4.png",
+  "./icon-maskable-512-v4.png",
+  "./manifest.webmanifest",
+  "./manifest.webmanifest?v=4",
+]
 const PRECACHE_ASSETS = [/*__TT_WEB_PRECACHE_ASSETS__*/]
 
 self.addEventListener("install", (event) => {
@@ -79,6 +90,7 @@ self.addEventListener("fetch", (event) => {
   const isStaticAsset =
     url.pathname.includes("/web-assets/") ||
     url.pathname.endsWith(".svg") ||
+    url.pathname.endsWith(".png") ||
     url.pathname.endsWith(".webmanifest") ||
     url.pathname.endsWith(".js") ||
     url.pathname.endsWith(".css")
