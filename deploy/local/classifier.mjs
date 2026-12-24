@@ -38,6 +38,7 @@ const EXACT_WEB_FILES = new Set([
   "app/routine-card.jsx",
   "app/routine-card.css",
   "app/routine-card-canvas.mjs",
+  "app/routine-card-state.mjs",
   "app/routine-import.jsx",
   "app/use-preferences.js",
 ])
