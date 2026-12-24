@@ -44,7 +44,7 @@ export function buildWechatInviteMessage({ code, siteUrl } = {}) {
 
   const publicUrl = resolvePublicSiteUrl(siteUrl ?? globalThis.location)
   const lines = [
-    "邀请你体验「乒乓球发接发技战术分析平台」：",
+    "邀请你体验「柠的套路」（乒乓球发接发技战术分析）：",
     ...(publicUrl ? [`访问地址：${publicUrl}`] : []),
     `注册邀请码：${cleanCode}`,
     "注册方法：打开链接，点击右上角账号/「登录」入口，切换到「邀请注册」，填入邀请码即可完成注册。",

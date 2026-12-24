@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   addFinalShot,
   appendStep,
@@ -365,4 +366,122 @@ test('D 批球台落点引导、板次导航状态、按需教程与隔离示例
   assert.match(workbenchJsx, /OnboardingGuideModal/)
   assert.match(workbenchJsx, /ExamplesModal/)
   assert.match(workbenchJsx, /const \[exampleSession, setExampleSession\] = useState\(null\)/)
+})
+
+test('品牌图标与标题、新手教程短标签、精简关于推荐及默认进入套路笔记本开关回归检查', async () => {
+  const { default: sharp } = await import('sharp')
+  const repoRoot = new URL('../../', import.meta.url)
+  const readText = (rel) => fs.readFileSync(new URL(rel, repoRoot), 'utf8')
+
+  // 1. Onboarding short labels: step 2 定装备, step 3 选发球, others unchanged.
+  const guideJsx = readText('app/rally/onboarding-guide.jsx')
+  const shorts = [...guideJsx.matchAll(/short:\s*'([^']+)'/g)].map(m => m[1])
+  assert.deepEqual(shorts, ['选模式', '定装备', '选发球', '选后续', '存笔记'])
+
+  // 2. About modal keeps only the first 3 paragraphs, removes storage note, model link, and obsolete aboutHint.
+  const workbenchJsx = readText('app/rally/rally-workbench.jsx')
+  const webAppJsx = readText('web/src/web-app.jsx')
+  const aboutMatch = workbenchJsx.match(/\{dialog === 'about' && <Modal title="关于推荐"[\s\S]*?<\/Modal>\}/)
+  assert.ok(aboutMatch, 'About modal should exist')
+  const aboutBlock = aboutMatch[0]
+  const aboutParagraphs = [...aboutBlock.matchAll(/<p>([\s\S]*?)<\/p>/g)].map(m => m[1].trim())
+  assert.equal(aboutParagraphs.length, 3)
+  assert.ok(aboutParagraphs[2].endsWith('不代表实战胜率。'))
+  assert.equal(aboutBlock.includes('查看模型说明'), false)
+  assert.equal(aboutBlock.includes('model-and-design.md'), false)
+  assert.equal(aboutBlock.includes('aboutHint'), false)
+  assert.equal(webAppJsx.includes('aboutHint'), false)
+
+  // 3. Synced accessible switch wired in workbench More menu and notebook manager.
+  const switchJsx = readText('app/rally/default-notebook-switch.jsx')
+  const managerJsx = readText('app/rally/routine-manager.jsx')
+  assert.match(switchJsx, /role="switch"/)
+  assert.match(switchJsx, /aria-checked=/)
+  assert.match(switchJsx, /默认进入套路笔记本/)
+  assert.match(switchJsx, /下次打开网站时生效/)
+  assert.match(workbenchJsx, /<DefaultNotebookSwitch/)
+  assert.match(managerJsx, /<DefaultNotebookSwitch/)
+
+  // 4. Unified brand name「柠的套路」and functional descriptions across all 3 frontends.
+  const pagesHtml = readText('pages/index.html')
+  const webHtml = readText('web/index.html')
+  const layoutTsx = readText('app/layout.tsx')
+  const manifest = JSON.parse(readText('web/public/manifest.webmanifest'))
+  const swJs = readText('web/public/sw.js')
+  const adminPageJsx = readText('web/src/admin-page.jsx')
+
+  assert.match(pagesHtml, /<title>柠的套路<\/title>/)
+  assert.match(pagesHtml, /<meta name="description" content="[^"]+套路分析[^"]*">/)
+  assert.match(pagesHtml, /href="\.\/icon-v4\.svg"/)
+  assert.match(pagesHtml, /rel="apple-touch-icon" sizes="180x180" href="\.\/apple-touch-icon-180-v4\.png"/)
+
+  assert.match(webHtml, /<title>柠的套路<\/title>/)
+  assert.match(webHtml, /<meta name="description" content="[^"]+套路分析[^"]*">/)
+  assert.match(webHtml, /href="\.\/icon-v4\.svg"/)
+  assert.match(webHtml, /rel="apple-touch-icon" sizes="180x180" href="\.\/apple-touch-icon-180-v4\.png"/)
+  assert.match(webHtml, /rel="manifest" href="\.\/manifest\.webmanifest\?v=4"/)
+
+  assert.match(layoutTsx, /title:\s*"柠的套路"/)
+  assert.match(layoutTsx, /description:\s*"[^"]+套路分析[^"]*"/)
+  assert.match(layoutTsx, /\/icon-v4\.svg/)
+  assert.match(layoutTsx, /\/apple-touch-icon-180-v4\.png/)
+  assert.equal(layoutTsx.includes('court.png'), false)
+
+  assert.equal(manifest.name, '柠的套路')
+  assert.equal(manifest.short_name, '柠的套路')
+  assert.match(manifest.description, /套路分析/)
+  assert.equal(manifest.start_url, './')
+  assert.equal(manifest.scope, './')
+  assert.ok(manifest.icons.some(i => i.src === './icon-192-v4.png' && i.sizes === '192x192' && i.purpose === 'any'))
+  assert.ok(manifest.icons.some(i => i.src === './icon-512-v4.png' && i.sizes === '512x512' && i.purpose === 'any'))
+  assert.ok(manifest.icons.some(i => i.src === './icon-maskable-512-v4.png' && i.sizes === '512x512' && i.purpose === 'maskable'))
+  assert.match(swJs, /\.\/apple-touch-icon-180-v4\.png/)
+  assert.match(swJs, /\.\/icon-maskable-512-v4\.png/)
+  assert.match(adminPageJsx, /document\.title = "私有管理台 · 柠的套路"/)
+  assert.match(workbenchJsx, /<img src="\.\/icon-v4\.svg"[^>]*alt="柠的套路"/)
+
+  // 5. Brand SVG & PNG assets: strict #28543A solid background, exact dimensions, maskable safe zone, table #23483e intact.
+  const pubSvg = readText('public/icon-v4.svg')
+  const webSvg = readText('web/public/icon-v4.svg')
+  assert.equal(pubSvg, webSvg)
+  assert.equal(pubSvg, readText('public/favicon.svg'))
+  assert.equal(webSvg, readText('web/public/favicon.svg'))
+  assert.match(pubSvg, /fill="#28543A"/)
+  assert.match(pubSvg, /fill="#FEE203"/)
+  assert.match(pubSvg, /fill="#FDF7EC"/)
+  assert.match(pubSvg, /fill="#FFFFFF"/)
+  assert.match(readText('app/rally/notebook.css'), /--court-felt:\s*#23483e/i)
+
+  const pngChecks = [
+    ['public/apple-touch-icon-180-v4.png', 180, false],
+    ['public/icon-192-v4.png', 192, false],
+    ['web/public/apple-touch-icon-180-v4.png', 180, false],
+    ['web/public/icon-192-v4.png', 192, false],
+    ['web/public/icon-512-v4.png', 512, false],
+    ['web/public/icon-maskable-512-v4.png', 512, true],
+  ]
+  for (const [rel, size, checkSafeZone] of pngChecks) {
+    const filePath = fileURLToPath(new URL(rel, repoRoot))
+    const { data, info } = await sharp(filePath).raw().toBuffer({ resolveWithObject: true })
+    assert.equal(info.width, size, `${rel} width`)
+    assert.equal(info.height, size, `${rel} height`)
+    assert.equal(info.channels, 3, `${rel} should be solid opaque RGB`)
+    for (const [cx, cy] of [[0, 0], [size - 1, 0], [0, size - 1], [size - 1, size - 1]]) {
+      const idx = (cy * size + cx) * 3
+      assert.deepEqual([data[idx], data[idx + 1], data[idx + 2]], [0x28, 0x54, 0x3a], `${rel} corner (${cx},${cy}) must be #28543A`)
+    }
+    if (checkSafeZone) {
+      let maxFgR = 0
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const i = (y * size + x) * 3
+          if (Math.abs(data[i] - 0x28) > 3 || Math.abs(data[i + 1] - 0x54) > 3 || Math.abs(data[i + 2] - 0x3a) > 3) {
+            const r = Math.hypot(x - size / 2, y - size / 2)
+            if (r > maxFgR) maxFgR = r
+          }
+        }
+      }
+      assert.ok(maxFgR <= size * 0.4, `maskable foreground radius ${maxFgR.toFixed(1)} must stay within safe circle ${(size * 0.4).toFixed(1)}`)
+    }
+  }
 })

@@ -18,6 +18,8 @@ import { ExamplesModal, OnboardingGuideModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
 import { draftModes } from './draft-storage.mjs'
+import { DefaultNotebookSwitch } from './default-notebook-switch.jsx'
+import { createDefaultNotebookPreference, hasStartupPriorityUrl, shouldAutoOpenNotebookOnStartup } from './startup-preference.mjs'
 import './rally.css'
 
 const roleName = actor => actor === 'me' ? '我方' : '对手'
@@ -52,12 +54,25 @@ function CourtPlayersBar({ draft, onOpenSettings }) {
   </div>
 }
 
-function OverflowMenu({ entry, hasSteps, onGuide, onExamples, onIdeas, onCourt, onPlayers, onNew, onAbout }) {
+function OverflowMenu({
+  entry,
+  hasSteps,
+  onGuide,
+  onExamples,
+  onIdeas,
+  onCourt,
+  onPlayers,
+  onNew,
+  onAbout,
+  defaultNotebook,
+  defaultNotebookError,
+  onToggleDefaultNotebook,
+}) {
   const [open, setOpen] = useState(false)
   const container = useRef(null)
   useEffect(() => {
     if (!open) return
-    container.current.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
+    container.current.querySelector('[role="menuitem"], [role="switch"]')?.focus({ preventScroll: true })
     function onPointerDown(event) {
       if (container.current && !container.current.contains(event.target)) setOpen(false)
     }
@@ -93,6 +108,13 @@ function OverflowMenu({ entry, hasSteps, onGuide, onExamples, onIdeas, onCourt, 
       <button type="button" role="menuitem" onClick={() => run(onPlayers)}><Settings2 size={15} aria-hidden="true"/>双方设置</button>
       {!entry && <button type="button" role="menuitem" onClick={() => run(onNew)}><Plus size={15} aria-hidden="true"/>新建套路</button>}
       <button type="button" role="menuitem" onClick={() => run(onAbout)}><Info size={15} aria-hidden="true"/>关于推荐</button>
+      <div className="rally-overflow-sep" role="separator"/>
+      <DefaultNotebookSwitch
+        checked={defaultNotebook}
+        error={defaultNotebookError}
+        onToggle={onToggleDefaultNotebook}
+        className="rally-overflow-switch"
+      />
     </div>}
   </div>
 }
@@ -586,10 +608,27 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
   </Modal>
 }
 
-export default function RallyWorkbench({ routines, draftStore, signIn, topBarRight, storageCopy, preferencesAdapter }) {
+export default function RallyWorkbench({
+  routines,
+  draftStore,
+  signIn,
+  topBarRight,
+  storageCopy,
+  preferencesAdapter,
+  startupPreference,
+  startupNotebookReady = true,
+  suppressDefaultNotebook = false,
+  onStartupNotebookHandled,
+}) {
   // Pages and the standalone app mount in the browser. Site must first hydrate
   // the server's blank view, then read account and pending sign-in drafts.
+  const resolvedStartupPref = useMemo(
+    () => startupPreference ?? createDefaultNotebookPreference(() => window.localStorage, () => 'default'),
+    [startupPreference],
+  )
   const [initial] = useState(() => signIn ? null : draftStore.restore())
+  const [defaultNotebook, setDefaultNotebook] = useState(() => signIn ? false : resolvedStartupPref.read())
+  const [defaultNotebookError, setDefaultNotebookError] = useState('')
   const [mode, setMode] = useState(initial?.resume ?? 'serve')
   const [entry, setEntry] = useState(() => initial?.resume ? null : { draft: createDraft('serve') })
   const [exampleSession, setExampleSession] = useState(null)
@@ -599,6 +638,8 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
   const [signInDraft, setSignInDraft] = useState(null)
   const previousDrafts = useRef(drafts)
   const didRestoreDrafts = useRef(Boolean(initial))
+  const didApplyDefaultNotebookRef = useRef(false)
+  const pendingSignInStartupRef = useRef(false)
   const manualPlayerEditRef = useRef({ entry: false, serve: false, receive: false })
   const [stancePreview, setStancePreview] = useState(null)
   const [serveSettingsOpen, setServeSettingsOpen] = useState(false)
@@ -757,9 +798,11 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
       setServePart(null)
     }
     setDraftStorageReady(true)
+    setDefaultNotebook(resolvedStartupPref.read())
     if (!signIn?.signedIn) return
     try {
       const pending = signIn.readDraft(restored)
+      if (pending) pendingSignInStartupRef.current = true
       if (pending?.example) {
         setExampleSession({
           title: '示例套路',
@@ -776,7 +819,60 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
         signIn.clearDraft()
       }
     } catch { /* Account drafts remain usable when session storage is unavailable. */ }
-  }, [draftStore, signIn, openSignInDraft, entry])
+  }, [draftStore, signIn, openSignInDraft, entry, resolvedStartupPref])
+
+  useLayoutEffect(() => {
+    if (!draftStorageReady || !startupNotebookReady || didApplyDefaultNotebookRef.current) return
+    didApplyDefaultNotebookRef.current = true
+    const enabled = resolvedStartupPref.read()
+    setDefaultNotebook(enabled)
+    const shouldOpen = shouldAutoOpenNotebookOnStartup({
+      enabled,
+      alreadyConsumed: false,
+      startupReady: true,
+      hasPriorityFlow: suppressDefaultNotebook,
+      hasPendingSignInDraft: pendingSignInStartupRef.current || Boolean(signInDraft),
+      hasUrlPriority: hasStartupPriorityUrl(),
+      currentManager: manager,
+      currentDialog: dialog,
+    })
+    if (shouldOpen) {
+      setManager('library')
+    }
+    onStartupNotebookHandled?.()
+  }, [
+    draftStorageReady,
+    startupNotebookReady,
+    suppressDefaultNotebook,
+    resolvedStartupPref,
+    signInDraft,
+    manager,
+    dialog,
+    onStartupNotebookHandled,
+  ])
+
+  useEffect(() => {
+    function onStorage(event) {
+      if (event.key === null || event.key === resolvedStartupPref.key()) {
+        setDefaultNotebook(resolvedStartupPref.read())
+        setDefaultNotebookError('')
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [resolvedStartupPref])
+
+  const toggleDefaultNotebook = useCallback(() => {
+    const result = resolvedStartupPref.write(!defaultNotebook)
+    setDefaultNotebook(result.value)
+    if (!result.ok) {
+      const msg = '当前浏览器存储不可用，无法保存此设置。'
+      setDefaultNotebookError(msg)
+      showToast(msg)
+    } else {
+      setDefaultNotebookError('')
+    }
+  }, [defaultNotebook, resolvedStartupPref, showToast])
 
   useLayoutEffect(() => {
     if (!draftStorageReady) return
@@ -1293,7 +1389,7 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
     <header className="rally-topbar">
       <div className="rally-topbar-inner">
         <div className="rally-topbar-left">
-          <img src="./favicon.svg" width="24" height="24" alt="发接发套路分析" className="rally-brand-icon"/>
+          <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>
           <div className="rally-mode-switch" role="group" aria-label="切换发球或接发模式">
             <button type="button" aria-pressed={!entry && mode === 'serve'} onClick={() => switchMode('serve')}>我发球</button>
             <button type="button" aria-pressed={!entry && mode === 'receive'} onClick={() => switchMode('receive')}>我接发</button>
@@ -1317,6 +1413,9 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
             onPlayers={() => openPlayers(false)}
             onNew={() => showStartingCourt()}
             onAbout={() => setDialog('about')}
+            defaultNotebook={defaultNotebook}
+            defaultNotebookError={defaultNotebookError}
+            onToggleDefaultNotebook={toggleDefaultNotebook}
           />
         </div>
       </div>
@@ -1555,6 +1654,9 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
         initialTarget={managerTarget}
         signIn={signIn}
         storageCopy={storageCopy}
+        defaultNotebook={defaultNotebook}
+        defaultNotebookError={defaultNotebookError}
+        onToggleDefaultNotebook={toggleDefaultNotebook}
         onBeforeSignIn={() => signIn.rememberDraft({ ...saveDraft, example: Boolean(exampleSession) })}
         onClose={() => { setManager(null); setManagerTarget(null) }}
         draftToSave={saveDraft}
@@ -1621,8 +1723,6 @@ export default function RallyWorkbench({ routines, draftStore, signIn, topBarRig
         <p>系统会根据来球的旋转、落点、速度和你的击球位置，推荐几种接法，并模拟后面的球路。</p>
         <p>排在前面的接法可以优先试试。实战中怎么选，还得看你能不能跑到位、用什么胶皮，以及哪种技术最熟。</p>
         <p>球路是模拟结果，推荐顺序也不代表实战胜率。</p>
-        <p>{storageCopy?.aboutHint ?? (signIn ? '登录后，套路随 ChatGPT 账号同步。未登录时，草稿只暂存在当前浏览器。可在笔记本导出 JSON 备份，和 GitHub Pages 版互相导入。' : '套路保存在当前浏览器本地，换设备或清理缓存前可在笔记本导出 JSON 备份。')}</p>
-        <a href="https://github.com/23Lemon/tt-tactics/blob/main/docs/model-and-design.md" target="_blank" rel="noreferrer">查看模型说明<ArrowRight size={14}/></a>
       </div>
     </Modal>}
   </div>

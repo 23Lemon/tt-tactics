@@ -12,8 +12,8 @@
 
 - **我发球（`serve`）**。我发球 → 对手接发 → 我的第三板。对手接发建议用于提前预判。
 - **我接发（`receive`）**。对手发球 → 我接发 → 对手第三板 → 我的第四板。
-- 顶栏为单行结构：左侧品牌图标与 `[我发球 | 我接发]` 分段切换，右侧常驻「套路笔记本」与「⋯」更多菜单（收纳新手教程、示例套路、推荐开局、球路详情、双方设置、新建套路、关于推荐，首页选边时隐藏当前不可用项）。双方持拍手与胶面作为球台左上/右上角的可点标签，点击打开「双方设置」。
-- 新建时从完整球台选发球方：左半台「我发球 · 练发球和第三板」进入一三板，右半台「我接发 · 练接发和第四板」进入二四板。球台下方提供五步「新手教程」与「示例套路」，编辑中也可从更多菜单打开。示例按当前双方配置生成并校验完整线路，可试改、切换或主动另存，退出或保存后返回原来的选边页或草稿。Site 登录续存示例时也与账号草稿隔离。无已存记录时提供两套示例快捷入口，有记录时展示最近套路快捷入口（可直达详情或记实战）。各入口分别在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。推荐线路可先预览，再决定是否替换当前草稿。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板；手机底部实色操作栏在有操作时显示，提供推进、预览确认或取消、加一板与「保存套路（N 条线路）」。
+- 顶栏为单行结构：左侧品牌图标（`柠的套路`，使用相对路径 `./icon-v4.svg`，三端网页标题、安装名称/短名与邀请分享文案均统一为「柠的套路」并保留功能描述；独立站同时提供 180×180 `apple-touch-icon`、192/512 PNG 与独立安全区 512 maskable 图标）与 `[我发球 | 我接发]` 分段切换，右侧常驻「套路笔记本」与「⋯」更多菜单（收纳新手教程、示例套路、推荐开局、球路详情、双方设置、新建套路、关于推荐，以及与笔记本内同步的无障碍开关「默认进入套路笔记本」，首页选边时隐藏当前不可用项）。双方持拍手与胶面作为球台左上/右上角的可点标签，点击打开「双方设置」。「关于推荐」仅保留模型原理、实战考量与不代表实战胜率三段核心说明。
+- 新建时从完整球台选发球方：左半台「我发球 · 练发球和第三板」进入一三板，右半台「我接发 · 练接发和第四板」进入二四板。球台下方提供五步「新手教程」（短标签依次为「选模式 / 定装备 / 选发球 / 选后续 / 存笔记」）与「示例套路」，编辑中也可从更多菜单打开。示例按当前双方配置生成并校验完整线路，可试改、切换或主动另存，退出或保存后返回原来的选边页或草稿。Site 登录续存示例时也与账号草稿隔离。无已存记录时提供两套示例快捷入口，有记录时展示最近套路快捷入口（可直达详情或记实战）。各入口分别在当前浏览器保留两种模式的未保存草稿，重开时继续最近编辑的一份。「默认进入套路笔记本」默认关闭，说明为「下次打开网站时生效」，仅在当前设备按入口、游客与各账号隔离持久化、不上云且存储不可用时安全降级；开启后普通启动直达笔记本（空状态可直接新建），关闭笔记本回到原有草稿或选边且不反复弹出，切换不立即跳转，优先让位于分享/认证链接、登录续接、迁移及冲突等流程。推荐线路可先预览，再决定是否替换当前草稿。完成当前线路后可逐板续加，双方交替击球，每条线路最多八板；手机底部实色操作栏在有操作时显示，提供推进、预览确认或取消、加一板与「保存套路（N 条线路）」。
 - 工作台采用非覆盖共用布局：手机端（`< 900px`）为「完整球台在上 + 满宽当前板面板在下」上下结构，顶部显示单行板次进度条与线路切换条；台内外等比例绘制，工作台用箭头标出超出视野的延伸方向，球路详情按轨迹扩展视野，落点与区名自动避让，并在下滑长列表时按需吸顶、展开「发球设置」时缩小球台并保留吸顶，唤起软键盘时释放吸顶。桌面宽屏（`≥ 900px`，主体宽至 1200px）为左大球台（约 59%）与右当前板面板（约 41%）两栏并排，全轨迹与落点零遮挡。
 - 「对手常用解法」用于「我发球」模式的第二板自动建议（第 2 板标题栏提供快捷入口）。选项按对手正反手的实际胶面显示，默认全选，可一键清空或恢复全选。手动筛选后，所选手法先按实际来球与胶面校验，再求解落点。保存有同场景的第二板计数时，已记录次数影响预判排序。
 - 新草稿默认空白。我方沿用个人默认持拍手和胶皮，未设置时为右手双反。对手单独设置，新草稿为右手双反。我方始终在左，对手始终在右，正反手区和侧旋随持拍手换向。
@@ -55,7 +55,7 @@
 | [lib/table-tennis/round-review.mjs](lib/table-tennis/round-review.mjs) · [routine-point-estimate.mjs](lib/table-tennis/routine-point-estimate.mjs) · [routine-card.mjs](lib/table-tennis/routine-card.mjs) | 局后复盘校验、实测发球归因核对（`resolveObservedServeAttribution`）、按动作/单组合/方向三维汇总（`summarizeObservationCounts`）、跨对手/换手/换胶迁移检查（`assessReviewTransferability`）、第二板观察索引、逐板胜率树估算与套路分享卡片布局数据。 |
 | [app/rally/rally-domain.mjs](app/rally/rally-domain.mjs) | 草稿状态、逐板推进、回退、落点镜像、连续坐标、上游修改的后续失效、分析结果缓存与复盘排序叠加。 |
 | [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx) · [app/rally/rally.css](app/rally/rally.css) · [app/rally/rally-court.jsx](app/rally/rally-court.jsx) · [app/rally/rally-diagram.jsx](app/rally/rally-diagram.jsx) · [app/routine-controls.jsx](app/routine-controls.jsx) | 逐板视图、半台交互、实时站位预览、球路详情与按双方配色支持 1–8 板的编号摘要，完整球台由两版共用（已移除废弃的 `app/court.jsx`）。 |
-| [app/rally/routine-manager.jsx](app/rally/routine-manager.jsx) · [app/rally/notebook-detail.jsx](app/rally/notebook-detail.jsx) | 共用套路笔记本、实战回看和保存交互。 |
+| [app/rally/routine-manager.jsx](app/rally/routine-manager.jsx) · [app/rally/notebook-detail.jsx](app/rally/notebook-detail.jsx) · [app/rally/startup-preference.mjs](app/rally/startup-preference.mjs) · [app/rally/default-notebook-switch.jsx](app/rally/default-notebook-switch.jsx) | 共用套路笔记本、实战回看、保存交互，以及仅本机按入口/游客/账号隔离的「默认进入套路笔记本」启动偏好与同步无障碍开关。 |
 | [pages/storage.mjs](pages/storage.mjs) · [pages/routine-store.mjs](pages/routine-store.mjs) · [app/site-routine-storage.mjs](app/site-routine-storage.mjs) | Pages 的 IndexedDB 事务和 Site 的账号 HTTP 请求适配。 |
 | [app/api/routines/route.ts](app/api/routines/route.ts) · [app/api/preferences/route.ts](app/api/preferences/route.ts) · [app/chatgpt-auth.ts](app/chatgpt-auth.ts) | Site 账号写入、读取、冲突检测和 Sign in with ChatGPT。 |
 | [db/schema.ts](db/schema.ts) · [drizzle/](drizzle/) · [worker/index.ts](worker/index.ts) | D1 表与迁移、Worker 请求入口。Site 托管源的 `.openai/hosting.json` 声明 `DB` 绑定和项目 ID。 |

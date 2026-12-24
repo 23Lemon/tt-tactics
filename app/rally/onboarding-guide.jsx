@@ -17,7 +17,7 @@ const GUIDE_STEPS = [
   },
   {
     id: 'players',
-    short: '设手胶',
+    short: '定装备',
     title: '2. 设置双方持拍手与胶皮',
     visual: 'players',
     points: [
@@ -28,7 +28,7 @@ const GUIDE_STEPS = [
   },
   {
     id: 'serve',
-    short: '定发球',
+    short: '选发球',
     title: '3. 选择发球手法、旋转与落点',
     visual: 'serve',
     points: [

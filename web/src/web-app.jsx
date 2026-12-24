@@ -31,6 +31,7 @@ import {
 import { RUBBERS } from "../../lib/table-tennis/rubbers.mjs"
 import { usePreferences } from "../../app/use-preferences.js"
 import RallyWorkbench from "../../app/rally/rally-workbench.jsx"
+import { createDefaultNotebookPreference, resolveWebStartupScope } from "../../app/rally/startup-preference.mjs"
 import { Modal } from "../../app/routine-controls.jsx"
 import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
 import {
@@ -173,7 +174,6 @@ function buildStorageCopy(user, authStatus, syncStatus) {
         libraryHint: `离线模式 · 账号：${displayLabel} · 正在读取本机账号缓存${pendingSuffix}。`,
         preferencesHint: "离线模式下保存的个人默认与接法偏好会暂存在本账号本机缓存，联网后自动同步云端。",
         playerDefaultsScope: "离线待同步",
-        aboutHint: "已启用账号离线缓存与实战持久补传队列。离线新增实战会在恢复联网后自动补传并按 ID 去重；离线套路编辑保留为本机草稿。",
       }
     }
     return {
@@ -181,7 +181,6 @@ function buildStorageCopy(user, authStatus, syncStatus) {
       libraryHint: `当前账号：${displayLabel} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
       preferencesHint: "接法偏好与我的球员默认随当前登录账号同步到云端并缓存在本机，与游客数据严格隔离。",
       playerDefaultsScope: "账号云端同步",
-      aboutHint: "已登录独立站云端同步，支持离线缓存回看、实战持久排队补传，并兼容 v1–v7 JSON 备份。",
     }
   }
   const suffix =
@@ -193,7 +192,6 @@ function buildStorageCopy(user, authStatus, syncStatus) {
     libraryHint: suffix,
     preferencesHint: "游客模式下接法偏好与个人默认仅保存在本机游客区，不与登录账号混用。",
     playerDefaultsScope: "本机游客保存",
-    aboutHint: "游客模式下套路、笔记与实战记录保存在本机 IndexedDB，支持 v1–v7 JSON 单条分享与整库备份，并可在登录后按需迁入云端。",
   }
 }
 
@@ -2868,6 +2866,9 @@ export default function WebApp() {
   const [authState, setAuthState] = useState({ status: "loading", user: null, session: null })
   const [guestSnapshot, setGuestSnapshot] = useState(null)
   const [syncStatusState, setSyncStatusState] = useState({ accountId: null, status: EMPTY_SYNC_STATUS })
+  const [syncStatusCheckedAccountId, setSyncStatusCheckedAccountId] = useState(null)
+  const [initialBootSettled, setInitialBootSettled] = useState(false)
+  const [startupNotebookHandled, setStartupNotebookHandled] = useState(false)
   const [expiredAccountNotice, setExpiredAccountNotice] = useState(null)
   const [urlAuthLanding] = useState(() => {
     try {
@@ -3277,7 +3278,10 @@ export default function WebApp() {
   useEffect(() => {
     let active = true
     queueMicrotask(() => {
-      if (active) void reconcileSession({ promptIfEligible: true })
+      if (!active) return
+      void reconcileSession({ promptIfEligible: true }).finally(() => {
+        if (active) setInitialBootSettled(true)
+      })
     })
     return () => {
       active = false
@@ -3289,6 +3293,7 @@ export default function WebApp() {
       void refreshGuestSnapshot()
     })
     const unsubscribeAuth = subscribeAuthScopeChanges((event) => {
+      setStartupNotebookHandled(true)
       // Immediately dispose current account storage & close account-bound modals on cross-tab switch/sign-out/expiry
       // so no delayed in-flight response can pollute cache or UI.
       if (activeUserIdRef.current && event?.accountId !== activeUserIdRef.current) {
@@ -3480,16 +3485,23 @@ export default function WebApp() {
   ])
 
   useEffect(() => {
+    let cancelled = false
     activeStorageRef.current = offlineAccountStorage
-    if (!offlineAccountStorage) return
+    if (!offlineAccountStorage) return undefined
     offlineAccountStorage.setAuthMismatchHandler(handleAuthMismatch)
     offlineAccountStorage.setRoutineTrashedHandler((item) => {
       setBanner(`套路「${item?.title || "未命名"}」已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。`)
     })
     const unsubscribeSync = offlineAccountStorage.subscribeSyncStatus((status) => {
+      if (cancelled) return
       setSyncStatusState({ accountId: offlineAccountStorage.accountId, status })
+      setSyncStatusCheckedAccountId(offlineAccountStorage.accountId)
+    })
+    void offlineAccountStorage.getSyncStatus?.().catch(() => null).finally(() => {
+      if (!cancelled) setSyncStatusCheckedAccountId(offlineAccountStorage.accountId)
     })
     return () => {
+      cancelled = true
       unsubscribeSync()
       offlineAccountStorage.dispose()
       if (activeStorageRef.current === offlineAccountStorage) {
@@ -3512,6 +3524,13 @@ export default function WebApp() {
   }, [authState, offlineAccountStorage])
 
   const activeDraftStore = useMemo(() => createWebDraftStorage(activeAccountId), [activeAccountId])
+  const activeStartupPreference = useMemo(
+    () => createDefaultNotebookPreference(() => window.localStorage, () => resolveWebStartupScope(activeAccountId)),
+    [activeAccountId],
+  )
+  const markStartupNotebookHandled = useCallback(() => {
+    setStartupNotebookHandled(true)
+  }, [])
   const activeRoutines = offlineAccountStorage ?? guestStore
   const activePreferencesAdapter = offlineAccountStorage
     ? offlineAccountStorage.preferencesAdapter
@@ -3522,6 +3541,7 @@ export default function WebApp() {
   )
 
   async function handleSignedIn(nextSession, { extraNotice = "" } = {}) {
+    setStartupNotebookHandled(true)
     sessionRequestSeq.current += 1
     const previousUserId = activeUserIdRef.current
     const nextUserId = nextSession.user.id
@@ -3562,6 +3582,7 @@ export default function WebApp() {
   }
 
   async function handleLogoutSignedOutLocked({ accountId, name, email, pendingCount, message }) {
+    setStartupNotebookHandled(true)
     sessionRequestSeq.current += 1
     activeUserIdRef.current = null
     setLogoutModalOpen(false)
@@ -3587,6 +3608,7 @@ export default function WebApp() {
   }
 
   async function handleLogoutCompleted(result) {
+    setStartupNotebookHandled(true)
     setLogoutModalOpen(false)
     setSyncQueueModalOpen(false)
     setTrashModalOpen(false)
@@ -3815,6 +3837,25 @@ export default function WebApp() {
         key={activeAccountId ? `user:${activeAccountId}` : "guest"}
         routines={activeRoutines}
         draftStore={activeDraftStore}
+        startupPreference={activeStartupPreference}
+        startupNotebookReady={initialBootSettled && (!activeAccountId || syncStatusCheckedAccountId === activeAccountId)}
+        suppressDefaultNotebook={Boolean(
+          startupNotebookHandled ||
+          urlAuthLanding.openModal ||
+          urlAuthLanding.resetToken ||
+          urlAuthLanding.noticeBanner ||
+          accountModalOpen ||
+          migrationPrompt ||
+          expiredAccountNotice ||
+          logoutModalOpen ||
+          syncQueueModalOpen ||
+          trashModalOpen ||
+          deletionModalOpen ||
+          syncStatus.preferencesConflict ||
+          syncStatus.sourceDeletedCount > 0 ||
+          activeAccountDeletion?.status === "pending",
+        )}
+        onStartupNotebookHandled={markStartupNotebookHandled}
         preferencesAdapter={activePreferencesAdapter}
         storageCopy={activeStorageCopy}
         topBarRight={accountButton}

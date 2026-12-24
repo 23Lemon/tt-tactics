@@ -142,6 +142,8 @@ test("Item 5 public site URL sanitization and WeChat invite message strip /admin
     code: "AB34CD",
     siteUrl: "https://tt.example.com/admin?secret=leak#token=123",
   })
+  assert.ok(msg6.includes("「柠的套路」"))
+  assert.ok(msg6.includes("乒乓球发接发技战术分析"))
   assert.ok(msg6.includes("https://tt.example.com/"))
   assert.ok(msg6.includes("AB34CD"))
   assert.ok(msg6.includes("邀请注册"))

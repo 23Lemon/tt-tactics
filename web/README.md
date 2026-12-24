@@ -12,7 +12,8 @@
 
 - **游客本地完整工作流与安全迁入（第 4 批已合并）**：无需登录即可在本地 IndexedDB（`tt-tactics:web:guest:v1`）与游客偏好区完整使用全部核心功能；登录后显式三选一迁入（默认保留本机副本、确定性 `importId` 幂等重试、失败绝不删、清除前核验实时云端完整匹配与快照绑定、跨标签锁与 `X-TT-Expected-Account` 防误写）。
 - **真断网重开与按账号隔离离线缓存（第 5 批）**：
-  - `web/build.mjs` 将精确构建的静态壳文件（`web-assets/*.js` / `.css`）注入 `web/dist/sw.js` 预缓存清单，保证首次访问后即可真断网重开；Service Worker 仍严格绕过全部 `/api/*`、非 `GET`、跨源与 `no-store` / `private` 响应。
+  - `web/build.mjs` 将精确构建的静态壳文件（`web-assets/*.js` / `.css`）及版本化品牌图标/PWA 清单（`icon-v4.svg`、`apple-touch-icon-180-v4.png`、`icon-192-v4.png`、`icon-512-v4.png`、`icon-maskable-512-v4.png`、`manifest.webmanifest`）注入 `web/dist/sw.js` 预缓存清单，应用名称与安装短名统一为「柠的套路」，保证首次访问后即可真断网重开；Service Worker 仍严格绕过全部 `/api/*`、非 `GET`、跨源与 `no-store` / `private` 响应。
+  - 工作台「更多」菜单与套路笔记本内提供同步的「默认进入套路笔记本」无障碍开关（默认关、说明「下次打开网站时生效」），仅在当前设备 `localStorage` 按 `web:guest` 与 `web:user:<accountId>` 隔离持久化、不上云，且自动避让邮件链接落地、账号迁移弹窗、离线冲突与会话过期等高优先级流程。
   - 「账号 → 我的球员设置」可保存新套路默认的我方持拍手与正反手胶皮。工作台「双方设置」可临时调整本条套路，或主动保存我方配置为默认。新草稿缺省右手双反，已有草稿和历史套路沿用原配置。游客默认留在当前浏览器，账号默认在设备间同步。
   - 账号离线保存会立即在本机生效并在联网后补传。云端版本有变化时，在球员设置中选择采用云端或覆盖本次修改的字段。退出前会提示待同步设置，套路 JSON 备份不含个人默认和接法偏好。
   - 每个已登录账号拥有独立 IndexedDB 数据库（`tt-tactics:web:account:<accountId>:v1`，存放套路缓存、偏好缓存与离线队列）及独立草稿桶（`web:user:<accountId>`）；仅在 `localStorage` 保存非敏感会话延续元数据（绝不保存令牌或密码），支持真断网重开直接读取当前账号本地缓存。
