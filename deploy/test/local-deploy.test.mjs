@@ -799,6 +799,19 @@ test("offline E2E: preview prechecks, web-only (app/globals.css), shared deploy,
     assert.ok(fetchImpl.seenCiHeaders.every((entry) => !entry.headers.Authorization))
     fakeServer.updateState({ diskFreeMb: 4096 })
 
+    // A 403 prevents even a pre-supplied confirmation from reaching the mutation path.
+    const limited = await execCli({
+      argv: ["deploy"], env, stdinText: "DEPLOY\n", testOverrides,
+      fetchImpl: async () => new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
+    })
+    assert.equal(limited.code, 1)
+    assert.match(limited.stdout, /CI_UNVERIFIED/)
+    assert.match(limited.stdout, /结论：阻止发布/)
+    assert.doesNotMatch(limited.stdout, /待发布组件|请输入 DEPLOY/)
+    assert.match(limited.stderr, /无法核验/)
+    assert.equal(fs.existsSync(historyPath), false)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), repo.v1Short)
+
     // 2. Deploy vCss (web-only via app/globals.css): no backend restart, GITHUB_TOKEN stripped from build!
     const cssDeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
     assert.equal(cssDeploy.code, 0, cssDeploy.stderr)

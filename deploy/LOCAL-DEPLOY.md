@@ -40,7 +40,9 @@ TT_DEPLOY_SSH_HOST=<你在 ~/.ssh/config 中配置的别名>
 TT_DEPLOY_ORIGIN=https://<你的正式域名>
 ```
 
-> 如需避免 GitHub API 匿名查询 CI 的速率限制，可按需在终端临时导出只读 `GITHUB_TOKEN`。
+**查询 GitHub Actions**。双击菜单和命令行共用同一套检查。推荐先用 `gh auth status --hostname github.com` 确认 GitHub CLI 已登录。工具优先使用当前进程显式提供的 `GITHUB_TOKEN` 或 `GH_TOKEN`，未提供时调用 `gh api --hostname github.com`，无需复制令牌到配置文件。没有安装 gh 或 gh 命令执行失败时才尝试匿名查询。已取得的失败、排队或异常数据不会被另一次查询覆盖。
+
+出现 `CI_UNVERIFIED` 表示无法核验，发布保持阻断。匿名限流时可检查 gh 登录状态，或按提示等待额度重置。若使用环境变量认证，检查令牌是否有效且允许读取 Actions。普通 403 不一定是限流。`CI_NOT_GREEN` 表示已查到运行记录，但最新运行尚未成功。
 
 ### 2. 从已合并的 main 独立安装或更新
 
@@ -82,7 +84,7 @@ tt-deploy status
 ## 四、变更分类与安全门禁
 
 1. **官方源码固定与隔离构建**：生产 CLI 严格固定官方仓库 `https://github.com/23Lemon/tt-tactics.git`、工作流 `independent-site-build.yml` 与 `https://api.github.com`（不可被环境变量覆盖；构建子进程剥离 `GITHUB_TOKEN` 等凭据），在独立 bare cache（`~/.cache/tt-tactics/deploy-git`）拉取 `main` 完整 40 位 SHA，通过 `git archive <fullSha>` 隔离构建并校验 `build-meta.json` SHA，绝不携带本地未提交改动。
-2. **Push CI 门禁与反重命名差异**：强制校验 `.github/workflows/independent-site-build.yml` 对该完整 SHA 在 `main` 分支上的 `push` 事件运行为 `completed` + `success`；差异计算使用 `git diff --no-renames` 防止文件移动/重命名漏判。
+2. **Push CI 门禁与反重命名差异**：强制校验 `.github/workflows/independent-site-build.yml` 对该完整 SHA 在 `main` 分支上的 `push` 事件最新运行（按运行编号、重试次数排序）为 `completed` + `success`；差异计算使用 `git diff --no-renames` 防止文件移动/重命名漏判。
 3. **前后端独立跟踪与精准分类**：
    - `web/src/**`、`web/public/**`、`web/index.html`、`web/build.mjs`、`app/rally/**`、`app/globals.css`、`app/court.jsx`、[前端清单](local/classifier.mjs)中逐项列出的 `app/routine-*` 文件（含 `app/routine-card-state.mjs`）、`app/use-preferences.js`、`package.json`、`package-lock.json` → 仅触发**前端**（不重启后端容器）。
    - `server/src/**`、`server/scripts/**`、`server/package.json`、`server/package-lock.json`、`server/Dockerfile` → 触发**后端**。

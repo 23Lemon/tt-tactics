@@ -162,7 +162,7 @@ function formatPlanSummary(plan, remote, ciResult, precheckErrors = []) {
   lines.push("TT-Tactics 独立自托管站发布计划")
   lines.push("========================================")
   lines.push(`目标提交 (official main)：${plan.targetFullSha} (${plan.targetShortSha})`)
-  lines.push(`Push CI 门禁：${ciResult.ok ? "通过" : "未通过"} — ${ciResult.message}`)
+  lines.push(`Push CI 门禁：${ciResult.ok ? "通过" : ciResult.unavailable ? "无法核验" : "未通过"} — ${ciResult.message}`)
   lines.push(`当前线上前端：${remote.webShortSha || "未知"} (${remote.webReleaseId || "无软链"})`)
   lines.push(
     `当前线上后端：${remote.backendShortSha || "未知"} (${remote.containerImage || "无容器"}, status=${remote.containerStatus || "?"}, health=${remote.containerHealth || "?"})`,
@@ -226,9 +226,9 @@ function formatPlanSummary(plan, remote, ciResult, precheckErrors = []) {
 
   lines.push("")
   if (!ciResult.ok) {
-    lines.push(`  [阻断:CI_NOT_GREEN] ${ciResult.message}`)
+    lines.push(`  [阻断:${ciResult.unavailable ? "CI_UNVERIFIED" : "CI_NOT_GREEN"}] ${ciResult.message}`)
   }
-  if (plan.action === "blocked") {
+  if (!ciResult.ok || plan.action === "blocked" || precheckErrors.length > 0) {
     lines.push("结论：阻止发布（STOP）")
     for (const r of plan.blockingReasons) {
       lines.push(`  [阻断:${r.code}] ${r.message}`)
@@ -557,7 +557,7 @@ export async function runCli(
     output.write(`${formatPlanSummary(plan, remote, ciResult, precheckErrors)}\n`)
 
     if (!ciResult.ok) {
-      errorOutput.write(`[门禁阻断] 官方 main 最新提交 ${official.shortSha} 的 push CI 未通过：${ciResult.message}\n`)
+      errorOutput.write(`[门禁阻断] 官方 main 最新提交 ${official.shortSha} 的 push CI ${ciResult.unavailable ? "无法核验" : "未通过"}，未执行发布。\n`)
       return 1
     }
 

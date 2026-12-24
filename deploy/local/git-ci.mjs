@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { OFFICIAL_CI_API_BASE_URL, OFFICIAL_GITHUB_REPO, OFFICIAL_WORKFLOW_FILE } from "./config.mjs"
 
 function runGit(args, { cwd, env = process.env, maxBuffer = 20 * 1024 * 1024 } = {}) {
   return execFileSync("git", args, {
@@ -96,87 +97,99 @@ export function extractArchiveFromCache(gitCacheDir, fullSha, destDir, paths = [
   })
 }
 
+function queryWithGh(endpoint) {
+  // Keep credentials in gh's own keychain. Never print its stderr or include it in history.
+  return execFileSync("gh", ["api", "--hostname", "github.com", "--method", "GET", endpoint], {
+    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 15000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+}
+
+function unavailable(status, message) {
+  return { ok: false, status, message, run: null, unavailable: true }
+}
+
+function httpFailure(res, source) {
+  const remaining = res.headers?.get("x-ratelimit-remaining")
+  const reset = Number(res.headers?.get("x-ratelimit-reset"))
+  const retry = Number(res.headers?.get("retry-after"))
+  const limited = res.status === 429 || (res.status === 403 && (remaining === "0" || retry > 0))
+  let reason = "查询失败，请稍后重试"
+  if (limited) {
+    const when = new Date(reset * 1000)
+    const wait = retry > 0 ? `${retry} 秒后重试`
+      : remaining === "0" && reset > 0 && Number.isFinite(when.getTime())
+        ? `额度预计于 ${when.toLocaleString("zh-CN")}（本机时间）重置`
+        : "请稍后重试"
+    reason = `请求受限，${wait}`
+  } else if (res.status === 401 || res.status === 403) {
+    reason = "访问被拒绝，请检查 GitHub 认证和 Actions 读取权限"
+  }
+  const hint = source === "匿名" ? "。可运行 gh auth status --hostname github.com 检查登录状态" : ""
+  return unavailable(`http_${res.status}`, `GitHub Actions ${source}查询 HTTP ${res.status}，${reason}${hint}。`)
+}
+
 export async function verifyPushCiSuccess({
   githubRepo,
   workflowFile,
   fullSha,
-  ciApiBaseUrl = "https://api.github.com",
+  ciApiBaseUrl = OFFICIAL_CI_API_BASE_URL,
   githubToken = "",
   fetchImpl = globalThis.fetch,
+  ghApi = queryWithGh,
 }) {
   const base = String(ciApiBaseUrl).replace(/\/+$/, "")
-  const url = `${base}/repos/${githubRepo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?head_sha=${encodeURIComponent(fullSha)}&event=push&per_page=20`
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "tt-tactics-local-deploy/1.0",
-  }
-  // Security: NEVER send a real GitHub token to any non-official API endpoint!
-  if (githubToken && base === "https://api.github.com") {
-    headers.Authorization = `Bearer ${githubToken}`
-  }
-
+  const official = base === OFFICIAL_CI_API_BASE_URL && githubRepo === OFFICIAL_GITHUB_REPO &&
+    workflowFile === OFFICIAL_WORKFLOW_FILE
+  if (!/^[a-f0-9]{40}$/i.test(fullSha)) return unavailable("invalid_sha", "无法核验完整提交 SHA。")
+  const endpoint = `repos/${githubRepo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?head_sha=${fullSha}&event=push&per_page=20`
+  const token = official && githubToken
+  let source = token ? "环境变量认证" : "匿名"
   let res
-  try {
-    res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15000) })
-  } catch (error) {
-    return {
-      ok: false,
-      status: "network_error",
-      message: `查询 GitHub Actions CI 状态失败：${error?.message || String(error)}`,
-      run: null,
+  if (official && !token) {
+    try {
+      res = new Response(ghApi(endpoint))
+      source = "gh"
+    } catch {
+      // gh is optional. Only fall back on command failure, never on a negative CI result.
     }
   }
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      status: `http_${res.status}`,
-      message: `查询 GitHub Actions CI 状态返回 HTTP ${res.status}（如触发匿名限流可临时设置 GITHUB_TOKEN）。`,
-      run: null,
+  if (!res) {
+    const headers = { Accept: "application/vnd.github+json", "User-Agent": "tt-tactics-local-deploy/1.0" }
+    if (token) headers.Authorization = `Bearer ${token}`
+    try {
+      res = await fetchImpl(`${base}/${endpoint}`, { headers, redirect: "error", signal: AbortSignal.timeout(15000) })
+    } catch {
+      return unavailable("network_error", `GitHub Actions ${source}查询失败，请检查网络连接。`)
     }
+    if (!res.ok) return httpFailure(res, source)
   }
-
   const payload = await res.json().catch(() => null)
-  const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : []
-
-  const matchingRuns = runs.filter(
-    (r) =>
-      String(r?.head_sha || "").toLowerCase() === fullSha.toLowerCase() &&
-      r?.event === "push" &&
-      r?.head_branch === "main",
+  if (!Array.isArray(payload?.workflow_runs)) {
+    return unavailable("invalid_response", `GitHub Actions ${source}查询未返回有效运行列表。`)
+  }
+  const matching = payload.workflow_runs.filter((r) =>
+    String(r?.head_sha || "").toLowerCase() === fullSha.toLowerCase() &&
+    r.event === "push" && r.head_branch === "main" &&
+    (!r.path || r.path === `.github/workflows/${workflowFile}`),
   )
-
-  const successfulRun = matchingRuns.find((r) => r?.status === "completed" && r?.conclusion === "success")
-  if (successfulRun) {
-    return {
-      ok: true,
-      status: "success",
-      message: `push CI 已通过（run #${successfulRun.run_number ?? successfulRun.id}）`,
-      run: {
-        id: successfulRun.id,
-        runNumber: successfulRun.run_number ?? null,
-        htmlUrl: successfulRun.html_url ?? null,
-        conclusion: successfulRun.conclusion,
-        status: successfulRun.status,
-        updatedAt: successfulRun.updated_at ?? null,
-      },
-    }
+  if (!matching.length) {
+    return unavailable("missing", `未找到提交 ${fullSha.slice(0, 7)} 在 main 分支上的 ${workflowFile} push CI 运行记录。`)
   }
-
-  const latest = matchingRuns[0] || null
-  if (!latest) {
-    return {
-      ok: false,
-      status: "missing",
-      message: `未找到提交 ${fullSha.slice(0, 7)} 在 main 分支上的 ${workflowFile} push CI 运行记录。`,
-      run: null,
-    }
+  if (matching.some((r) => !Number.isSafeInteger(r.run_number))) {
+    return unavailable("invalid_response", "无法确认最新的 push CI 运行编号。")
   }
-
+  const latest = matching.sort((a, b) => b.run_number - a.run_number || (b.run_attempt ?? 1) - (a.run_attempt ?? 1))[0]
+  const ok = latest.status === "completed" && latest.conclusion === "success"
   return {
-    ok: false,
-    status: latest.status === "completed" ? latest.conclusion || "failed" : latest.status || "pending",
-    message: `提交 ${fullSha.slice(0, 7)} 的 push CI 尚未成功（status=${latest.status}, conclusion=${latest.conclusion ?? "null"}）。`,
+    ok,
+    status: ok ? "success" : latest.status === "completed" ? latest.conclusion || "failed" : latest.status || "pending",
+    message: ok
+      ? `push CI 已通过（run #${latest.run_number}，查询方式：${source}）`
+      : `提交 ${fullSha.slice(0, 7)} 的 push CI #${latest.run_number} 尚未成功（status=${latest.status}, conclusion=${latest.conclusion ?? "null"}）。`,
     run: {
       id: latest.id,
       runNumber: latest.run_number ?? null,
