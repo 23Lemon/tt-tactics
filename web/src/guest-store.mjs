@@ -549,7 +549,6 @@ export function createGuestStore({
             ...existing,
             reviews: next,
             reviewRevision: (existing.reviewRevision ?? 0) + 1,
-            updatedAt: now(),
           },
           result: next,
         }
@@ -574,7 +573,6 @@ export function createGuestStore({
             ...existing,
             reviews: next,
             reviewRevision: (existing.reviewRevision ?? 0) + 1,
-            updatedAt: now(),
           },
           result: next,
         }
@@ -599,7 +597,6 @@ export function createGuestStore({
             ...existing,
             reviews: next,
             reviewRevision: (existing.reviewRevision ?? 0) + 1,
-            updatedAt: now(),
           },
           result: next,
         }

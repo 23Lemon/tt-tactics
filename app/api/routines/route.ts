@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 const { owner: _owner, ...fields } = getTableColumns(routines);
 const idFormat = /^[a-f0-9-]{36}$/i;
+const reviewRevisionFormat = /^[a-f0-9]{64}$/;
 
 export async function GET() {
   const user = await getChatGPTUser();
@@ -184,8 +185,9 @@ export async function DELETE(request: Request) {
   const user = await getChatGPTUser();
   if (!user) return respond({ error: "请登录 ChatGPT 后编辑套路。" }, 401);
   const data = await readRequest(request);
-  if (!data || typeof data.id !== "string" || !idFormat.test(data.id) || !Number.isInteger(data.revision) ||
-      data.reviewRevision !== undefined && typeof data.reviewRevision !== "string") {
+  if (!data || typeof data.id !== "string" || !idFormat.test(data.id) ||
+      !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      typeof data.reviewRevision !== "string" || !reviewRevisionFormat.test(data.reviewRevision)) {
     return respond({ error: "请从套路库重新打开这条套路。" }, 400);
   }
   const db = getDb();
@@ -193,8 +195,7 @@ export async function DELETE(request: Request) {
   const snapshot = sql<string>`cast(${routines.reviews} as text)`;
   const [current] = await db.select({ reviews: routines.reviews, snapshot }).from(routines).where(routine);
   if (!current) return respond({ error: "这条套路已变更，请刷新套路库。" }, 409);
-  if (data.reviewRevision !== undefined &&
-      await reviewRevision(current.reviews ?? []) !== data.reviewRevision) {
+  if (await reviewRevision(current.reviews ?? []) !== data.reviewRevision) {
     return respond({ error: "确认删除前有新的实战改动。请刷新套路库后再确认。" }, 409);
   }
   const [removed] = await db.delete(routines)

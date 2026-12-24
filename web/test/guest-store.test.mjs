@@ -229,3 +229,89 @@ test("clearMigratedUnchanged deletes only unchanged migrated records and preserv
   assert.deepEqual(remaining.map((item) => item.id).sort(), [r2.id, r3New.id].sort())
   assert.equal(local.getItem(GUEST_PREFS_KEY), JSON.stringify(["push", "flip"]))
 })
+
+test("guest store review operations keep routine updatedAt and list ordering stable while normal edits still update updatedAt", async () => {
+  const local = memoryLocalStorage()
+  let clock = 100_000
+  const store = createGuestStore({
+    backend: createMemoryGuestBackend(),
+    getLocalStorage: () => local,
+    targetWindow: () => null,
+    BroadcastChannelImpl: () => undefined,
+    now: () => (clock += 1_000),
+  })
+
+  const older = await store.saveRoutine(buildValidRoutine("serve", { title: "先存套路" }))
+  const newer = await store.saveRoutine(buildValidRoutine("receive", { title: "后存套路" }))
+  assert.ok(newer.updatedAt > older.updatedAt)
+  const initialOlderUpdatedAt = older.updatedAt
+
+  assert.deepEqual(
+    (await store.listRoutines()).map((item) => item.id),
+    [newer.id, older.id],
+  )
+
+  // Advance clock well past newer.updatedAt before review mutations
+  clock += 50_000
+
+  const roundId = "33333333-3333-4333-8333-333333333333"
+  const round = {
+    id: roundId,
+    recordedAt: 200_000,
+    summary: "第一版实战小结",
+    entries: [{ kind: "receive", tech: older.steps[1].tech, zone: older.steps[1].zone, count: 2 }],
+    rally: {
+      mode: "serve",
+      myHand: "right",
+      hand: "right",
+      route: 0,
+      plan: older.steps,
+      shots: [{ estimatedRate: 85 }, { estimatedRate: 70 }, { estimatedRate: 60 }, {}],
+    },
+  }
+
+  // 1) saveRoundReview must not change updatedAt or bump older ahead of newer
+  const afterAdd = await store.saveRoundReview(older.id, round)
+  assert.equal(afterAdd.length, 1)
+  assert.equal(afterAdd[0].summary, "第一版实战小结")
+  let list = await store.listRoutines()
+  assert.deepEqual(list.map((item) => item.id), [newer.id, older.id])
+  let olderRow = list.find((item) => item.id === older.id)
+  assert.equal(olderRow.updatedAt, initialOlderUpdatedAt)
+  assert.equal(olderRow.reviewRevision, 1)
+  assert.equal(olderRow.reviews.length, 1)
+
+  // 2) updateRoundSummary must not change updatedAt or list order
+  clock += 5_000
+  const afterSummary = await store.updateRoundSummary(older.id, roundId, "第一版实战小结", "改写后的实战小结")
+  assert.equal(afterSummary[0].summary, "改写后的实战小结")
+  list = await store.listRoutines()
+  assert.deepEqual(list.map((item) => item.id), [newer.id, older.id])
+  olderRow = list.find((item) => item.id === older.id)
+  assert.equal(olderRow.updatedAt, initialOlderUpdatedAt)
+  assert.equal(olderRow.reviewRevision, 2)
+  assert.equal(olderRow.reviews[0].summary, "改写后的实战小结")
+
+  // 3) updateRoundLastReply must not change updatedAt or list order
+  clock += 5_000
+  const afterReply = await store.updateRoundLastReply(older.id, roundId, 3, undefined, 40)
+  assert.equal(afterReply[0].rally.shots[3].estimatedRate, 40)
+  list = await store.listRoutines()
+  assert.deepEqual(list.map((item) => item.id), [newer.id, older.id])
+  olderRow = list.find((item) => item.id === older.id)
+  assert.equal(olderRow.updatedAt, initialOlderUpdatedAt)
+  assert.equal(olderRow.reviewRevision, 3)
+  assert.equal(olderRow.reviews[0].rally.shots[3].estimatedRate, 40)
+
+  // 4) Normal edit via saveRoutine must still update updatedAt and move older to top while keeping reviews
+  clock += 5_000
+  const edited = await store.saveRoutine({ ...olderRow, note: "正常编辑后更新时间戳" })
+  assert.ok(edited.updatedAt > newer.updatedAt)
+  assert.equal(edited.revision, olderRow.revision + 1)
+  assert.equal(edited.reviewRevision, 3)
+  assert.equal(edited.reviews.length, 1)
+  assert.equal(edited.reviews[0].summary, "改写后的实战小结")
+  assert.equal(edited.reviews[0].rally.shots[3].estimatedRate, 40)
+  list = await store.listRoutines()
+  assert.deepEqual(list.map((item) => item.id), [older.id, newer.id])
+})
