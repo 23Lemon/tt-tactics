@@ -362,8 +362,9 @@ test('D 批球台落点引导、板次导航状态、按需教程与隔离示例
   assert.match(workbenchJsx, /function boardChipLabel\(index\)[\s\S]*?if \(!shot\) return titleAt\(editingDraft, index\)/)
   assert.match(workbenchJsx, /className="rally-step-guide"/)
 
-  // 3. On-demand tutorial & isolated example session
-  assert.match(workbenchJsx, /OnboardingGuideModal/)
+  // 3. On-demand tutorial (beginner library practical tutorial + editor spotlight tour) & isolated example session
+  assert.match(workbenchJsx, /BeginnerLibrary/)
+  assert.match(workbenchJsx, /SpotlightTour/)
   assert.match(workbenchJsx, /ExamplesModal/)
   assert.match(workbenchJsx, /const \[exampleSession, setExampleSession\] = useState\(null\)/)
 })

@@ -1,4 +1,6 @@
 export const DEFAULT_NOTEBOOK_KEY_PREFIX = 'tt-tactics:default-notebook:v1'
+export const VIEW_MODE_KEY_PREFIX = 'tt-tactics:view-mode:v1'
+export const TOUR_SEEN_KEY_PREFIX = 'tt-tactics:tour-seen:v1'
 
 const PRIORITY_QUERY_PARAMS = new Set([
   'resetToken',
@@ -69,19 +71,50 @@ export function defaultNotebookStorageKey(scope) {
   return `${DEFAULT_NOTEBOOK_KEY_PREFIX}:${normalized}`
 }
 
+export function viewModeStorageKey(scope) {
+  const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
+  return `${VIEW_MODE_KEY_PREFIX}:${normalized}`
+}
+
+export function tourSeenStorageKey(scope, channel) {
+  const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
+  const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim() : 'default'
+  return `${TOUR_SEEN_KEY_PREFIX}:${normalized}:${cleanChannel}`
+}
+
+function resolveStorage(getStorage) {
+  try {
+    return typeof getStorage === 'function' ? getStorage() : getStorage
+  } catch {
+    return null
+  }
+}
+
+function resolveScopeValue(getScope) {
+  try {
+    const scope = typeof getScope === 'function' ? getScope() : getScope
+    return typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
+  } catch {
+    return 'default'
+  }
+}
+
 /**
  * Device-local only persistence for "默认进入套路笔记本".
  * Never uploaded to cloud and never throws when browser storage is blocked or full.
  */
 export function createDefaultNotebookPreference(getStorage, getScope) {
+  function scope() {
+    return resolveScopeValue(getScope)
+  }
+
   function key() {
-    const scope = typeof getScope === 'function' ? getScope() : getScope
-    return defaultNotebookStorageKey(scope)
+    return defaultNotebookStorageKey(scope())
   }
 
   function read() {
     try {
-      const storage = typeof getStorage === 'function' ? getStorage() : getStorage
+      const storage = resolveStorage(getStorage)
       if (!storage || typeof storage.getItem !== 'function') return false
       return storage.getItem(key()) === '1'
     } catch {
@@ -92,7 +125,7 @@ export function createDefaultNotebookPreference(getStorage, getScope) {
   function write(enabled) {
     const target = Boolean(enabled)
     try {
-      const storage = typeof getStorage === 'function' ? getStorage() : getStorage
+      const storage = resolveStorage(getStorage)
       if (!storage || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
         return { ok: false, value: false }
       }
@@ -105,7 +138,95 @@ export function createDefaultNotebookPreference(getStorage, getScope) {
     }
   }
 
+  return { key, scope, read, write, getStorage }
+}
+
+/**
+ * Device-local persistence for explicit top-level view mode ("library" | "editor").
+ * Returns null when unset so startup falls back to "library" (新手套路库) unless
+ * overridden by unsaved editor drafts or higher-priority flows.
+ */
+export function createViewModePreference(getStorage, getScope) {
+  function key() {
+    return viewModeStorageKey(resolveScopeValue(getScope))
+  }
+
+  function read() {
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.getItem !== 'function') return null
+      const value = storage.getItem(key())
+      return value === 'library' || value === 'editor' ? value : null
+    } catch {
+      return null
+    }
+  }
+
+  function write(viewMode) {
+    if (viewMode !== 'library' && viewMode !== 'editor') {
+      return { ok: false, value: read() }
+    }
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.setItem !== 'function') {
+        return { ok: false, value: read() }
+      }
+      storage.setItem(key(), viewMode)
+      return { ok: true, value: viewMode }
+    } catch {
+      return { ok: false, value: read() }
+    }
+  }
+
   return { key, read, write }
+}
+
+/**
+ * Device-local persistence for tutorial / spotlight tour completion flags,
+ * isolated per entry, path, guest, account, and channel ("library-tutorial" | "editor-spotlight").
+ */
+export function createTourSeenPreference(getStorage, getScope, channel) {
+  function key() {
+    return tourSeenStorageKey(resolveScopeValue(getScope), channel)
+  }
+
+  function read() {
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.getItem !== 'function') return false
+      return storage.getItem(key()) === '1'
+    } catch {
+      return false
+    }
+  }
+
+  function write(seen) {
+    const target = Boolean(seen)
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+        return { ok: false, value: read() }
+      }
+      const storageKey = key()
+      if (target) storage.setItem(storageKey, '1')
+      else storage.removeItem(storageKey)
+      return { ok: true, value: target }
+    } catch {
+      return { ok: false, value: read() }
+    }
+  }
+
+  return { key, read, write }
+}
+
+export function resolveInitialViewMode({
+  storedViewMode = null,
+  hasUnsavedEditorDraft = false,
+  hasPendingSignInDraft = false,
+} = {}) {
+  if (hasPendingSignInDraft || hasUnsavedEditorDraft) return 'editor'
+  if (storedViewMode === 'editor' || storedViewMode === 'library') return storedViewMode
+  return 'library'
 }
 
 /**

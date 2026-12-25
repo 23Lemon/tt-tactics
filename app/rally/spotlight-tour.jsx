@@ -1,0 +1,179 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowRight, X } from 'lucide-react'
+import { computePopoverPlacement, currentTourStep } from './spotlight-tour.mjs'
+import './spotlight-tour.css'
+
+const PAD = 6
+
+export function SpotlightTour({ tour, onAdvance, onClose }) {
+  const step = currentTourStep(tour)
+  const [rect, setRect] = useState(null)
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 390,
+    height: typeof window !== 'undefined' ? window.innerHeight : 844,
+  }))
+  const popoverRef = useRef(null)
+  const [popoverHeight, setPopoverHeight] = useState(172)
+
+  // Track Escape key to dismiss cleanly at any step
+  useEffect(() => {
+    if (!step) return
+    function onKeyDown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [step, onClose])
+
+  // Track highlighted target geometry + auto-skip if target never mounts (never traps user)
+  useLayoutEffect(() => {
+    if (!step) return
+    let missingTimer = null
+    let frame = null
+
+    function measure() {
+      const vw = window.visualViewport?.width ?? window.innerWidth
+      const vh = window.visualViewport?.height ?? window.innerHeight
+      setViewport({ width: Math.round(vw), height: Math.round(vh) })
+      const el = document.querySelector(step.target)
+      if (!el) {
+        setRect(null)
+        return false
+      }
+      const box = el.getBoundingClientRect()
+      if (box.width === 0 && box.height === 0) {
+        setRect(null)
+        return false
+      }
+      const top = Math.max(4, box.top - PAD)
+      const left = Math.max(4, box.left - PAD)
+      const right = Math.min(vw - 4, box.right + PAD)
+      const bottom = Math.min(vh - 4, box.bottom + PAD)
+      setRect({
+        top,
+        left,
+        right,
+        bottom,
+        width: Math.max(0, right - left),
+        height: Math.max(0, bottom - top),
+      })
+      return true
+    }
+
+    const el = document.querySelector(step.target)
+    if (el) {
+      const box = el.getBoundingClientRect()
+      if (box.top < 12 || box.bottom > window.innerHeight - 12) {
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        el.scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' })
+      }
+    }
+
+    const found = measure()
+    if (!found) {
+      missingTimer = setTimeout(() => {
+        if (!measure()) onAdvance()
+      }, 320)
+    }
+
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => measure())
+    }
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
+    if (ro && el) ro.observe(el)
+    if (ro) ro.observe(document.documentElement)
+
+    window.addEventListener('scroll', schedule, true)
+    window.addEventListener('resize', schedule)
+    window.visualViewport?.addEventListener('resize', schedule)
+    window.visualViewport?.addEventListener('scroll', schedule)
+
+    return () => {
+      clearTimeout(missingTimer)
+      cancelAnimationFrame(frame)
+      ro?.disconnect()
+      window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('resize', schedule)
+      window.visualViewport?.removeEventListener('resize', schedule)
+      window.visualViewport?.removeEventListener('scroll', schedule)
+    }
+  }, [step, onAdvance])
+
+  useLayoutEffect(() => {
+    const el = popoverRef.current
+    if (!el) return
+    const h = Math.round(el.getBoundingClientRect().height)
+    if (h > 0 && Math.abs(h - popoverHeight) > 4) setPopoverHeight(h)
+  }, [step, rect, popoverHeight])
+
+  if (!step) return null
+
+  const stepNum = tour.index + 1
+  const totalSteps = tour.steps.length
+  const isLast = stepNum >= totalSteps
+  const pos = computePopoverPlacement(rect, viewport, popoverHeight)
+
+  const blockClick = event => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  return (
+    <div className="tour-layer" data-testid="editor-spotlight-tour">
+      {rect ? (
+        <>
+          <div className="tour-mask" style={{ top: 0, left: 0, right: 0, height: rect.top }} onClick={blockClick}/>
+          <div className="tour-mask" style={{ top: rect.top, left: 0, width: rect.left, height: rect.height }} onClick={blockClick}/>
+          <div className="tour-mask" style={{ top: rect.top, left: rect.right, right: 0, height: rect.height }} onClick={blockClick}/>
+          <div className="tour-mask" style={{ top: rect.bottom, left: 0, right: 0, bottom: 0 }} onClick={blockClick}/>
+          <div
+            className="tour-ring"
+            aria-hidden="true"
+            style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}
+          />
+        </>
+      ) : (
+        <div className="tour-mask tour-mask-full" onClick={blockClick}/>
+      )}
+
+      <div
+        ref={popoverRef}
+        className="tour-popover"
+        role="dialog"
+        aria-modal="false"
+        aria-live="polite"
+        aria-label={`自己编引导 第${stepNum}步，共${totalSteps}步`}
+        style={{ top: pos.top, left: pos.left, width: pos.width }}
+      >
+        <div className="tour-popover-head">
+          <span className="tour-progress">{stepNum} / {totalSteps}</span>
+          {tour.sandboxed && <span className="tour-sandbox-badge">体验草稿 · 原稿受保护</span>}
+          <button type="button" className="tour-skip" onClick={onClose}>
+            <span>跳过</span>
+            <X size={14} aria-hidden="true"/>
+          </button>
+        </div>
+        <h3 className="tour-title">{step.title}</h3>
+        <p className="tour-body">{step.body}</p>
+        <div className="tour-popover-foot">
+          <span className="tour-hint">
+            {step.interactive ? '可直接点高亮区域体验' : '看完可点右侧继续'}
+          </span>
+          <button
+            type="button"
+            className="rally-button primary tour-next-btn"
+            onClick={isLast ? onClose : onAdvance}
+          >
+            <span>{isLast ? '完成' : '下一步'}</span>
+            {!isLast && <ArrowRight size={14} aria-hidden="true"/>}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
