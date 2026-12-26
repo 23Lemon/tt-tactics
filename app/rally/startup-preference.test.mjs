@@ -2,13 +2,20 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   DEFAULT_NOTEBOOK_KEY_PREFIX,
+  TOUR_SEEN_KEY_PREFIX,
+  VIEW_MODE_KEY_PREFIX,
   createDefaultNotebookPreference,
+  createTourSeenPreference,
+  createViewModePreference,
   defaultNotebookStorageKey,
   hasStartupPriorityUrl,
+  resolveInitialViewMode,
   resolvePagesStartupScope,
   resolveSiteStartupScope,
   resolveWebStartupScope,
   shouldAutoOpenNotebookOnStartup,
+  tourSeenStorageKey,
+  viewModeStorageKey,
 } from './startup-preference.mjs'
 
 function createMemoryStorage() {
@@ -160,4 +167,57 @@ test('普通启动与高优先级流程（分享、登录续接、冲突、URL �
   assert.equal(shouldAutoOpenNotebookOnStartup({ enabled: true, hasUrlPriority: true }), false)
   assert.equal(shouldAutoOpenNotebookOnStartup({ enabled: true, currentManager: 'save' }), false)
   assert.equal(shouldAutoOpenNotebookOnStartup({ enabled: true, currentDialog: 'about' }), false)
+})
+
+test('视图模式（套路库/自己编）与双通道教程记忆按三端与账号隔离，未保存草稿优先回自己编', () => {
+  const storage = createMemoryStorage()
+  const pagesView = createViewModePreference(() => storage, () => 'pages:/tt-tactics/:guest')
+  const webGuestView = createViewModePreference(() => storage, () => 'web:guest')
+  const webUserView = createViewModePreference(() => storage, () => 'web:user:acct-1')
+
+  assert.equal(pagesView.read(), null)
+  assert.ok(pagesView.key().startsWith(`${VIEW_MODE_KEY_PREFIX}:`))
+  assert.equal(pagesView.key(), viewModeStorageKey('pages:/tt-tactics/:guest'))
+
+  // Default view mode when unset & no unsaved draft -> 'library' (套路库)
+  assert.equal(resolveInitialViewMode({ storedViewMode: pagesView.read() }), 'library')
+  // Unsaved editor draft or pending sign-in draft always wins -> 'editor'
+  assert.equal(resolveInitialViewMode({ storedViewMode: 'library', hasUnsavedEditorDraft: true }), 'editor')
+  assert.equal(resolveInitialViewMode({ storedViewMode: 'library', hasPendingSignInDraft: true }), 'editor')
+
+  // Persisted explicit toggle stays isolated across entries and accounts
+  assert.deepEqual(pagesView.write('editor'), { ok: true, value: 'editor' })
+  assert.equal(pagesView.read(), 'editor')
+  assert.equal(webGuestView.read(), null)
+  assert.equal(webUserView.read(), null)
+  assert.equal(resolveInitialViewMode({ storedViewMode: pagesView.read() }), 'editor')
+
+  // Invalid values rejected & corrupted storage falls back safely
+  assert.equal(pagesView.write('invalid').ok, false)
+  storage.setItem(webGuestView.key(), 'bogus')
+  assert.equal(webGuestView.read(), null)
+
+  // Tutorial seen flags strictly isolate library-tutorial vs editor-spotlight and accounts
+  const libTutGuest = createTourSeenPreference(() => storage, () => 'web:guest', 'library-tutorial')
+  const edTourGuest = createTourSeenPreference(() => storage, () => 'web:guest', 'editor-spotlight')
+  const libTutUser = createTourSeenPreference(() => storage, () => 'web:user:acct-1', 'library-tutorial')
+
+  assert.ok(libTutGuest.key().startsWith(`${TOUR_SEEN_KEY_PREFIX}:`))
+  assert.equal(libTutGuest.key(), tourSeenStorageKey('web:guest', 'library-tutorial'))
+  assert.equal(libTutGuest.read(), false)
+  assert.equal(edTourGuest.read(), false)
+
+  assert.deepEqual(libTutGuest.write(true), { ok: true, value: true })
+  assert.equal(libTutGuest.read(), true)
+  assert.equal(edTourGuest.read(), false)
+  assert.equal(libTutUser.read(), false)
+
+  // Storage failure safely degrades without throwing
+  const broken = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
+  const brokenView = createViewModePreference(() => broken, () => 'web:guest')
+  const brokenTour = createTourSeenPreference(() => broken, () => 'web:guest', 'library-tutorial')
+  assert.equal(brokenView.read(), null)
+  assert.equal(brokenView.write('editor').ok, false)
+  assert.equal(brokenTour.read(), false)
+  assert.equal(brokenTour.write(true).ok, false)
 })

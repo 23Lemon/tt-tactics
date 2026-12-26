@@ -362,10 +362,41 @@ test('D 批球台落点引导、板次导航状态、按需教程与隔离示例
   assert.match(workbenchJsx, /function boardChipLabel\(index\)[\s\S]*?if \(!shot\) return titleAt\(editingDraft, index\)/)
   assert.match(workbenchJsx, /className="rally-step-guide"/)
 
-  // 3. On-demand tutorial & isolated example session
-  assert.match(workbenchJsx, /OnboardingGuideModal/)
+  // 3. On-demand tutorial (beginner library practical tutorial + editor spotlight tour) & isolated example session
+  assert.match(workbenchJsx, /BeginnerLibrary/)
+  assert.match(workbenchJsx, /SpotlightTour/)
   assert.match(workbenchJsx, /ExamplesModal/)
   assert.match(workbenchJsx, /const \[exampleSession, setExampleSession\] = useState\(null\)/)
+
+  // 4. First-round review regression invariants:
+  //    - Standalone web separates suppressAutoTour from startupNotebookHandled
+  //    - Unique data-tour selectors for final list vs preview confirmation bar
+  //    - Sandbox checks cross-mode drafts + returnable entry + closes tour on sandbox save
+  //    - Library defaults sync preserves step-0 tutorial/family state
+  //    - Swipe deck ignores mouse, tracks pointerId + onPointerCancel + suppresses synthetic click
+  const webAppJsx = fs.readFileSync(new URL('../../web/src/web-app.jsx', import.meta.url), 'utf8')
+  const libJsx = fs.readFileSync(new URL('./beginner-library.jsx', import.meta.url), 'utf8')
+  assert.match(webAppJsx, /suppressAutoTour=\{hasPriorityFlow\}/)
+  assert.match(workbenchJsx, /const blockAutoTour = suppressAutoTour \?\? suppressDefaultNotebook/)
+  assert.match(workbenchJsx, /data-tour="editor-final-confirm"/)
+  assert.equal((workbenchJsx.match(/data-tour="editor-final"/g) || []).length, 0)
+  assert.match(workbenchJsx, /entry\?\.canReturn \|\|[\s\S]*?hasDraftWork\(drafts\.serve\) \|\|[\s\S]*?hasDraftWork\(drafts\.receive\)/)
+  assert.match(workbenchJsx, /if \(wasTourSandbox\)\s*\{\s*closeEditorTour\(true\)/)
+  assert.match(workbenchJsx, /applyMyDefaultsToLibraryState\(prev, myDefaults\)/)
+  assert.match(workbenchJsx, /exampleSession\.isLibrarySignIn/)
+  assert.match(libJsx, /if \(event\.pointerType === 'mouse'\) return/)
+  assert.match(libJsx, /onPointerCancel=\{handlePointerCancel\}/)
+  assert.match(libJsx, /onClickCapture=\{handleClickCapture\}/)
+  assert.match(libJsx, /clipRebound\(rawRebound/)
+  assert.match(libJsx, /active=\{overview \? -1 : activeIndex\}/)
+  assert.equal(libJsx.includes('previewDraftForLibraryCard'), false)
+  assert.equal(libJsx.includes('下一球'), false)
+  assert.equal(workbenchJsx.includes('下一球'), false)
+  assert.match(workbenchJsx, /data-testid="blib-tutorial-skip"/)
+  assert.match(libJsx, /左右滑动，任选一球打完一套/)
+  assert.match(libJsx, /onPointerMove=\{handlePointerMove\}/)
+  assert.match(libJsx, /role="group" aria-label="切换预览"/)
+  assert.match(libJsx, /回到哪一板改选/)
 })
 
 test('品牌图标与标题、新手教程短标签、精简关于推荐及默认进入套路笔记本开关回归检查', async () => {

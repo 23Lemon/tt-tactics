@@ -14,12 +14,45 @@ import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
 import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ONBOARDING_EXAMPLES, buildVerifiedExampleDraft } from './onboarding-examples.mjs'
-import { ExamplesModal, OnboardingGuideModal } from './onboarding-guide.jsx'
+import { ExamplesModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
 import { draftModes } from './draft-storage.mjs'
 import { DefaultNotebookSwitch } from './default-notebook-switch.jsx'
-import { createDefaultNotebookPreference, hasStartupPriorityUrl, shouldAutoOpenNotebookOnStartup } from './startup-preference.mjs'
+import {
+  createDefaultNotebookPreference,
+  createTourSeenPreference,
+  createViewModePreference,
+  hasStartupPriorityUrl,
+  resolveInitialViewMode,
+  shouldAutoOpenNotebookOnStartup,
+} from './startup-preference.mjs'
+import { BEGINNER_RUBBER_OPTIONS } from '../../lib/table-tennis/beginner-serves.mjs'
+import BeginnerLibrary from './beginner-library.jsx'
+import {
+  advanceLibraryTutorial,
+  applyMyDefaultsToLibraryState,
+  confirmLibraryCard,
+  getLibraryStepView,
+  createLibraryState,
+  resetLibraryRoute,
+  rewindLibraryStep,
+  selectLibraryFamily,
+  selectLibraryMode,
+  setLibraryPreview,
+  skipLibraryTutorial,
+  startLibraryTutorial,
+  toEditorHandoffDraft,
+  toLibrarySaveDraft,
+  updateLibraryHands,
+  updateLibraryRubber,
+} from './beginner-library.mjs'
+import { SpotlightTour } from './spotlight-tour.jsx'
+import {
+  advanceEditorTour,
+  autoAdvanceEditorTour,
+  createEditorTourState,
+} from './spotlight-tour.mjs'
 import './rally.css'
 
 const roleName = actor => actor === 'me' ? '我方' : '对手'
@@ -43,8 +76,8 @@ function Segments({ values, value, onChange, label }) {
   </div>
 }
 
-function CourtPlayersBar({ draft, onOpenSettings }) {
-  return <div className="rally-court-players" aria-label="双方持拍手与胶皮">
+function CourtPlayersBar({ draft, onOpenSettings, tourId }) {
+  return <div className="rally-court-players" aria-label="双方持拍手与胶皮" data-tour={tourId}>
     {['me', 'opponent'].map(actor => (
       <button key={actor} type="button" className="rally-player-chip" data-actor={actor} onClick={onOpenSettings}>
         <strong>{roleName(actor)}</strong>
@@ -55,6 +88,8 @@ function CourtPlayersBar({ draft, onOpenSettings }) {
 }
 
 function OverflowMenu({
+  inLibrary = false,
+  onHandoff,
   entry,
   hasSteps,
   onGuide,
@@ -101,12 +136,13 @@ function OverflowMenu({
       <MoreHorizontal size={18} aria-hidden="true"/>
     </button>
     {open && <div className="rally-overflow-menu" role="menu">
-      <button type="button" role="menuitem" onClick={() => run(onGuide)}><BookOpen size={15} aria-hidden="true"/>新手教程</button>
+      <button type="button" role="menuitem" onClick={() => run(onGuide)}><BookOpen size={15} aria-hidden="true"/>{inLibrary ? '重做实操教程' : '新手教程'}</button>
       <button type="button" role="menuitem" onClick={() => run(onExamples)}><PlayCircle size={15} aria-hidden="true"/>示例套路</button>
-      {!entry && <button type="button" role="menuitem" onClick={() => run(onIdeas)}><Compass size={15} aria-hidden="true"/>推荐开局</button>}
-      {!entry && hasSteps && <button type="button" role="menuitem" onClick={() => run(onCourt)}><Route size={15} aria-hidden="true"/>球路详情</button>}
+      {inLibrary && <button type="button" role="menuitem" onClick={() => run(onHandoff)}><Route size={15} aria-hidden="true"/>继续自编</button>}
+      {!inLibrary && !entry && <button type="button" role="menuitem" onClick={() => run(onIdeas)}><Compass size={15} aria-hidden="true"/>推荐开局</button>}
+      {!inLibrary && !entry && hasSteps && <button type="button" role="menuitem" onClick={() => run(onCourt)}><Route size={15} aria-hidden="true"/>球路详情</button>}
       <button type="button" role="menuitem" onClick={() => run(onPlayers)}><Settings2 size={15} aria-hidden="true"/>双方设置</button>
-      {!entry && <button type="button" role="menuitem" onClick={() => run(onNew)}><Plus size={15} aria-hidden="true"/>新建套路</button>}
+      {!inLibrary && !entry && <button type="button" role="menuitem" onClick={() => run(onNew)}><Plus size={15} aria-hidden="true"/>新建套路</button>}
       <button type="button" role="menuitem" onClick={() => run(onAbout)}><Info size={15} aria-hidden="true"/>关于推荐</button>
       <div className="rally-overflow-sep" role="separator"/>
       <DefaultNotebookSwitch
@@ -496,7 +532,7 @@ function applyMyDefaultsToDraft(draft, myDefaults) {
   return { ...draft, myHand: myDefaults.myHand, rubbers: nextRubbers }
 }
 
-function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, close }) {
+function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, beginnerMode = false, close }) {
   const [groups, setGroups] = useState(null)
   const [defaultFeedback, setDefaultFeedback] = useState(null)
   const selectedGroups = checkedReceiveGroups(groups ?? preferences.snapshot?.groups)
@@ -560,10 +596,11 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
           onChange={value => onHands(actor === 'me' ? { myHand: value } : { hand: value })}/>
         <div className="rally-rubber-fields">{[['fh', '正手'], ['bh', '反手']].map(([face, label]) => {
           const rubber = rubberFor(draft, actor, face)
+          const rubberIds = beginnerMode ? BEGINNER_RUBBER_OPTIONS : Object.keys(RUBBERS)
           return <label key={face}>{label}胶皮<span className="rally-rubber-select"><select aria-label={roleName(actor) + label + '胶皮'} value={rubber}
             onChange={event => onRubber(actor, face, event.target.value)}>
-            {Object.entries(RUBBERS).map(([id, info]) => <option key={id} value={id}>{info.name}</option>)}
-          </select><ChevronDown size={14} aria-hidden="true"/></span>{RUBBERS[rubber].description && <small>{RUBBERS[rubber].description}</small>}</label>
+            {rubberIds.map(id => <option key={id} value={id}>{RUBBERS[id].name}</option>)}
+          </select><ChevronDown size={14} aria-hidden="true"/></span>{RUBBERS[rubber]?.description && <small>{RUBBERS[rubber].description}</small>}</label>
         })}</div>
         {actor === 'me' && <div className="rally-player-defaults-bar" data-testid="workbench-player-defaults">
           <div className="rally-player-defaults-meta">
@@ -618,17 +655,57 @@ export default function RallyWorkbench({
   startupPreference,
   startupNotebookReady = true,
   suppressDefaultNotebook = false,
+  suppressAutoTour,
   onStartupNotebookHandled,
 }) {
+  const blockAutoTour = suppressAutoTour ?? suppressDefaultNotebook
   // Pages and the standalone app mount in the browser. Site must first hydrate
   // the server's blank view, then read account and pending sign-in drafts.
   const resolvedStartupPref = useMemo(
     () => startupPreference ?? createDefaultNotebookPreference(() => window.localStorage, () => 'default'),
     [startupPreference],
   )
+  const viewModePref = useMemo(
+    () => createViewModePreference(
+      resolvedStartupPref.getStorage ?? (() => window.localStorage),
+      resolvedStartupPref.scope ?? (() => 'default'),
+    ),
+    [resolvedStartupPref],
+  )
+  const libTutorialPref = useMemo(
+    () => createTourSeenPreference(
+      resolvedStartupPref.getStorage ?? (() => window.localStorage),
+      resolvedStartupPref.scope ?? (() => 'default'),
+      'library-tutorial',
+    ),
+    [resolvedStartupPref],
+  )
+  const editorTourPref = useMemo(
+    () => createTourSeenPreference(
+      resolvedStartupPref.getStorage ?? (() => window.localStorage),
+      resolvedStartupPref.scope ?? (() => 'default'),
+      'editor-spotlight',
+    ),
+    [resolvedStartupPref],
+  )
+
   const [initial] = useState(() => signIn ? null : draftStore.restore())
   const [defaultNotebook, setDefaultNotebook] = useState(() => signIn ? false : resolvedStartupPref.read())
   const [defaultNotebookError, setDefaultNotebookError] = useState('')
+  const [viewMode, setViewMode] = useState(() => signIn
+    ? 'library'
+    : resolveInitialViewMode({
+        storedViewMode: viewModePref.read(),
+        hasUnsavedEditorDraft: Boolean(initial?.resume),
+      }))
+  const [libraryState, setLibraryState] = useState(() => createLibraryState({ mode: 'serve' }))
+  const [librarySavePending, setLibrarySavePending] = useState(null)
+  const [libraryHandoffPending, setLibraryHandoffPending] = useState(null)
+  const manualLibraryEditRef = useRef(false)
+  const libraryAutoTutCheckedRef = useRef(false)
+  const [editorTour, setEditorTour] = useState(null)
+  const editorAutoTourCheckedRef = useRef(false)
+  const tourSandboxRef = useRef(null)
   const [mode, setMode] = useState(initial?.resume ?? 'serve')
   const [entry, setEntry] = useState(() => initial?.resume ? null : { draft: createDraft('serve') })
   const [exampleSession, setExampleSession] = useState(null)
@@ -799,27 +876,46 @@ export default function RallyWorkbench({
     }
     setDraftStorageReady(true)
     setDefaultNotebook(resolvedStartupPref.read())
-    if (!signIn?.signedIn) return
-    try {
-      const pending = signIn.readDraft(restored)
-      if (pending) pendingSignInStartupRef.current = true
-      if (pending?.example) {
-        setExampleSession({
-          title: '示例套路',
-          origin: { mode: resume || 'serve', entry: resume ? null : entry },
-          draft: pending.draft,
-        })
-        setMode(pending.draft.mode)
-        setEntry(null)
-        if (getStatus(pending.draft).complete) setManager('save')
-        signIn.clearDraft()
-      } else if (pending?.conflict) setSignInDraft(pending.draft)
-      else if (pending) {
-        openSignInDraft(pending.draft)
-        signIn.clearDraft()
-      }
-    } catch { /* Account drafts remain usable when session storage is unavailable. */ }
-  }, [draftStore, signIn, openSignInDraft, entry, resolvedStartupPref])
+    let pending = null
+    if (signIn?.signedIn) {
+      try {
+        pending = signIn.readDraft(restored)
+        if (pending) pendingSignInStartupRef.current = true
+        if (pending?.example) {
+          const fromLibrary = pending.source === 'library'
+          setExampleSession({
+            title: fromLibrary ? '套路库线路' : '示例套路',
+            isLibrarySignIn: fromLibrary,
+            origin: {
+              mode: resume || 'serve',
+              entry: resume ? null : entry,
+              ...(fromLibrary ? { viewMode: 'library' } : {}),
+            },
+            draft: pending.draft,
+          })
+          setMode(pending.draft.mode)
+          setEntry(null)
+          setViewMode('editor')
+          if (getStatus(pending.draft).complete) setManager('save')
+          signIn.clearDraft()
+        } else if (pending?.conflict) {
+          setSignInDraft(pending.draft)
+          setViewMode('editor')
+        } else if (pending) {
+          openSignInDraft(pending.draft)
+          setViewMode('editor')
+          signIn.clearDraft()
+        }
+      } catch { /* Account drafts remain usable when session storage is unavailable. */ }
+    }
+    if (!pending) {
+      setViewMode(resolveInitialViewMode({
+        storedViewMode: viewModePref.read(),
+        hasUnsavedEditorDraft: Boolean(resume),
+        hasPendingSignInDraft: false,
+      }))
+    }
+  }, [draftStore, signIn, openSignInDraft, entry, resolvedStartupPref, viewModePref])
 
   useLayoutEffect(() => {
     if (!draftStorageReady || !startupNotebookReady || didApplyDefaultNotebookRef.current) return
@@ -907,7 +1003,121 @@ export default function RallyWorkbench({
       }
       return changed ? next : old
     })
+    if (!manualLibraryEditRef.current) {
+      setLibraryState(prev => applyMyDefaultsToLibraryState(prev, myDefaults))
+    }
   }, [draftStorageReady, preferences.loaded, myDefaults])
+
+  const closeEditorTour = useCallback((markSeen = true) => {
+    if (markSeen) editorTourPref.write(true)
+    setEditorTour(null)
+    const snap = tourSandboxRef.current
+    if (snap) {
+      tourSandboxRef.current = null
+      if (snap.manualPlayerEdit) manualPlayerEditRef.current = { ...snap.manualPlayerEdit }
+      setExampleSession(snap.exampleSession ?? null)
+      setPendingFinal(snap.pendingFinal ?? null)
+      setUndoSnapshot(snap.undoSnapshot ?? null)
+      setServeSettingsOpen(Boolean(snap.serveSettingsOpen))
+      setServePart(snap.servePart ?? null)
+      setStancePreview(null)
+      setMode(snap.mode)
+      setEntry(snap.entry)
+    }
+  }, [editorTourPref])
+
+  // Auto-start first-time hands-on practical tutorial in 套路库 (remembered per scope, skipped on high-priority flows)
+  useEffect(() => {
+    if (viewMode !== 'library' || !draftStorageReady || !startupNotebookReady) return
+    if (libraryAutoTutCheckedRef.current) return
+    if (blockAutoTour || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
+    if (manager || dialog || signInDraft || replaceMode || libraryHandoffPending) return
+    if (libTutorialPref.read()) {
+      libraryAutoTutCheckedRef.current = true
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (libraryAutoTutCheckedRef.current) return
+      libraryAutoTutCheckedRef.current = true
+      setLibraryState(prev => startLibraryTutorial(prev))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [
+    viewMode,
+    draftStorageReady,
+    startupNotebookReady,
+    blockAutoTour,
+    manager,
+    dialog,
+    signInDraft,
+    replaceMode,
+    libraryHandoffPending,
+    libTutorialPref,
+  ])
+
+  // Auto-start interactive Spotlight Tour ONLY in 自己编 when entering clean blank landing for the first time
+  useEffect(() => {
+    if (viewMode !== 'editor' || !draftStorageReady || !startupNotebookReady) return
+    if (editorAutoTourCheckedRef.current || editorTour?.active || tourSandboxRef.current) return
+    // Never auto-start un-sandboxed tour when any mode already has draft work, an example session, or a returnable entry
+    if (!entry || entry.canReturn || exampleSession || hasDraftWork(drafts.serve) || hasDraftWork(drafts.receive)) return
+    if (blockAutoTour || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
+    if (manager || dialog || signInDraft || replaceMode || libraryHandoffPending) return
+    if (editorTourPref.read()) {
+      editorAutoTourCheckedRef.current = true
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (editorAutoTourCheckedRef.current) return
+      editorAutoTourCheckedRef.current = true
+      setEditorTour(createEditorTourState({ startAtEntry: true, sandboxed: false }))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [
+    viewMode,
+    draftStorageReady,
+    startupNotebookReady,
+    editorTour,
+    entry,
+    exampleSession,
+    drafts,
+    blockAutoTour,
+    manager,
+    dialog,
+    signInDraft,
+    replaceMode,
+    libraryHandoffPending,
+    editorTourPref,
+  ])
+
+  const editorTourCtx = useMemo(() => ({
+    atEntry: Boolean(entry),
+    setupFamily: draft.setup.family,
+    setupSpin: draft.setup.spin,
+    stepCount: draft.steps.length,
+    serveValid: Boolean(results[0]?.valid),
+    active: draft.active,
+    minimum,
+    activeStepFilled: draft.active >= 0 && Boolean(draft.steps[draft.active]),
+    activeStepValid: draft.active >= 0 && Boolean(results[draft.active]?.valid),
+    aiming: Boolean(aiming),
+    complete: Boolean(status.complete),
+  }), [entry, draft, results, minimum, aiming, status.complete])
+
+  // Auto-advance interactive Spotlight Tour steps in 自己编 when user completes real actions
+  useEffect(() => {
+    if (viewMode !== 'editor' || !editorTour?.active) return
+    const nextTour = autoAdvanceEditorTour(editorTour, editorTourCtx)
+    if (nextTour === editorTour) return
+    const frame = requestAnimationFrame(() => {
+      if (!nextTour.active) {
+        closeEditorTour(true)
+      } else {
+        setEditorTour(nextTour)
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [viewMode, editorTour, editorTourCtx, closeEditorTour])
 
   function finishSignInDraft(useVisitorDraft) {
     if (useVisitorDraft) openSignInDraft(signInDraft)
@@ -1091,7 +1301,121 @@ export default function RallyWorkbench({
     activateMode(value)
   }
 
+  function startEditorTour() {
+    editorAutoTourCheckedRef.current = true
+    setDialog(null)
+    setManager(null)
+    const needsSandbox = Boolean(
+      exampleSession ||
+      entry?.canReturn ||
+      hasDraftWork(drafts.serve) ||
+      hasDraftWork(drafts.receive),
+    )
+    if (needsSandbox && !tourSandboxRef.current) {
+      tourSandboxRef.current = {
+        mode,
+        entry,
+        exampleSession,
+        pendingFinal,
+        undoSnapshot,
+        servePart,
+        serveSettingsOpen,
+        manualPlayerEdit: { ...manualPlayerEditRef.current },
+      }
+      setExampleSession({
+        title: '新手引导体验',
+        isTourSandbox: true,
+        origin: tourSandboxRef.current,
+        draft: createBlankDraft('serve'),
+      })
+      setEntry({ draft: createBlankDraft('serve') })
+      setMode('serve')
+      setServePart('family')
+      setPendingFinal(null)
+      setUndoSnapshot(null)
+      setServeSettingsOpen(false)
+      setStancePreview(null)
+      setEditorTour(createEditorTourState({ startAtEntry: true, sandboxed: true }))
+      return
+    }
+    setEditorTour(createEditorTourState({ startAtEntry: Boolean(entry), sandboxed: Boolean(tourSandboxRef.current) }))
+  }
+
+  function switchViewMode(nextView, { persist = false } = {}) {
+    if (nextView === viewMode) return
+    if (editorTour?.active) closeEditorTour(true)
+    setDialog(null)
+    setToast(null)
+    setViewMode(nextView)
+    if (persist) viewModePref.write(nextView)
+  }
+
+  function handleGuideAction() {
+    if (viewMode === 'library') {
+      setLibraryState(prev => startLibraryTutorial(prev))
+      return
+    }
+    startEditorTour()
+  }
+
+  function applyLibraryHandoff(handoffDraft) {
+    setLibraryHandoffPending(null)
+    if (libraryState.tutorial?.active) {
+      libTutorialPref.write(true)
+      setLibraryState(prev => skipLibraryTutorial(prev))
+    }
+    setExampleSession(null)
+    fromNotebook.current[handoffDraft.mode] = false
+    setDrafts(old => ({ ...old, [handoffDraft.mode]: handoffDraft }))
+    setReplayReset(n => n + 1)
+    activateMode(handoffDraft.mode)
+    setViewMode('editor') // Contextual handoff: does NOT overwrite saved view-mode preference
+  }
+
+  function handoffLibraryToEditor(previewCard) {
+    const handoffDraft = toEditorHandoffDraft(libraryState, previewCard)
+    const targetMode = handoffDraft.mode
+    if (hasUnsavedWork(drafts[targetMode]) || pendingFinal?.base === drafts[targetMode]) {
+      setLibraryHandoffPending(handoffDraft)
+      return
+    }
+    applyLibraryHandoff(handoffDraft)
+  }
+
+  function handleLibrarySave() {
+    const libSave = toLibrarySaveDraft(libraryState)
+    if (!libSave) {
+      showToast('请先走完当前套路的全部板次后再保存。')
+      return
+    }
+    setLibrarySavePending(libSave)
+    setManager('save')
+  }
+
+  function handleLibraryDiscard() {
+    if (libraryState.tutorial?.active) {
+      const { state: nextLib, completed } = advanceLibraryTutorial(libraryState, { saved: false })
+      setLibraryState(nextLib)
+      if (completed) {
+        libTutorialPref.write(true)
+        showToast('已结束实操教程，现在可自由挑选套路。')
+      }
+      return
+    }
+    setLibraryState(prev => resetLibraryRoute(prev))
+  }
+
+  function handleSkipLibraryTutorial() {
+    libTutorialPref.write(true)
+    setLibraryState(prev => skipLibraryTutorial(prev))
+  }
+
   function changeHands(patch) {
+    if (viewMode === 'library') {
+      if (Object.hasOwn(patch, 'myHand')) manualLibraryEditRef.current = true
+      setLibraryState(prev => updateLibraryHands(prev, patch))
+      return
+    }
     if (entry) {
       if (Object.hasOwn(patch, 'myHand')) manualPlayerEditRef.current.entry = true
       setEntry(previous => ({ ...previous, draft: setHands(previous.draft, patch) }))
@@ -1105,6 +1429,11 @@ export default function RallyWorkbench({
   }
 
   function changeRubber(actor, face, id) {
+    if (viewMode === 'library') {
+      if (actor === 'me') manualLibraryEditRef.current = true
+      setLibraryState(prev => updateLibraryRubber(prev, actor, face, id))
+      return
+    }
     if (entry) {
       if (actor === 'me') manualPlayerEditRef.current.entry = true
       setEntry(previous => ({ ...previous, draft: setRubber(previous.draft, actor, face, id) }))
@@ -1142,6 +1471,7 @@ export default function RallyWorkbench({
       setDrafts(old => ({ ...old, [item.mode]: value }))
       setReplayReset(n => n + 1)
       activateMode(item.mode)
+      setViewMode('editor')
       setManager(null)
     } catch (error) { showToast(error.message); return false }
   }
@@ -1155,6 +1485,7 @@ export default function RallyWorkbench({
       canReturn: !entry,
       replacing: true,
     })
+    setViewMode('editor')
     setStancePreview(null)
     setServeSettingsOpen(false)
     setToast(null)
@@ -1167,6 +1498,19 @@ export default function RallyWorkbench({
 
   function startRoutine(value) {
     const { myHand, hand, rubbers } = entry.draft
+    if (tourSandboxRef.current) {
+      setExampleSession({
+        title: '新手引导体验',
+        isTourSandbox: true,
+        origin: tourSandboxRef.current,
+        draft: createDraft(value, myHand, hand, rubbers),
+      })
+      setReplaceMode(null)
+      focusActiveStep.current = true
+      activateMode(value)
+      setServePart('family')
+      return
+    }
     setExampleSession(null)
     setDrafts(old => ({ ...old, [value]: createDraft(value, myHand, hand, rubbers) }))
     manualPlayerEditRef.current[value] = manualPlayerEditRef.current.entry
@@ -1182,11 +1526,12 @@ export default function RallyWorkbench({
       showToast('当前器材下无法生成完整示例，请调整双方设置后重试。')
       return
     }
-    const origin = exampleSession?.origin ?? { entry, mode, pendingFinal, undoSnapshot, servePart, serveSettingsOpen }
+    const origin = exampleSession?.origin ?? { entry, mode, pendingFinal, undoSnapshot, servePart, serveSettingsOpen, viewMode }
     setExampleSession({ title: example.title, origin, draft: exampleDraft })
     setReplayReset(n => n + 1)
     focusActiveStep.current = true
     activateMode(exampleDraft.mode)
+    setViewMode('editor')
   }
 
   function exitExample() {
@@ -1201,9 +1546,14 @@ export default function RallyWorkbench({
     setReplayReset(n => n + 1)
     setMode(origin.mode)
     setEntry(origin.entry)
+    if (origin.viewMode) setViewMode(origin.viewMode)
   }
 
   function chooseStarter(value) {
+    if (tourSandboxRef.current) {
+      startRoutine(value)
+      return
+    }
     const existing = drafts[value]
     if (!hasDraftWork(existing)) {
       startRoutine(value)
@@ -1219,12 +1569,39 @@ export default function RallyWorkbench({
   }
 
   function savedRoutine(item) {
+    if (librarySavePending) {
+      setLibrarySavePending(null)
+      setManager(null)
+      refreshRecords()
+      if (libraryState.tutorial?.active) {
+        const { state: nextLib, completed } = advanceLibraryTutorial(libraryState, { saved: true })
+        setLibraryState(nextLib)
+        if (completed) {
+          libTutorialPref.write(true)
+          showToast(`已保存「${item.title}」，已进入套路库`, [
+            { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
+            { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
+          ])
+        }
+      } else {
+        setLibraryState(prev => ({ ...prev, savedRouteKey: item.id }))
+        showToast(`已保存「${item.title}」`, [
+          { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
+          { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
+        ])
+      }
+      return
+    }
+    const wasTourSandbox = Boolean(exampleSession?.isTourSandbox)
     const wasExample = Boolean(exampleSession)
     const empty = createBlankDraft(item.mode)
     const openedFromNotebook = !wasExample && fromNotebook.current[item.mode]
-    if (wasExample) {
+    if (wasTourSandbox) {
+      closeEditorTour(true)
+    } else if (wasExample) {
       exitExample()
     } else {
+      if (editorTour?.active) closeEditorTour(true)
       manualPlayerEditRef.current[item.mode] = false
       manualPlayerEditRef.current.entry = false
       setDrafts(old => ({ ...old, [item.mode]: empty }))
@@ -1385,28 +1762,40 @@ export default function RallyWorkbench({
     showStance={Boolean(stancePreview && draft.active === 0)}
   />
 
-  return <div className="rally-app">
+  const inLibrary = viewMode === 'library'
+  const showSubbar = !inLibrary && !entry
+  const inPractice = inLibrary && libraryState.tutorial?.active
+  const libraryBack = inLibrary && libraryState.step !== 0
+  const previousBoard = libraryState.step === 'done' ? libraryState.selectedCards.length - 1 : libraryState.step - 1
+  const activeSaveDraft = librarySavePending ?? saveDraft
+  const playersModalDraft = inLibrary ? libraryState.draft : draft
+
+  return <div className="rally-app" data-library={inLibrary || undefined}>
     <header className="rally-topbar">
       <div className="rally-topbar-inner">
         <div className="rally-topbar-left">
-          <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>
-          <div className="rally-mode-switch" role="group" aria-label="切换发球或接发模式">
-            <button type="button" aria-pressed={!entry && mode === 'serve'} onClick={() => switchMode('serve')}>我发球</button>
-            <button type="button" aria-pressed={!entry && mode === 'receive'} onClick={() => switchMode('receive')}>我接发</button>
-          </div>
+          {libraryBack ? <button className="rally-icon-button" type="button" aria-label="上一步"
+            data-testid="blib-back-btn" onClick={() => setLibraryState(prev => rewindLibraryStep(prev, previousBoard))}>
+            <ArrowLeft size={21} aria-hidden="true"/>
+          </button> : <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>}
+          {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程</strong> :
+          <div className="rally-mode-switch rally-view-switch" role="group" aria-label="切换套路库或自己编">
+            <button type="button" data-testid="view-tab-library" aria-pressed={inLibrary} onClick={() => switchViewMode('library', { persist: true })}>套路库</button>
+            <button type="button" data-testid="view-tab-editor" aria-pressed={!inLibrary} onClick={() => switchViewMode('editor', { persist: true })}>自己编</button>
+          </div>}
         </div>
         <div className="rally-topbar-right">
           {topBarRight}
-          <button className="rally-guide-button" type="button" onClick={() => setDialog('guide')}>
-            <BookOpen size={15} aria-hidden="true"/>新手教程
-          </button>
-          <button className="rally-library-button" type="button" onClick={() => openNotebookAt(null)}>
-            <Library size={16} aria-hidden="true"/>套路笔记本
-          </button>
+          {inPractice ? <button className="blib-skip" type="button" data-testid="blib-tutorial-skip" onClick={handleSkipLibraryTutorial}>跳过教程</button> :
+          <button className="rally-library-button" aria-label="我的笔记" type="button" onClick={() => openNotebookAt(null)}>
+            <Library size={16} aria-hidden="true"/>我的笔记
+          </button>}
           <OverflowMenu
+            onHandoff={() => handoffLibraryToEditor(getLibraryStepView(libraryState, pickedGroups).activeCard)}
+            inLibrary={inLibrary}
             entry={Boolean(entry)}
             hasSteps={Boolean(draft.steps.length)}
-            onGuide={() => setDialog('guide')}
+            onGuide={handleGuideAction}
             onExamples={() => setDialog('examples')}
             onIdeas={showIdeas}
             onCourt={openFlight}
@@ -1421,8 +1810,47 @@ export default function RallyWorkbench({
       </div>
     </header>
 
-    <main className="rally-main" data-entry={Boolean(entry)}>
-      {entry ? <div className="rally-landing">
+    {showSubbar && <nav className="rally-subbar" aria-label="切换发球或接发模式">
+      <div className="rally-subbar-inner">
+        <div className="rally-subbar-switch" role="group" aria-label="发球或接发">
+          <button
+            type="button"
+            data-testid="mode-tab-serve"
+            aria-pressed={mode === 'serve'}
+            onClick={() => switchMode('serve')}
+          >
+            <span>我发球</span>
+            <small>一三板</small>
+          </button>
+          <button
+            type="button"
+            data-testid="mode-tab-receive"
+            aria-pressed={mode === 'receive'}
+            onClick={() => switchMode('receive')}
+          >
+            <span>我接发</span>
+            <small>二四板</small>
+          </button>
+        </div>
+      </div>
+    </nav>}
+
+    <main className="rally-main" data-entry={!inLibrary && Boolean(entry)} data-view={viewMode}>
+      {inLibrary ? <BeginnerLibrary
+        state={libraryState}
+        preferences={pickedGroups}
+        onSelectMode={value => setLibraryState(prev => selectLibraryMode(prev, value))}
+        onSelectFamily={fam => setLibraryState(prev => selectLibraryFamily(prev, fam))}
+        onPreviewIndex={idx => setLibraryState(prev => setLibraryPreview(prev, idx))}
+        onConfirmCard={card => setLibraryState(prev => confirmLibraryCard(prev, card))}
+        onRewindStep={stepIdx => setLibraryState(prev => rewindLibraryStep(prev, stepIdx))}
+        onOpenSettings={() => openPlayers(false)}
+        onRestorePreferences={async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) }}
+        onSaveRoutine={handleLibrarySave}
+        onDiscardRoutine={handleLibraryDiscard}
+        onEditInWorkbench={handoffLibraryToEditor}
+        isSaved={Boolean(libraryState.savedRouteKey)}
+      /> : entry ? <div className="rally-landing" data-tour="editor-landing">
         {entry.canReturn && <div className="rally-landing-back">
           <button type="button" className="rally-link-button" onClick={() => { if (entry.fromLibrary) setManager('library'); setEntry(null) }}>
             <ArrowLeft size={15} aria-hidden="true"/>{entry.fromLibrary ? '返回笔记本' : '返回草稿'}
@@ -1431,7 +1859,7 @@ export default function RallyWorkbench({
         <StartingCourt
           draft={draft}
           onPick={chooseStarter}
-          header={<CourtPlayersBar draft={draft} onOpenSettings={() => openPlayers(false)}/>}
+          header={<CourtPlayersBar draft={draft} onOpenSettings={() => openPlayers(false)} tourId="editor-players"/>}
         />
         <LandingExtras
           records={records}
@@ -1439,19 +1867,19 @@ export default function RallyWorkbench({
           onOpenNotebook={() => openNotebookAt(null)}
           onOpenRoutine={openNotebookAt}
           onStartExample={startExample}
-          onOpenGuide={() => setDialog('guide')}
+          onOpenGuide={startEditorTour}
           onOpenExamples={() => setDialog('examples')}
         />
       </div> : <div className="rally-workspace" ref={workspaceRef}>
-        {exampleSession && <div className="rally-example-banner" role="region" aria-label="示例体验提示">
+        {exampleSession && <div className="rally-example-banner" role="region" aria-label={exampleSession.isTourSandbox ? '引导体验提示' : exampleSession.isLibrarySignIn ? '套路库登录续存提示' : '示例体验提示'}>
           <div className="rally-example-banner-text">
-            <span className="rally-example-badge">示例体验</span>
+            <span className="rally-example-badge">{exampleSession.isTourSandbox ? '引导体验' : exampleSession.isLibrarySignIn ? '套路库' : '示例体验'}</span>
             <strong>{exampleSession.title}</strong>
-            <span className="rally-example-hint">可自由修改试玩，不影响你的草稿</span>
+            <span className="rally-example-hint">{exampleSession.isTourSandbox ? '退出引导后自动恢复你原来的草稿' : exampleSession.isLibrarySignIn ? '登录后可继续保存，不影响你已有的编辑草稿' : '可自由修改试玩，不影响你的草稿'}</span>
           </div>
           <div className="rally-example-banner-actions">
-            <button type="button" className="rally-link-button" onClick={() => setDialog('examples')}>换个示例</button>
-            <button type="button" className="rally-example-exit" onClick={exitExample}>退出示例</button>
+            {!exampleSession.isTourSandbox && !exampleSession.isLibrarySignIn && <button type="button" className="rally-link-button" onClick={() => setDialog('examples')}>换个示例</button>}
+            <button type="button" className="rally-example-exit" onClick={exampleSession.isTourSandbox ? () => closeEditorTour(true) : exitExample}>{exampleSession.isTourSandbox ? '退出引导' : exampleSession.isLibrarySignIn ? '返回套路库' : '退出示例'}</button>
           </div>
         </div>}
 
@@ -1508,8 +1936,8 @@ export default function RallyWorkbench({
         </section>}
 
         <div className="rally-court-column">
-          <div className="rally-court-stage" data-sticky={shouldStickyCourt} data-adjusting={serveSettingsOpen}>
-            <CourtPlayersBar draft={editingDraft} onOpenSettings={() => openPlayers(false)}/>
+          <div className="rally-court-stage" data-sticky={shouldStickyCourt} data-adjusting={serveSettingsOpen} data-tour="editor-court">
+            <CourtPlayersBar draft={editingDraft} onOpenSettings={() => openPlayers(false)} tourId="editor-players"/>
             {replayAvailable
               ? <SimulatorCourt key={`${mode}:${draft.saved?.id ?? ''}:${draft.routeIndex}:${replayReset}`} draft={draft} resetKey={`${mode}:${replayReset}`} replayRef={replayRef}>{court}</SimulatorCourt>
               : court}
@@ -1556,7 +1984,7 @@ export default function RallyWorkbench({
                 {status.invalidIndex >= 0 && <button type="button" onClick={() => visitStep(status.invalidIndex)}>前往调整第 {status.invalidIndex + 1} 板</button>}
               </div>}
             </div> : <div className="rally-panel-body">
-              {stepGuidance && <p className="rally-step-guide" data-highlight-court={stepGuidance.highlightCourt ? 'true' : undefined} role="status">
+              {stepGuidance && !editorTour?.active && <p className="rally-step-guide" data-highlight-court={stepGuidance.highlightCourt ? 'true' : undefined} role="status">
                 <span className="rally-step-guide-dot" aria-hidden="true"/>
                 <span>{stepGuidance.text}</span>
               </p>}
@@ -1564,33 +1992,37 @@ export default function RallyWorkbench({
                 branchAction={draft.active === routeActionIndex && canAddRoute &&
                   <AddServeRoute draft={draft} count={count} onAdd={addAlternative}/>}/>
               {draft.active === 0 ? (
-                <ServeEditor
-                  draft={draft}
-                  outcome={results[0]}
-                  onChange={patch => reviseStep(updateServe(draft, patch), 'position' in patch || 'distance' in patch)}
-                  part={servePart}
-                  setPart={setServePart}
-                  setPreview={setStancePreview}
-                  settingsOpen={serveSettingsOpen}
-                  onSettingsToggle={setServeSettingsOpen}
-                  activeStep={stepGuidance?.step}
-                />
+                <div data-tour="editor-serve">
+                  <ServeEditor
+                    draft={draft}
+                    outcome={results[0]}
+                    onChange={patch => reviseStep(updateServe(draft, patch), 'position' in patch || 'distance' in patch)}
+                    part={servePart}
+                    setPart={setServePart}
+                    setPreview={setStancePreview}
+                    settingsOpen={serveSettingsOpen}
+                    onSettingsToggle={setServeSettingsOpen}
+                    activeStep={stepGuidance?.step}
+                  />
+                </div>
               ) : (
-                <DecisionEditor
-                  key={`${mode}-${draft.active}`}
-                  draft={editingDraft}
-                  results={editingResults}
-                  options={options}
-                  onChoose={choose}
-                  onCustom={twiddle => setDialog(twiddle ? 'twiddle' : 'custom')}
-                  onRestore={mode === 'serve' && draft.active === 1 && isReceiveFiltered && !activeGroupCount
-                    ? async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) } : null}
-                  finalRoutes={finalRoutes}
-                  preferences={pickedGroups}
-                  aiming={Boolean(aiming)}
-                  onRemove={removeFinalRoute}
-                  onReorder={reorderDraftRoute}
-                />
+                <div data-tour={finalBoard ? 'editor-final' : 'editor-decisions'}>
+                  <DecisionEditor
+                    key={`${mode}-${draft.active}`}
+                    draft={editingDraft}
+                    results={editingResults}
+                    options={options}
+                    onChoose={choose}
+                    onCustom={twiddle => setDialog(twiddle ? 'twiddle' : 'custom')}
+                    onRestore={mode === 'serve' && draft.active === 1 && isReceiveFiltered && !activeGroupCount
+                      ? async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) } : null}
+                    finalRoutes={finalRoutes}
+                    preferences={pickedGroups}
+                    aiming={Boolean(aiming)}
+                    onRemove={removeFinalRoute}
+                    onReorder={reorderDraftRoute}
+                  />
+                </div>
               )}
               {editingStatus.error && <div className="rally-inline-error" role="alert">
                 <p>{editingStatus.error}</p>
@@ -1613,14 +2045,14 @@ export default function RallyWorkbench({
           </footer>
 
           <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">
-            {aiming ? <div className="rally-bottom-bar-inner">
+            {aiming ? <div className="rally-bottom-bar-inner" data-tour="editor-final-confirm">
               <button type="button" className="rally-button" onClick={() => { setPendingFinal(null); setToast(null) }}>取消预览</button>
               <button type="button" className="rally-button primary rally-grow" disabled={!editingStatus.complete} onClick={confirmPreview}>
                 {pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
               </button>
             </div> : draft.active >= 0 && draft.active + 1 < count ? <div className="rally-bottom-bar-inner">
               {status.complete && <button type="button" className="rally-button" onClick={saveRoutes}>保存（{tails.length}）</button>}
-              <button className="rally-button primary rally-grow" type="button" onClick={() => visitStep(draft.active + 1)}>
+              <button className="rally-button primary rally-grow" type="button" data-tour="editor-next" onClick={() => visitStep(draft.active + 1)}>
                 {actorAt(draft, draft.active + 1) === 'me' && <ArrowLeft size={15} aria-hidden="true"/>}
                 轮到{roleName(actorAt(draft, draft.active + 1))}
                 {actorAt(draft, draft.active + 1) !== 'me' && <ArrowRight size={15} aria-hidden="true"/>}
@@ -1629,7 +2061,7 @@ export default function RallyWorkbench({
               {status.complete && count < MAX_ROUTINE_STEPS && <button type="button" className="rally-button" onClick={continueRally}>
                 <Plus size={15} aria-hidden="true"/>加一板
               </button>}
-              <button className="rally-button primary rally-grow" type="button" disabled={!status.complete} onClick={saveRoutes}>
+              <button className="rally-button primary rally-grow" type="button" data-tour="editor-save" disabled={!status.complete} onClick={saveRoutes}>
                 <Bookmark size={15} aria-hidden="true"/>保存套路（{tails.length} 条线路）
               </button>
             </div>}
@@ -1657,16 +2089,28 @@ export default function RallyWorkbench({
         defaultNotebook={defaultNotebook}
         defaultNotebookError={defaultNotebookError}
         onToggleDefaultNotebook={toggleDefaultNotebook}
-        onBeforeSignIn={() => signIn.rememberDraft({ ...saveDraft, example: Boolean(exampleSession) })}
-        onClose={() => { setManager(null); setManagerTarget(null) }}
-        draftToSave={saveDraft}
-        savedRoute={draft.routeIndex}
-        savedStep={Math.max(0, focusedStep(draft))}
+        onBeforeSignIn={() => signIn.rememberDraft({
+          ...activeSaveDraft,
+          example: Boolean(exampleSession || librarySavePending),
+          ...(librarySavePending ? { source: 'library' } : exampleSession ? { source: 'example' } : {}),
+        })}
+        onClose={() => { setManager(null); setManagerTarget(null); setLibrarySavePending(null) }}
+        draftToSave={activeSaveDraft}
+        savedRoute={librarySavePending ? 0 : draft.routeIndex}
+        savedStep={librarySavePending ? 0 : Math.max(0, focusedStep(draft))}
         onOpen={openRoutine}
         onNew={newFromNotebook}
         onSaved={savedRoutine}
       />
     </RoutineStorage.Provider>
+
+    {libraryHandoffPending && <Modal title="继续自编" close={() => setLibraryHandoffPending(null)}>
+      <p className="rally-muted">「自己编」的该模式已有未保存的草稿。要用套路库的当前线路替换吗？</p>
+      <div className="rally-restart-actions">
+        <button className="rally-button" type="button" onClick={() => setLibraryHandoffPending(null)}>保留原草稿</button>
+        <button className="rally-button primary" type="button" onClick={() => applyLibraryHandoff(libraryHandoffPending)}>替换并继续自编</button>
+      </div>
+    </Modal>}
 
     {signInDraft && <Modal title="选择要继续的草稿" close={() => setSignInDraft(null)}>
       <p className="rally-muted">账号已有一份同模式的未保存草稿。用登录前的草稿继续保存，会替换这份账号草稿。</p>
@@ -1685,7 +2129,7 @@ export default function RallyWorkbench({
     </Modal>}
 
     {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
-    {dialog === 'players' && <PlayerSettings draft={draft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} close={() => setDialog(null)}/>}
+    {dialog === 'players' && <PlayerSettings draft={playersModalDraft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} beginnerMode={inLibrary} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {
         try { setPreviewIdea(applySteps(draft, steps)); setDialog('idea-preview') }
@@ -1716,8 +2160,22 @@ export default function RallyWorkbench({
         <FlightReview key={`${mode}/${editingDraft.routeIndex}/${focus}`} draft={editingDraft}/>
       </div>
     </Modal>}
-    {dialog === 'guide' && <OnboardingGuideModal close={() => setDialog(null)} onOpenExamples={() => setDialog('examples')}/>}
-    {dialog === 'examples' && <ExamplesModal draft={draft} close={() => setDialog(null)} onLoadExample={startExample}/>}
+    {dialog === 'examples' && <ExamplesModal draft={playersModalDraft} close={() => setDialog(null)} onLoadExample={startExample}/>}
+    {!inLibrary && editorTour?.active && !dialog && !manager && !signInDraft && !replaceMode && (
+      <SpotlightTour
+        tour={editorTour}
+        ctx={editorTourCtx}
+        onAdvance={() => setEditorTour(prev => {
+          const next = advanceEditorTour(prev)
+          if (!next?.active) {
+            closeEditorTour(true)
+            return null
+          }
+          return next
+        })}
+        onClose={() => closeEditorTour(true)}
+      />
+    )}
     {dialog === 'about' && <Modal title="关于推荐" close={() => setDialog(null)}>
       <div className="rally-about">
         <p>系统会根据来球的旋转、落点、速度和你的击球位置，推荐几种接法，并模拟后面的球路。</p>

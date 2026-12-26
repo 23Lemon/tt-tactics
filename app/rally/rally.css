@@ -53,6 +53,58 @@
   background: var(--rally-soft);
   border-bottom: 1px solid var(--rally-line);
 }
+/* Non-sticky secondary mode segmented bar (我发球 / 我接发) */
+.rally-subbar {
+  background: var(--rally-soft);
+  border-bottom: 1px solid #dfe7e2;
+}
+.rally-subbar-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 6px 14px;
+  display: flex;
+  justify-content: center;
+}
+.rally-subbar-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(380px, 100%);
+  padding: 3px;
+  border-radius: 10px;
+  background: #e6ece7;
+  gap: 3px;
+}
+.rally-subbar-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #43584e;
+  font-size: 14px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rally-subbar-switch button small {
+  font-size: 12px;
+  color: #5c7368;
+  font-weight: 400;
+}
+.rally-subbar-switch button[aria-pressed='true'] {
+  background: var(--rally-paper);
+  color: var(--rally-accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px #1a2d2418;
+}
+.rally-subbar-switch button[aria-pressed='true'] small {
+  color: var(--rally-accent);
+  opacity: 0.85;
+}
 .rally-topbar-inner {
   max-width: 1200px;
   margin: 0 auto;
@@ -1728,13 +1780,16 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
     gap: 4px;
   }
   .rally-mode-switch button {
-    padding-inline: 8px;
-    font-size: 13px;
+    padding-inline: 7px;
+    font-size: 12.5px;
   }
   .rally-library-button {
     padding-inline: 8px;
-    font-size: 13px;
+    font-size: 12.5px;
     gap: 4px;
+  }
+  .rally-subbar-inner {
+    padding: 5px 10px;
   }
 }
 
