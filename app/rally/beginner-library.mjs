@@ -8,6 +8,7 @@ import {
   normalizeBeginnerRubbers,
 } from '../../lib/table-tennis/beginner-serves.mjs'
 import { evaluateBeginnerBoard } from '../../lib/table-tennis/beginner-policy.mjs'
+import { mergeDefaultRubbersForMe } from '../../lib/table-tennis/preferences.mjs'
 import {
   buildRoutineSteps,
   chooseStroke,
@@ -72,7 +73,7 @@ export function createLibraryState({
   const families = beginnerFamiliesFor(hands)
   const tutorialKeys = beginnerTutorialKeysFor(hands)
   const tutorial = startTutorial && tutorialKeys.length
-    ? { active: true, keys: tutorialKeys, index: 0, savedCount: 0 }
+    ? { active: true, keys: tutorialKeys }
     : null
   const initialFamily = tutorial
     ? (BEGINNER_SERVE_BY_KEY[tutorial.keys[0]]?.family ?? families[0])
@@ -100,32 +101,30 @@ export function sanitizeLibraryState(state) {
   let next = cleanRubbers === state.rubbers ? state : { ...state, rubbers: cleanRubbers }
   let mustReset = false
 
-  // 1. Sanitize tutorial queue against current opponent long-pips restriction (no bypass!)
+  // 1. Sanitize tutorial choices against current opponent long-pips restriction (no bypass!)
   if (next.tutorial?.active) {
     const allowedKeys = beginnerTutorialKeysFor(hands)
-    const currentKey = next.tutorial.keys[next.tutorial.index]
     if (!allowedKeys.length) {
       next = { ...next, tutorial: null }
       mustReset = true
-    } else if (!allowedKeys.includes(currentKey)) {
-      // Current tutorial serve (e.g. pendulumub) became disallowed after switching opponent to longOx.
-      // Jump to the next remaining allowed tutorial serve (or index 0) and reset steps.
-      const remaining = next.tutorial.keys.slice(next.tutorial.index + 1).find(k => allowedKeys.includes(k))
-      const nextIndex = remaining ? allowedKeys.indexOf(remaining) : 0
-      next = {
-        ...next,
-        tutorial: { ...next.tutorial, keys: allowedKeys, index: nextIndex },
-        family: BEGINNER_SERVE_BY_KEY[allowedKeys[nextIndex]].family,
-      }
-      mustReset = true
     } else {
-      const alignedIndex = allowedKeys.indexOf(currentKey)
-      if (alignedIndex !== next.tutorial.index || allowedKeys.length !== next.tutorial.keys.length) {
-        next = { ...next, tutorial: { ...next.tutorial, keys: allowedKeys, index: alignedIndex } }
-      }
-      const tutFam = BEGINNER_SERVE_BY_KEY[currentKey]?.family
-      if (tutFam && next.family !== tutFam) {
-        next = { ...next, family: tutFam }
+      const prevKeys = Array.isArray(next.tutorial.keys) ? next.tutorial.keys : []
+      const keysChanged =
+        allowedKeys.length !== prevKeys.length ||
+        allowedKeys.some((k, idx) => prevKeys[idx] !== k)
+      if (keysChanged) {
+        let nextPreview = next.previewIndex
+        if (next.step === 0) {
+          const prevKey = prevKeys[Math.min(next.previewIndex, Math.max(0, prevKeys.length - 1))]
+          const preservedIdx = prevKey ? allowedKeys.indexOf(prevKey) : -1
+          nextPreview = preservedIdx >= 0 ? preservedIdx : 0
+        }
+        next = {
+          ...next,
+          tutorial: { active: true, keys: allowedKeys },
+          previewIndex: nextPreview,
+          family: BEGINNER_SERVE_BY_KEY[allowedKeys[next.step === 0 ? nextPreview : 0]]?.family ?? families[0],
+        }
       }
     }
   }
@@ -213,7 +212,7 @@ export function startLibraryTutorial(state) {
     draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
-    tutorial: { active: true, keys, index: 0, savedCount: 0 },
+    tutorial: { active: true, keys },
   })
 }
 
@@ -236,38 +235,14 @@ export function advanceLibraryTutorial(state, { saved = false } = {}) {
   if (!state.tutorial?.active) {
     return { state: resetLibraryRoute(state), completed: false }
   }
-  const allowedKeys = beginnerTutorialKeysFor(state)
-  const currentKey = state.tutorial.keys[state.tutorial.index]
-  const currentPos = allowedKeys.indexOf(currentKey)
-  const nextPos = currentPos >= 0 ? currentPos + 1 : state.tutorial.index + 1
-  const savedCount = state.tutorial.savedCount + (saved ? 1 : 0)
-
-  if (nextPos >= allowedKeys.length) {
-    const families = beginnerFamiliesFor(state)
-    return {
-      completed: true,
-      savedCount,
-      state: sanitizeLibraryState({
-        ...state,
-        tutorial: null,
-        family: families[0],
-        step: 0,
-        previewIndex: 0,
-        draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
-        selectedCards: [],
-        savedRouteKey: null,
-      }),
-    }
-  }
-
-  const nextKey = allowedKeys[nextPos]
+  const families = beginnerFamiliesFor(state)
   return {
-    completed: false,
-    savedCount,
+    completed: true,
+    savedCount: saved ? 1 : 0,
     state: sanitizeLibraryState({
       ...state,
-      tutorial: { active: true, keys: allowedKeys, index: nextPos, savedCount },
-      family: BEGINNER_SERVE_BY_KEY[nextKey].family,
+      tutorial: null,
+      family: families[0],
       step: 0,
       previewIndex: 0,
       draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
@@ -335,10 +310,15 @@ export function rewindLibraryStep(state, targetStep) {
     const families = beginnerFamiliesFor(state)
     const fam = prevServe && families.includes(prevServe.family) ? prevServe.family : state.family
     let previewIndex = 0
-    if (prevServe && !state.tutorial?.active) {
-      const serves = beginnerServesFor(state.mode, state, fam)
-      const idx = serves.findIndex(s => s.key === prevServe.key)
-      if (idx >= 0) previewIndex = idx
+    if (prevServe) {
+      if (state.tutorial?.active) {
+        const idx = state.tutorial.keys.indexOf(prevServe.key)
+        if (idx >= 0) previewIndex = idx
+      } else {
+        const serves = beginnerServesFor(state.mode, state, fam)
+        const idx = serves.findIndex(s => s.key === prevServe.key)
+        if (idx >= 0) previewIndex = idx
+      }
     }
     return sanitizeLibraryState({
       ...state,
@@ -366,6 +346,28 @@ export function rewindLibraryStep(state, targetStep) {
     selectedCards: state.selectedCards.slice(0, targetStep),
     savedRouteKey: null,
   }
+}
+
+export function applyMyDefaultsToLibraryState(state, myDefaults) {
+  if (!state || !myDefaults) return state
+  if (state.step !== 0 || state.selectedCards.length > 0) return state
+  const nextMyHand = myDefaults.myHand === 'left' ? 'left' : 'right'
+  const merged = mergeDefaultRubbersForMe(state.rubbers, myDefaults.rubbers) ?? state.rubbers
+  const nextRubbers = normalizeBeginnerRubbers(merged)
+  if (
+    state.myHand === nextMyHand &&
+    (state.rubbers?.me?.fh ?? 'inverted') === (nextRubbers?.me?.fh ?? 'inverted') &&
+    (state.rubbers?.me?.bh ?? 'inverted') === (nextRubbers?.me?.bh ?? 'inverted')
+  ) {
+    return state
+  }
+  return sanitizeLibraryState({
+    ...state,
+    myHand: nextMyHand,
+    rubbers: nextRubbers,
+    draft: createFreshDraft(state.mode, nextMyHand, state.hand, nextRubbers),
+    savedRouteKey: null,
+  })
 }
 
 export function updateLibraryHands(state, patch) {
@@ -535,10 +537,8 @@ export function getLibraryStepView(state, preferences = []) {
   const tutorialInfo = safe.tutorial?.active
     ? {
         active: true,
-        current: safe.tutorial.index + 1,
         total: safe.tutorial.keys.length,
-        key: safe.tutorial.keys[safe.tutorial.index],
-        savedCount: safe.tutorial.savedCount,
+        keys: safe.tutorial.keys,
       }
     : null
 
@@ -568,8 +568,8 @@ export function getLibraryStepView(state, preferences = []) {
   if (safe.step === 0) {
     let serves = beginnerServesFor(safe.mode, safe, safe.tutorial?.active ? null : safe.family)
     if (safe.tutorial?.active) {
-      const targetKey = safe.tutorial.keys[safe.tutorial.index]
-      serves = serves.filter(s => s.key === targetKey)
+      const byKey = new Map(serves.map(s => [s.key, s]))
+      serves = safe.tutorial.keys.map(k => byKey.get(k)).filter(Boolean)
     }
     const cards = serves.map(serveCardFromSpec)
     const previewIndex = cards.length ? Math.min(safe.previewIndex, cards.length - 1) : 0

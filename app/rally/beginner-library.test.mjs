@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   advanceLibraryTutorial,
+  applyMyDefaultsToLibraryState,
   confirmLibraryCard,
   createLibraryState,
   getLibraryStepView,
@@ -23,7 +24,20 @@ import {
   createEditorTourState,
   currentTourStep,
 } from './spotlight-tour.mjs'
-import { fromRoutine, getStatus, toRoutinePayload } from './rally-domain.mjs'
+import {
+  addFinalShot,
+  chooseStroke,
+  createDraft,
+  fromRoutine,
+  getAnalysis,
+  getStatus,
+  getSuggestions,
+  goTo,
+  previewFinalShot,
+  routeMinimum,
+  toRoutinePayload,
+  updateServe,
+} from './rally-domain.mjs'
 import { exportRoutine, importRoutine } from '../../lib/table-tennis/sharing.mjs'
 
 test('新手套路库完整闭环：发球/接发、预览、选定、回退改选、保存分享重开往返与继续自编', () => {
@@ -95,51 +109,66 @@ test('新手套路库完整闭环：发球/接发、预览、选定、回退改�
   assert.equal(rcvSave.steps.length, 4)
 })
 
-test('实操教程按 顺旋侧下反手长 → 上旋奔球中间长 → 不转正手短 依次进行，支持保存/放弃/跳过且长胶不可绕过', () => {
+test('实操教程开局三选一（可换选、跳过），做完任选一组保存或放弃即结束，长胶过滤为二选一且不可绕过', () => {
   let st = createLibraryState({ mode: 'serve', startTutorial: true })
   let v = getLibraryStepView(st)
   assert.equal(v.tutorialInfo.active, true)
-  assert.equal(v.tutorialInfo.current, 1)
   assert.equal(v.tutorialInfo.total, 3)
-  assert.equal(v.cards.length, 1)
-  assert.equal(v.cards[0].key, 'pendulumub')
+  assert.equal(Object.hasOwn(v.tutorialInfo, 'current'), false, '不应暴露连续进程序号')
+  assert.deepEqual(v.cards.map(c => c.key), ['pendulumub', 'topspinam', 'plainnf'])
 
-  // Complete tutorial 1 and save -> advances to tutorial 2 (topspinam)
-  st = confirmLibraryCard(st, v.cards[0])
+  // Directly choose #3 (plainnf 不转正手短), advance to step 1, then rewind to step 0 -> stays on #3 and can switch!
+  st = setLibraryPreview(st, 2)
+  assert.equal(getLibraryStepView(st).activeCard.key, 'plainnf')
+  st = confirmLibraryCard(st, v.cards[2])
+  assert.equal(st.step, 1)
+  assert.equal(getLibraryStepView(st).cards[0].title, '正手碰 → 中间长')
+
+  st = rewindLibraryStep(st, 0)
+  assert.equal(st.step, 0)
+  assert.equal(st.previewIndex, 2)
+  // Switch to #2 (topspinam) and then back to #3 (plainnf) -> finish all 3 boards
+  st = setLibraryPreview(st, 1)
+  assert.equal(getLibraryStepView(st).activeCard.key, 'topspinam')
+  st = setLibraryPreview(st, 2)
+  st = confirmLibraryCard(st, getLibraryStepView(st).activeCard)
   st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
   st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
   assert.equal(st.step, 'done')
-  let adv = advanceLibraryTutorial(st, { saved: true })
-  assert.equal(adv.completed, false)
-  st = adv.state
-  v = getLibraryStepView(st)
-  assert.equal(v.tutorialInfo.current, 2)
-  assert.equal(v.cards[0].key, 'topspinam')
 
-  // Discard tutorial 2 -> advances to tutorial 3 (plainnf)
-  adv = advanceLibraryTutorial(st, { saved: false })
-  assert.equal(adv.completed, false)
-  st = adv.state
-  v = getLibraryStepView(st)
-  assert.equal(v.tutorialInfo.current, 3)
-  assert.equal(v.cards[0].key, 'plainnf')
+  // Saving the chosen serve IMMEDIATELY finishes tutorial and enters normal library!
+  const afterSave = advanceLibraryTutorial(st, { saved: true })
+  assert.equal(afterSave.completed, true)
+  assert.equal(afterSave.savedCount, 1)
+  assert.equal(afterSave.state.tutorial, null)
+  assert.equal(afterSave.state.step, 0)
+  assert.equal(getLibraryStepView(afterSave.state).families.length, 6)
 
-  // Complete tutorial 3 -> tutorial finishes cleanly
-  adv = advanceLibraryTutorial(st, { saved: true })
-  assert.equal(adv.completed, true)
-  assert.equal(adv.state.tutorial, null)
-  assert.equal(adv.savedCount, 2)
+  // Explicit discard after completing any 1 serve ALSO immediately finishes tutorial!
+  const afterDiscard = advanceLibraryTutorial(st, { saved: false })
+  assert.equal(afterDiscard.completed, true)
+  assert.equal(afterDiscard.savedCount, 0)
+  assert.equal(afterDiscard.state.tutorial, null)
 
-  // LongOx anti-bypass during tutorial 1 (pendulumub) and during sidespin serve (hooktf)
+  // LongOx anti-bypass: filters 3-pick-1 to 2-pick-1 (topspinam, plainnf) while preserving plainnf preview!
   let bypass = createLibraryState({ mode: 'serve', startTutorial: true })
-  assert.equal(getLibraryStepView(bypass).cards[0].key, 'pendulumub')
-  // Switch opponent BH to longOx while in tutorial 1 -> MUST immediately drop pendulumub and move to topspinam!
+  bypass = setLibraryPreview(bypass, 2) // previewing plainnf
   bypass = updateLibraryRubber(bypass, 'opponent', 'bh', 'longOx')
   let bv = getLibraryStepView(bypass)
   assert.equal(bv.longPipsRestricted, true)
   assert.equal(bv.tutorialInfo.total, 2)
-  assert.equal(bv.cards[0].key, 'topspinam')
+  assert.deepEqual(bv.cards.map(c => c.key), ['topspinam', 'plainnf'])
+  assert.equal(bv.activeCard.key, 'plainnf', '切换到长胶时若当前预览球合法应保留该球')
   assert.deepEqual(bv.families, ['plain', 'topspin'])
+
+  // Switching to longOx while already inside pendulumub step 1 resets safely to step 0 topspinam
+  let midPend = createLibraryState({ mode: 'serve', startTutorial: true })
+  midPend = confirmLibraryCard(midPend, getLibraryStepView(midPend).cards[0]) // pendulumub
+  assert.equal(midPend.step, 1)
+  midPend = updateLibraryRubber(midPend, 'opponent', 'bh', 'longOx')
+  assert.equal(midPend.step, 0)
+  assert.deepEqual(getLibraryStepView(midPend).cards.map(c => c.key), ['topspinam', 'plainnf'])
+  assert.equal(getLibraryStepView(midPend).activeCard.key, 'topspinam')
 
   // Exit tutorial -> try switching to hook (disallowed under longOx) -> rejected!
   bypass = skipLibraryTutorial(bypass)
@@ -224,4 +253,131 @@ test('自己编专用明暗聚光引导状态机与窄屏气泡避让逻辑正�
   const above = computePopoverPlacement(bottomTarget, { width: 390, height: 844 }, 170)
   assert.equal(above.placement, 'above')
   assert.ok(above.top + 170 <= bottomTarget.top)
+})
+
+test('自己编明暗聚光引导真实 rally-domain 全流程（我发球 3 板 + 我接发 4 板）：第 6–8 步无死锁且目标选择器唯一', () => {
+  const buildCtx = (draft, { atEntry = false, aiming = null } = {}) => {
+    const activeDraft = aiming ?? draft
+    const results = getAnalysis(activeDraft)
+    const status = getStatus(activeDraft, results)
+    return {
+      atEntry,
+      setupFamily: draft.setup.family,
+      setupSpin: draft.setup.spin,
+      stepCount: draft.steps.length,
+      serveValid: Boolean(results[0]?.valid),
+      active: draft.active,
+      minimum: routeMinimum(draft),
+      activeStepFilled: draft.active >= 0 && Boolean(draft.steps[draft.active]),
+      activeStepValid: draft.active >= 0 && Boolean(results[draft.active]?.valid),
+      aiming: Boolean(aiming),
+      complete: Boolean(status.complete),
+    }
+  }
+
+  for (const mode of ['serve', 'receive']) {
+    let tour = createEditorTourState({ startAtEntry: true, sandboxed: true })
+    let draft = createDraft(mode)
+
+    // 1. landing -> click side
+    assert.equal(currentTourStep(tour, buildCtx(draft, { atEntry: true })).target, '[data-tour="editor-landing"]')
+    tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'players')
+
+    // 2. players (non-interactive) -> manual next
+    tour = advanceEditorTour(tour)
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'serve')
+
+    // 3. serve family + spin -> auto-advances to court
+    draft = updateServe(draft, { family: 'pendulum', spin: 'sideUnder' })
+    tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'court')
+
+    // 4. serve landing -> auto-advances to next
+    draft = updateServe(draft, { zone: 'bh-long' })
+    tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'next')
+    assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-next"]')
+
+    // 5. click bottom next -> board 2 (active = 1) -> decisions
+    draft = goTo(draft, 1)
+    tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'decisions')
+    assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-decisions"]')
+
+    // 6. Intermediate board(s): picking a recommendation moves spotlight to editor-next,
+    //    clicking editor-next advances board; repeats on board 3 for 4-board receive mode!
+    const min = routeMinimum(draft)
+    for (let board = 1; board < min - 1; board++) {
+      assert.equal(draft.active, board)
+      assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'decisions')
+      assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-decisions"]')
+      const opts = getSuggestions(draft, board)
+      assert.ok(opts.length > 0, `${mode} board ${board + 1} should have suggestions`)
+      draft = chooseStroke(draft, board, opts[0])
+      // Still on same board, but now filled -> spotlight MUST switch to editor-next!
+      tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+      assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'decisions')
+      assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-next"]')
+      draft = goTo(draft, board + 1)
+      tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    }
+
+    // 7. Final board: first highlights editor-final; after clicking preview, switches to
+    //    unique editor-final-confirm + secondaryTarget editor-court; confirming advances to save!
+    assert.equal(draft.active, min - 1)
+    assert.equal(currentTourStep(tour, buildCtx(draft)).id, 'final')
+    assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-final"]')
+
+    const finalOpts = getSuggestions(draft, min - 1)
+    assert.ok(finalOpts.length > 0, `${mode} final board should have suggestions`)
+    const trial = previewFinalShot(draft, finalOpts[0])
+    const aimingStep = currentTourStep(tour, buildCtx(draft, { aiming: trial }))
+    assert.equal(aimingStep.id, 'final')
+    assert.equal(aimingStep.target, '[data-tour="editor-final-confirm"]')
+    assert.equal(aimingStep.secondaryTarget, '[data-tour="editor-court"]')
+    // Canceling preview cleanly reverts spotlight back to editor-final
+    assert.equal(currentTourStep(tour, buildCtx(draft)).target, '[data-tour="editor-final"]')
+
+    // Confirm preview -> advances cleanly to save!
+    draft = addFinalShot(draft, trial)
+    tour = autoAdvanceEditorTour(tour, buildCtx(draft))
+    const saveStep = currentTourStep(tour, buildCtx(draft))
+    assert.equal(saveStep.id, 'save')
+    assert.equal(saveStep.target, '[data-tour="editor-save"]')
+  }
+})
+
+test('个人默认偏好异步加载或切标签页刷新不重置第 1 步发球分类、预览位置与实操教程选球状态', () => {
+  // 1. In tutorial 3-pick-1 with #3 (plainnf, previewIndex: 2) selected: identical myDefaults refresh returns exact same state
+  let tut = createLibraryState({ mode: 'serve', startTutorial: true })
+  tut = setLibraryPreview(tut, 2)
+  assert.equal(tut.tutorial.active, true)
+  assert.equal(tut.previewIndex, 2)
+  assert.equal(tut.step, 0)
+
+  const sameRef = applyMyDefaultsToLibraryState(tut, { myHand: 'right', rubbers: { me: { fh: 'inverted', bh: 'inverted' } } })
+  assert.equal(sameRef, tut, '相同值刷新必须返回原引用，不丢失教程选球状态')
+  // Unmapped editor rubber (softAnti -> inverted in beginner library) also stays a no-op
+  const antiRef = applyMyDefaultsToLibraryState(tut, { myHand: 'right', rubbers: { me: { fh: 'softAnti', bh: 'inverted' } } })
+  assert.equal(antiRef, tut)
+
+  // Genuine async change of myHand / my rubber updates defaults while PRESERVING tutorial active & previewIndex 2!
+  const updatedTut = applyMyDefaultsToLibraryState(tut, { myHand: 'left', rubbers: { me: { fh: 'inverted', bh: 'short' } } })
+  assert.equal(updatedTut.myHand, 'left')
+  assert.equal(updatedTut.rubbers.me.bh, 'short')
+  assert.equal(updatedTut.tutorial.active, true)
+  assert.equal(updatedTut.previewIndex, 2)
+  assert.equal(getLibraryStepView(updatedTut).activeCard.key, 'plainnf')
+
+  // 2. Normal browsing on hook card #4 (previewIndex: 3): refresh preserves family & previewIndex!
+  let browse = createLibraryState({ mode: 'serve' })
+  browse = selectLibraryFamily(browse, 'hook')
+  browse = setLibraryPreview(browse, 3)
+  assert.equal(applyMyDefaultsToLibraryState(browse, { myHand: 'right', rubbers: {} }), browse)
+  const updatedBrowse = applyMyDefaultsToLibraryState(browse, { myHand: 'left', rubbers: { me: { bh: 'raw' } } })
+  assert.equal(updatedBrowse.myHand, 'left')
+  assert.equal(updatedBrowse.rubbers.me.bh, 'raw')
+  assert.equal(updatedBrowse.family, 'hook')
+  assert.equal(updatedBrowse.previewIndex, 3)
 })

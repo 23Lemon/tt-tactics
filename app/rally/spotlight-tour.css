@@ -17,6 +17,20 @@
   inset: 0;
 }
 
+.tour-mask-svg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tour-mask-svg path.tour-mask {
+  fill: rgba(16, 28, 23, 0.56);
+  background: none;
+  pointer-events: auto;
+}
+
 .tour-ring {
   position: fixed;
   border-radius: 12px;
@@ -24,6 +38,12 @@
   box-shadow: 0 0 0 3px rgba(242, 199, 120, 0.28), 0 8px 24px rgba(16, 28, 23, 0.24);
   pointer-events: none;
   transition: top 160ms ease, left 160ms ease, width 160ms ease, height 160ms ease;
+}
+
+.tour-ring.is-secondary {
+  border-style: dashed;
+  border-color: rgba(242, 199, 120, 0.78);
+  box-shadow: 0 0 0 2px rgba(242, 199, 120, 0.16);
 }
 
 .tour-popover {

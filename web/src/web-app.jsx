@@ -3833,14 +3833,8 @@ export default function WebApp() {
         </div>
       )}
 
-      <RallyWorkbench
-        key={activeAccountId ? `user:${activeAccountId}` : "guest"}
-        routines={activeRoutines}
-        draftStore={activeDraftStore}
-        startupPreference={activeStartupPreference}
-        startupNotebookReady={initialBootSettled && (!activeAccountId || syncStatusCheckedAccountId === activeAccountId)}
-        suppressDefaultNotebook={Boolean(
-          startupNotebookHandled ||
+      {(() => {
+        const hasPriorityFlow = Boolean(
           urlAuthLanding.openModal ||
           urlAuthLanding.resetToken ||
           urlAuthLanding.noticeBanner ||
@@ -3854,12 +3848,23 @@ export default function WebApp() {
           syncStatus.preferencesConflict ||
           syncStatus.sourceDeletedCount > 0 ||
           activeAccountDeletion?.status === "pending",
-        )}
-        onStartupNotebookHandled={markStartupNotebookHandled}
-        preferencesAdapter={activePreferencesAdapter}
-        storageCopy={activeStorageCopy}
-        topBarRight={accountButton}
-      />
+        )
+        return (
+          <RallyWorkbench
+            key={activeAccountId ? `user:${activeAccountId}` : "guest"}
+            routines={activeRoutines}
+            draftStore={activeDraftStore}
+            startupPreference={activeStartupPreference}
+            startupNotebookReady={initialBootSettled && (!activeAccountId || syncStatusCheckedAccountId === activeAccountId)}
+            suppressDefaultNotebook={Boolean(startupNotebookHandled || hasPriorityFlow)}
+            suppressAutoTour={hasPriorityFlow}
+            onStartupNotebookHandled={markStartupNotebookHandled}
+            preferencesAdapter={activePreferencesAdapter}
+            storageCopy={activeStorageCopy}
+            topBarRight={accountButton}
+          />
+        )
+      })()}
 
       {accountModalOpen && (
         <AccountModal

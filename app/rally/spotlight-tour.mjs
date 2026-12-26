@@ -49,14 +49,50 @@ export const EDITOR_TOUR_STEPS = Object.freeze([
     body: '点击推荐接法即可选定，也可展开「为什么推荐」或点「自选技术」全目录查找。',
     interactive: true,
     isSatisfied: ctx => !ctx.atEntry && ctx.active >= ctx.minimum - 1,
+    resolve: ctx => {
+      if (!ctx || ctx.atEntry) return null
+      if (ctx.active >= ctx.minimum - 1) {
+        return { target: '[data-tour="editor-final"]' }
+      }
+      if (ctx.active >= 1 && ctx.active < ctx.minimum - 1 && ctx.activeStepFilled && ctx.activeStepValid) {
+        const nextBoardNum = ctx.active + 2
+        const enteringFinal = ctx.active + 1 >= ctx.minimum - 1
+        return {
+          target: '[data-tour="editor-next"]',
+          title: enteringFinal ? '进入末板' : `进入第 ${nextBoardNum} 板`,
+          body: enteringFinal
+            ? `这一板已选好，点底部主按钮进入末板（第 ${nextBoardNum} 板）。`
+            : `第 ${ctx.active + 1} 板已选好，点底部主按钮进入第 ${nextBoardNum} 板。`,
+        }
+      }
+      if (ctx.active >= 2 && ctx.active < ctx.minimum - 1) {
+        return {
+          target: '[data-tour="editor-decisions"]',
+          title: `选择第 ${ctx.active + 1} 板技术`,
+          body: '点击推荐技术即可选定，选完后再点底部按钮进入末板。',
+        }
+      }
+      return null
+    },
   },
   {
     id: 'final',
     target: '[data-tour="editor-final"]',
     title: '末板预览与加入线路',
-    body: '末板点选技术会先预览虚线球路，可在球台微调落点，满意后点「＋加入此线路」。',
+    body: '末板点选技术会先预览虚线球路，确认后再加入套路。',
     interactive: true,
-    isSatisfied: ctx => !ctx.atEntry && ctx.complete,
+    isSatisfied: ctx => !ctx.atEntry && Boolean(ctx.complete) && !ctx.aiming,
+    resolve: ctx => {
+      if (ctx?.aiming) {
+        return {
+          target: '[data-tour="editor-final-confirm"]',
+          secondaryTarget: '[data-tour="editor-court"]',
+          title: '微调落点并加入线路',
+          body: '可直接点球台微调预览落点，满意后点底部「＋加入此线路」完成套路。',
+        }
+      }
+      return null
+    },
   },
   {
     id: 'save',
@@ -84,9 +120,12 @@ export function createEditorTourState({ startAtEntry = true, sandboxed = false }
   }
 }
 
-export function currentTourStep(tour) {
+export function currentTourStep(tour, ctx = null) {
   if (!tour?.active) return null
-  return tour.steps[tour.index] ?? null
+  const base = tour.steps[tour.index] ?? null
+  if (!base) return null
+  const resolved = typeof base.resolve === 'function' && ctx ? base.resolve(ctx) : null
+  return resolved ? { ...base, ...resolved } : base
 }
 
 export function advanceEditorTour(tour) {

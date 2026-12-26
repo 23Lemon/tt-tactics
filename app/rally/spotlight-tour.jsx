@@ -5,9 +5,35 @@ import './spotlight-tour.css'
 
 const PAD = 6
 
-export function SpotlightTour({ tour, onAdvance, onClose }) {
-  const step = currentTourStep(tour)
+function measureSelector(selector, vw, vh) {
+  if (!selector) return null
+  const el = document.querySelector(selector)
+  if (!el) return null
+  const box = el.getBoundingClientRect()
+  if (box.width === 0 && box.height === 0) return null
+  const top = Math.max(4, box.top - PAD)
+  const left = Math.max(4, box.left - PAD)
+  const right = Math.min(vw - 4, box.right + PAD)
+  const bottom = Math.min(vh - 4, box.bottom + PAD)
+  return {
+    el,
+    top,
+    left,
+    right,
+    bottom,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  }
+}
+
+function holePath(r) {
+  return `M${r.left} ${r.top} H${r.right} V${r.bottom} H${r.left} Z`
+}
+
+export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
+  const step = currentTourStep(tour, ctx)
   const [rect, setRect] = useState(null)
+  const [secondaryRect, setSecondaryRect] = useState(null)
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 390,
     height: typeof window !== 'undefined' ? window.innerHeight : 844,
@@ -28,9 +54,13 @@ export function SpotlightTour({ tour, onAdvance, onClose }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [step, onClose])
 
+  const targetSelector = step?.target ?? null
+  const secondarySelector = step?.secondaryTarget ?? null
+  const stepId = step?.id ?? null
+
   // Track highlighted target geometry + auto-skip if target never mounts (never traps user)
   useLayoutEffect(() => {
-    if (!step) return
+    if (!targetSelector) return
     let missingTimer = null
     let frame = null
 
@@ -38,32 +68,33 @@ export function SpotlightTour({ tour, onAdvance, onClose }) {
       const vw = window.visualViewport?.width ?? window.innerWidth
       const vh = window.visualViewport?.height ?? window.innerHeight
       setViewport({ width: Math.round(vw), height: Math.round(vh) })
-      const el = document.querySelector(step.target)
-      if (!el) {
+      const primary = measureSelector(targetSelector, vw, vh)
+      const secondary = measureSelector(secondarySelector, vw, vh)
+      setSecondaryRect(secondary ? {
+        top: secondary.top,
+        left: secondary.left,
+        right: secondary.right,
+        bottom: secondary.bottom,
+        width: secondary.width,
+        height: secondary.height,
+      } : null)
+      if (!primary) {
         setRect(null)
         return false
       }
-      const box = el.getBoundingClientRect()
-      if (box.width === 0 && box.height === 0) {
-        setRect(null)
-        return false
-      }
-      const top = Math.max(4, box.top - PAD)
-      const left = Math.max(4, box.left - PAD)
-      const right = Math.min(vw - 4, box.right + PAD)
-      const bottom = Math.min(vh - 4, box.bottom + PAD)
       setRect({
-        top,
-        left,
-        right,
-        bottom,
-        width: Math.max(0, right - left),
-        height: Math.max(0, bottom - top),
+        top: primary.top,
+        left: primary.left,
+        right: primary.right,
+        bottom: primary.bottom,
+        width: primary.width,
+        height: primary.height,
       })
       return true
     }
 
-    const el = document.querySelector(step.target)
+    const el = document.querySelector(targetSelector)
+    const secondaryEl = secondarySelector ? document.querySelector(secondarySelector) : null
     if (el) {
       const box = el.getBoundingClientRect()
       if (box.top < 12 || box.bottom > window.innerHeight - 12) {
@@ -86,6 +117,7 @@ export function SpotlightTour({ tour, onAdvance, onClose }) {
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     if (ro && el) ro.observe(el)
+    if (ro && secondaryEl) ro.observe(secondaryEl)
     if (ro) ro.observe(document.documentElement)
 
     window.addEventListener('scroll', schedule, true)
@@ -102,14 +134,14 @@ export function SpotlightTour({ tour, onAdvance, onClose }) {
       window.visualViewport?.removeEventListener('resize', schedule)
       window.visualViewport?.removeEventListener('scroll', schedule)
     }
-  }, [step, onAdvance])
+  }, [stepId, targetSelector, secondarySelector, onAdvance])
 
   useLayoutEffect(() => {
     const el = popoverRef.current
     if (!el) return
     const h = Math.round(el.getBoundingClientRect().height)
     if (h > 0 && Math.abs(h - popoverHeight) > 4) setPopoverHeight(h)
-  }, [step, rect, popoverHeight])
+  }, [stepId, targetSelector, rect, popoverHeight])
 
   if (!step) return null
 
@@ -123,9 +155,35 @@ export function SpotlightTour({ tour, onAdvance, onClose }) {
     event.stopPropagation()
   }
 
+  const dualMaskPath = rect && secondaryRect
+    ? `M0 0 H${viewport.width} V${viewport.height} H0 Z ${holePath(rect)} ${holePath(secondaryRect)}`
+    : null
+
   return (
-    <div className="tour-layer" data-testid="editor-spotlight-tour">
-      {rect ? (
+    <div className="tour-layer" data-testid="editor-spotlight-tour" data-tour-step={step.id} data-tour-target={step.target}>
+      {rect && secondaryRect ? (
+        <>
+          <svg
+            className="tour-mask-svg"
+            viewBox={`0 0 ${viewport.width} ${viewport.height}`}
+            width={viewport.width}
+            height={viewport.height}
+            aria-hidden="true"
+          >
+            <path className="tour-mask" fillRule="evenodd" d={dualMaskPath} onClick={blockClick}/>
+          </svg>
+          <div
+            className="tour-ring is-secondary"
+            aria-hidden="true"
+            style={{ top: secondaryRect.top, left: secondaryRect.left, width: secondaryRect.width, height: secondaryRect.height }}
+          />
+          <div
+            className="tour-ring"
+            aria-hidden="true"
+            style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }}
+          />
+        </>
+      ) : rect ? (
         <>
           <div className="tour-mask" style={{ top: 0, left: 0, right: 0, height: rect.top }} onClick={blockClick}/>
           <div className="tour-mask" style={{ top: rect.top, left: 0, width: rect.left, height: rect.height }} onClick={blockClick}/>

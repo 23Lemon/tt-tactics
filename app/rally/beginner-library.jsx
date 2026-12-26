@@ -16,13 +16,11 @@ import {
 import { SERVES, handName, playerHand, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondLanding } from '../../lib/table-tennis/physics.mjs'
+import { clipRebound, flightInsets } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 import { draftOrigin, draftShots } from './rally-diagram.jsx'
-import { actorAt, getAnalysis } from './rally-domain.mjs'
-import {
-  getLibraryStepView,
-  previewDraftForLibraryCard,
-} from './beginner-library.mjs'
+import { actorAt } from './rally-domain.mjs'
+import { getLibraryStepView } from './beginner-library.mjs'
 import './beginner-library.css'
 
 const roleName = actor => actor === 'me' ? '我方' : '对手'
@@ -68,7 +66,7 @@ function LibraryCardCourt({ draft, results, activeIndex, playback = null, overvi
       <RallyCourt
         hands={draft}
         shots={shots}
-        active={activeIndex}
+        active={overview ? -1 : activeIndex}
         origin={draftOrigin(draft)}
         tracks={tracks}
         rebound={rebound}
@@ -141,7 +139,10 @@ function CompletionView({
     const tracks = previewResults.map(ball => pathOf(ball?.points))
     const last = previewResults.at(-1)
     const next = last?.valid ? secondLanding(last) : null
-    const rebound = pathOf(next?.states)
+    const rawRebound = pathOf(next?.states)
+    const rebound = rawRebound?.length
+      ? clipRebound(rawRebound, flightInsets([], false)).points
+      : null
     const points = [...tracks.flatMap(t => t || []), ...(rebound || [])]
     if (!points.length) return
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
@@ -157,10 +158,7 @@ function CompletionView({
   }, [previewResults])
 
   const lastIndex = Math.max(0, previewDraft.steps.length - 1)
-  const isLastTutorial = Boolean(tutorialInfo?.active && tutorialInfo.current >= tutorialInfo.total)
-  const discardLabel = tutorialInfo?.active
-    ? (isLastTutorial ? '放弃，进入套路库' : '放弃，下一球')
-    : '放弃重选'
+  const discardLabel = tutorialInfo?.active ? '放弃，进入套路库' : '放弃重选'
 
   return (
     <section className="blib-complete" aria-label="完整套路卡" data-testid="blib-complete">
@@ -273,6 +271,7 @@ export default function BeginnerLibrary({
 }) {
   const view = useMemo(() => getLibraryStepView(state, preferences), [state, preferences])
   const {
+    state: safeState,
     totalSteps,
     isDone,
     families,
@@ -283,14 +282,19 @@ export default function BeginnerLibrary({
     previewIndex,
     activeCard,
     previewDraft,
+    previewResults,
     emptyKind,
     emptyReason,
   } = view
 
   const pointerStartRef = useRef(null)
+  const suppressClickRef = useRef(false)
+  const suppressTimerRef = useRef(null)
   const deckRef = useRef(null)
 
-  const stepIndex = isDone ? totalSteps - 1 : state.step
+  useEffect(() => () => clearTimeout(suppressTimerRef.current), [])
+
+  const stepIndex = isDone ? totalSteps - 1 : safeState.step
   const canPrev = !isDone && previewIndex > 0
   const canNext = !isDone && previewIndex < cards.length - 1
 
@@ -317,23 +321,43 @@ export default function BeginnerLibrary({
     }
   }, [isDone, cards.length, goPrev, goNext, activeCard, onConfirmCard])
 
-  // Touch / pointer swipe handlers on card stage
+  // Touch / pen swipe handlers on card stage (never hijacks mouse text selection or double-fires child buttons)
   const handlePointerDown = useCallback(event => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return
-    pointerStartRef.current = { x: event.clientX, y: event.clientY, time: Date.now() }
+    if (event.pointerType === 'mouse') return
+    if (pointerStartRef.current !== null) return
+    clearTimeout(suppressTimerRef.current)
+    suppressClickRef.current = false
+    pointerStartRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
   }, [])
 
   const handlePointerUp = useCallback(event => {
     const start = pointerStartRef.current
+    if (!start || start.id !== event.pointerId) return
     pointerStartRef.current = null
-    if (!start) return
     const dx = event.clientX - start.x
     const dy = event.clientY - start.y
     if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      suppressClickRef.current = true
+      clearTimeout(suppressTimerRef.current)
+      suppressTimerRef.current = setTimeout(() => { suppressClickRef.current = false }, 400)
       if (dx < 0) goNext()
       else goPrev()
     }
   }, [goNext, goPrev])
+
+  const handlePointerCancel = useCallback(event => {
+    if (pointerStartRef.current && pointerStartRef.current.id === event.pointerId) {
+      pointerStartRef.current = null
+    }
+  }, [])
+
+  const handleClickCapture = useCallback(event => {
+    if (!suppressClickRef.current) return
+    suppressClickRef.current = false
+    clearTimeout(suppressTimerRef.current)
+    event.preventDefault()
+    event.stopPropagation()
+  }, [])
 
   // Precompute neighbor peek card labels for wide screens (windowed, no unnecessary SVG mount)
   const prevCard = canPrev ? cards[previewIndex - 1] : null
@@ -341,19 +365,12 @@ export default function BeginnerLibrary({
 
   const confirmButtonLabel = useMemo(() => {
     if (!activeCard) return '选定'
-    if (state.step === 0) {
-      return state.mode === 'serve' ? '选这板发球，看对手接发' : '选对方发球，看我怎么接'
+    if (safeState.step === 0) {
+      return safeState.mode === 'serve' ? '选这板发球，看对手接发' : '选对方发球，看我怎么接'
     }
-    if (state.step === totalSteps - 1) return '选定并查看完整套路'
+    if (safeState.step === totalSteps - 1) return '选定并查看完整套路'
     return '选这一板，进入下一步'
-  }, [activeCard, state.step, state.mode, totalSteps])
-
-  // Cache preview drafts for windowed court rendering (active only; neighbors use lightweight cards)
-  const activePreviewDraft = useMemo(() => {
-    if (!activeCard) return previewDraft
-    return previewDraftForLibraryCard(view.state, activeCard)
-  }, [view.state, activeCard, previewDraft])
-  const activePreviewResults = useMemo(() => getAnalysis(activePreviewDraft), [activePreviewDraft])
+  }, [activeCard, safeState.step, safeState.mode, totalSteps])
 
   return (
     <div className="blib-shell" data-testid="beginner-library">
@@ -362,10 +379,10 @@ export default function BeginnerLibrary({
           <div className="blib-tutorial-copy">
             <span className="blib-tutorial-tag">
               <Sparkles size={13} aria-hidden="true"/>
-              实操教程 {tutorialInfo.current} / {tutorialInfo.total}
+              实操教程 · {tutorialInfo.total} 选 1
             </span>
             <span className="blib-tutorial-desc">
-              先走一遍典型球路，完成后可保存到我的笔记或直接放弃
+              任选 1 组典型球路走完体验，保存或放弃即进入套路库
             </span>
           </div>
           <button
@@ -420,19 +437,19 @@ export default function BeginnerLibrary({
           isSaved={isSaved}
         />
       ) : (
-        <section className="blib-step-section" aria-label={`第 ${state.step + 1} 步：${heading.title}`}>
+        <section className="blib-step-section" aria-label={`第 ${safeState.step + 1} 步：${heading.title}`}>
           <header className="blib-step-head">
             <div className="blib-step-title-row">
-              <span className="blib-step-badge">0{state.step + 1} / 0{totalSteps}</span>
+              <span className="blib-step-badge">0{safeState.step + 1} / 0{totalSteps}</span>
               <h1 className="blib-heading">{heading.title}</h1>
             </div>
             <p className="blib-prompt">{heading.prompt}</p>
           </header>
 
-          {state.step === 0 && !tutorialInfo?.active && (
+          {safeState.step === 0 && !tutorialInfo?.active && (
             <div className="blib-family-tabs" role="tablist" aria-label="发球手法分类" data-testid="blib-family-tabs">
               {families.map(fam => {
-                const selected = fam === view.state.family
+                const selected = fam === safeState.family
                 return (
                   <button
                     key={fam}
@@ -459,8 +476,8 @@ export default function BeginnerLibrary({
                     恢复全部接法
                   </button>
                 )}
-                {state.step > 0 && (
-                  <button type="button" className="rally-button" onClick={() => onRewindStep(state.step - 1)}>
+                {safeState.step > 0 && (
+                  <button type="button" className="rally-button" onClick={() => onRewindStep(safeState.step - 1)}>
                     <ArrowLeft size={14} aria-hidden="true"/>返回上一步
                   </button>
                 )}
@@ -484,6 +501,8 @@ export default function BeginnerLibrary({
                 onKeyDown={handleDeckKeyDown}
                 onPointerDown={handlePointerDown}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerCancel}
+                onClickCapture={handleClickCapture}
               >
                 {cards.length > 1 && (
                   <button
@@ -516,8 +535,8 @@ export default function BeginnerLibrary({
                   aria-live="polite"
                 >
                   <LibraryCardCourt
-                    draft={activePreviewDraft}
-                    results={activePreviewResults}
+                    draft={previewDraft}
+                    results={previewResults}
                     activeIndex={stepIndex}
                   />
                   <div className="blib-card-info">
@@ -575,7 +594,11 @@ export default function BeginnerLibrary({
                     >
                       <span className="blib-choice-pill-idx">{idx + 1}</span>
                       <span className="blib-choice-pill-text">
-                        {card.kind === 'serve' ? `${card.spinLabel}·${card.zoneLabel}` : card.title}
+                        {card.kind === 'serve'
+                          ? (tutorialInfo?.active
+                              ? `${card.family === 'plain' ? card.spinLabel : `${card.familyName}${card.spinLabel}`}·${card.zoneLabel}`
+                              : `${card.spinLabel}·${card.zoneLabel}`)
+                          : card.title}
                       </span>
                     </button>
                   ))}
@@ -583,12 +606,12 @@ export default function BeginnerLibrary({
               )}
 
               <div className="blib-action-bar">
-                {state.step > 0 && (
+                {safeState.step > 0 && (
                   <button
                     type="button"
                     className="rally-button blib-back-btn"
                     data-testid="blib-back-btn"
-                    onClick={() => onRewindStep(state.step - 1)}
+                    onClick={() => onRewindStep(safeState.step - 1)}
                   >
                     <ArrowLeft size={15} aria-hidden="true"/>
                     <span>上一步</span>

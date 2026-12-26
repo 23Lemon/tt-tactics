@@ -31,6 +31,7 @@ import { BEGINNER_RUBBER_OPTIONS } from '../../lib/table-tennis/beginner-serves.
 import BeginnerLibrary from './beginner-library.jsx'
 import {
   advanceLibraryTutorial,
+  applyMyDefaultsToLibraryState,
   confirmLibraryCard,
   createLibraryState,
   resetLibraryRoute,
@@ -651,8 +652,10 @@ export default function RallyWorkbench({
   startupPreference,
   startupNotebookReady = true,
   suppressDefaultNotebook = false,
+  suppressAutoTour,
   onStartupNotebookHandled,
 }) {
+  const blockAutoTour = suppressAutoTour ?? suppressDefaultNotebook
   // Pages and the standalone app mount in the browser. Site must first hydrate
   // the server's blank view, then read account and pending sign-in drafts.
   const resolvedStartupPref = useMemo(
@@ -876,9 +879,15 @@ export default function RallyWorkbench({
         pending = signIn.readDraft(restored)
         if (pending) pendingSignInStartupRef.current = true
         if (pending?.example) {
+          const fromLibrary = pending.source === 'library'
           setExampleSession({
-            title: '示例套路',
-            origin: { mode: resume || 'serve', entry: resume ? null : entry },
+            title: fromLibrary ? '新手套路库线路' : '示例套路',
+            isLibrarySignIn: fromLibrary,
+            origin: {
+              mode: resume || 'serve',
+              entry: resume ? null : entry,
+              ...(fromLibrary ? { viewMode: 'library' } : {}),
+            },
             draft: pending.draft,
           })
           setMode(pending.draft.mode)
@@ -992,17 +1001,7 @@ export default function RallyWorkbench({
       return changed ? next : old
     })
     if (!manualLibraryEditRef.current) {
-      setLibraryState(prev => {
-        if (prev.step !== 0 || prev.selectedCards.length > 0) return prev
-        const nextRubbers = mergeDefaultRubbersForMe(prev.rubbers, myDefaults.rubbers) ?? prev.rubbers
-        return createLibraryState({
-          mode: prev.mode,
-          myHand: myDefaults.myHand,
-          hand: prev.hand,
-          rubbers: nextRubbers,
-          startTutorial: Boolean(prev.tutorial?.active),
-        })
-      })
+      setLibraryState(prev => applyMyDefaultsToLibraryState(prev, myDefaults))
     }
   }, [draftStorageReady, preferences.loaded, myDefaults])
 
@@ -1012,6 +1011,7 @@ export default function RallyWorkbench({
     const snap = tourSandboxRef.current
     if (snap) {
       tourSandboxRef.current = null
+      if (snap.manualPlayerEdit) manualPlayerEditRef.current = { ...snap.manualPlayerEdit }
       setExampleSession(snap.exampleSession ?? null)
       setPendingFinal(snap.pendingFinal ?? null)
       setUndoSnapshot(snap.undoSnapshot ?? null)
@@ -1027,11 +1027,15 @@ export default function RallyWorkbench({
   useEffect(() => {
     if (viewMode !== 'library' || !draftStorageReady || !startupNotebookReady) return
     if (libraryAutoTutCheckedRef.current) return
-    if (suppressDefaultNotebook || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
+    if (blockAutoTour || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
     if (manager || dialog || signInDraft || replaceMode || libraryHandoffPending) return
-    libraryAutoTutCheckedRef.current = true
-    if (libTutorialPref.read()) return
+    if (libTutorialPref.read()) {
+      libraryAutoTutCheckedRef.current = true
+      return
+    }
     const frame = requestAnimationFrame(() => {
+      if (libraryAutoTutCheckedRef.current) return
+      libraryAutoTutCheckedRef.current = true
       setLibraryState(prev => startLibraryTutorial(prev))
     })
     return () => cancelAnimationFrame(frame)
@@ -1039,7 +1043,7 @@ export default function RallyWorkbench({
     viewMode,
     draftStorageReady,
     startupNotebookReady,
-    suppressDefaultNotebook,
+    blockAutoTour,
     manager,
     dialog,
     signInDraft,
@@ -1048,16 +1052,21 @@ export default function RallyWorkbench({
     libTutorialPref,
   ])
 
-  // Auto-start interactive Spotlight Tour ONLY in 自己编 when entering blank landing for the first time
+  // Auto-start interactive Spotlight Tour ONLY in 自己编 when entering clean blank landing for the first time
   useEffect(() => {
     if (viewMode !== 'editor' || !draftStorageReady || !startupNotebookReady) return
     if (editorAutoTourCheckedRef.current || editorTour?.active || tourSandboxRef.current) return
-    if (!entry) return // Never interrupt an existing unsaved draft or opened routine
-    if (suppressDefaultNotebook || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
+    // Never auto-start un-sandboxed tour when any mode already has draft work, an example session, or a returnable entry
+    if (!entry || entry.canReturn || exampleSession || hasDraftWork(drafts.serve) || hasDraftWork(drafts.receive)) return
+    if (blockAutoTour || hasStartupPriorityUrl() || pendingSignInStartupRef.current) return
     if (manager || dialog || signInDraft || replaceMode || libraryHandoffPending) return
-    editorAutoTourCheckedRef.current = true
-    if (editorTourPref.read()) return
+    if (editorTourPref.read()) {
+      editorAutoTourCheckedRef.current = true
+      return
+    }
     const frame = requestAnimationFrame(() => {
+      if (editorAutoTourCheckedRef.current) return
+      editorAutoTourCheckedRef.current = true
       setEditorTour(createEditorTourState({ startAtEntry: true, sandboxed: false }))
     })
     return () => cancelAnimationFrame(frame)
@@ -1067,7 +1076,9 @@ export default function RallyWorkbench({
     startupNotebookReady,
     editorTour,
     entry,
-    suppressDefaultNotebook,
+    exampleSession,
+    drafts,
+    blockAutoTour,
     manager,
     dialog,
     signInDraft,
@@ -1076,19 +1087,24 @@ export default function RallyWorkbench({
     editorTourPref,
   ])
 
+  const editorTourCtx = useMemo(() => ({
+    atEntry: Boolean(entry),
+    setupFamily: draft.setup.family,
+    setupSpin: draft.setup.spin,
+    stepCount: draft.steps.length,
+    serveValid: Boolean(results[0]?.valid),
+    active: draft.active,
+    minimum,
+    activeStepFilled: draft.active >= 0 && Boolean(draft.steps[draft.active]),
+    activeStepValid: draft.active >= 0 && Boolean(results[draft.active]?.valid),
+    aiming: Boolean(aiming),
+    complete: Boolean(status.complete),
+  }), [entry, draft, results, minimum, aiming, status.complete])
+
   // Auto-advance interactive Spotlight Tour steps in 自己编 when user completes real actions
   useEffect(() => {
     if (viewMode !== 'editor' || !editorTour?.active) return
-    const nextTour = autoAdvanceEditorTour(editorTour, {
-      atEntry: Boolean(entry),
-      setupFamily: draft.setup.family,
-      setupSpin: draft.setup.spin,
-      stepCount: draft.steps.length,
-      serveValid: Boolean(results[0]?.valid),
-      active: draft.active,
-      minimum,
-      complete: Boolean(status.complete),
-    })
+    const nextTour = autoAdvanceEditorTour(editorTour, editorTourCtx)
     if (nextTour === editorTour) return
     const frame = requestAnimationFrame(() => {
       if (!nextTour.active) {
@@ -1098,7 +1114,7 @@ export default function RallyWorkbench({
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [viewMode, editorTour, entry, draft, results, minimum, status.complete, closeEditorTour])
+  }, [viewMode, editorTour, editorTourCtx, closeEditorTour])
 
   function finishSignInDraft(useVisitorDraft) {
     if (useVisitorDraft) openSignInDraft(signInDraft)
@@ -1286,7 +1302,12 @@ export default function RallyWorkbench({
     editorAutoTourCheckedRef.current = true
     setDialog(null)
     setManager(null)
-    const needsSandbox = Boolean(!entry && (hasDraftWork(drafts[mode]) || exampleSession))
+    const needsSandbox = Boolean(
+      exampleSession ||
+      entry?.canReturn ||
+      hasDraftWork(drafts.serve) ||
+      hasDraftWork(drafts.receive),
+    )
     if (needsSandbox && !tourSandboxRef.current) {
       tourSandboxRef.current = {
         mode,
@@ -1296,6 +1317,7 @@ export default function RallyWorkbench({
         undoSnapshot,
         servePart,
         serveSettingsOpen,
+        manualPlayerEdit: { ...manualPlayerEditRef.current },
       }
       setExampleSession({
         title: '新手引导体验',
@@ -1373,7 +1395,7 @@ export default function RallyWorkbench({
       setLibraryState(nextLib)
       if (completed) {
         libTutorialPref.write(true)
-        showToast('实操教程已完成，现在可自由挑选 28 种发球套路。')
+        showToast('已结束实操教程，现在可自由挑选套路。')
       }
       return
     }
@@ -1553,13 +1575,9 @@ export default function RallyWorkbench({
         setLibraryState(nextLib)
         if (completed) {
           libTutorialPref.write(true)
-          showToast(`已保存「${item.title}」，实操教程已完成！`, [
+          showToast(`已保存「${item.title}」，已进入新手套路库`, [
             { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
             { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
-          ])
-        } else {
-          showToast(`已保存「${item.title}」，继续下一球教程`, [
-            { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
           ])
         }
       } else {
@@ -1571,12 +1589,16 @@ export default function RallyWorkbench({
       }
       return
     }
+    const wasTourSandbox = Boolean(exampleSession?.isTourSandbox)
     const wasExample = Boolean(exampleSession)
     const empty = createBlankDraft(item.mode)
     const openedFromNotebook = !wasExample && fromNotebook.current[item.mode]
-    if (wasExample) {
+    if (wasTourSandbox) {
+      closeEditorTour(true)
+    } else if (wasExample) {
       exitExample()
     } else {
+      if (editorTour?.active) closeEditorTour(true)
       manualPlayerEditRef.current[item.mode] = false
       manualPlayerEditRef.current.entry = false
       setDrafts(old => ({ ...old, [item.mode]: empty }))
@@ -1838,15 +1860,15 @@ export default function RallyWorkbench({
           onOpenExamples={() => setDialog('examples')}
         />
       </div> : <div className="rally-workspace" ref={workspaceRef}>
-        {exampleSession && <div className="rally-example-banner" role="region" aria-label={exampleSession.isTourSandbox ? '引导体验提示' : '示例体验提示'}>
+        {exampleSession && <div className="rally-example-banner" role="region" aria-label={exampleSession.isTourSandbox ? '引导体验提示' : exampleSession.isLibrarySignIn ? '新手套路库登录续存提示' : '示例体验提示'}>
           <div className="rally-example-banner-text">
-            <span className="rally-example-badge">{exampleSession.isTourSandbox ? '引导体验' : '示例体验'}</span>
+            <span className="rally-example-badge">{exampleSession.isTourSandbox ? '引导体验' : exampleSession.isLibrarySignIn ? '新手套路库' : '示例体验'}</span>
             <strong>{exampleSession.title}</strong>
-            <span className="rally-example-hint">{exampleSession.isTourSandbox ? '退出引导后自动恢复你原来的草稿' : '可自由修改试玩，不影响你的草稿'}</span>
+            <span className="rally-example-hint">{exampleSession.isTourSandbox ? '退出引导后自动恢复你原来的草稿' : exampleSession.isLibrarySignIn ? '登录后可继续保存，不影响你已有的编辑草稿' : '可自由修改试玩，不影响你的草稿'}</span>
           </div>
           <div className="rally-example-banner-actions">
-            {!exampleSession.isTourSandbox && <button type="button" className="rally-link-button" onClick={() => setDialog('examples')}>换个示例</button>}
-            <button type="button" className="rally-example-exit" onClick={exampleSession.isTourSandbox ? () => closeEditorTour(true) : exitExample}>{exampleSession.isTourSandbox ? '退出引导' : '退出示例'}</button>
+            {!exampleSession.isTourSandbox && !exampleSession.isLibrarySignIn && <button type="button" className="rally-link-button" onClick={() => setDialog('examples')}>换个示例</button>}
+            <button type="button" className="rally-example-exit" onClick={exampleSession.isTourSandbox ? () => closeEditorTour(true) : exitExample}>{exampleSession.isTourSandbox ? '退出引导' : exampleSession.isLibrarySignIn ? '返回套路库' : '退出示例'}</button>
           </div>
         </div>}
 
@@ -2012,7 +2034,7 @@ export default function RallyWorkbench({
           </footer>
 
           <div ref={footer} hidden={!aiming && draft.active >= 0 && !status.ready} className="rally-bottom-bar" role="region" aria-label="当前板操作">
-            {aiming ? <div className="rally-bottom-bar-inner" data-tour="editor-final">
+            {aiming ? <div className="rally-bottom-bar-inner" data-tour="editor-final-confirm">
               <button type="button" className="rally-button" onClick={() => { setPendingFinal(null); setToast(null) }}>取消预览</button>
               <button type="button" className="rally-button primary rally-grow" disabled={!editingStatus.complete} onClick={confirmPreview}>
                 {pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
@@ -2056,7 +2078,11 @@ export default function RallyWorkbench({
         defaultNotebook={defaultNotebook}
         defaultNotebookError={defaultNotebookError}
         onToggleDefaultNotebook={toggleDefaultNotebook}
-        onBeforeSignIn={() => signIn.rememberDraft({ ...activeSaveDraft, example: Boolean(exampleSession || librarySavePending) })}
+        onBeforeSignIn={() => signIn.rememberDraft({
+          ...activeSaveDraft,
+          example: Boolean(exampleSession || librarySavePending),
+          ...(librarySavePending ? { source: 'library' } : exampleSession ? { source: 'example' } : {}),
+        })}
         onClose={() => { setManager(null); setManagerTarget(null); setLibrarySavePending(null) }}
         draftToSave={activeSaveDraft}
         savedRoute={librarySavePending ? 0 : draft.routeIndex}
@@ -2127,6 +2153,7 @@ export default function RallyWorkbench({
     {!inLibrary && editorTour?.active && !dialog && !manager && !signInDraft && !replaceMode && (
       <SpotlightTour
         tour={editorTour}
+        ctx={editorTourCtx}
         onAdvance={() => setEditorTour(prev => {
           const next = advanceEditorTour(prev)
           if (!next?.active) {
