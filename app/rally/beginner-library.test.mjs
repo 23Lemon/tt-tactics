@@ -40,7 +40,7 @@ import {
 } from './rally-domain.mjs'
 import { exportRoutine, importRoutine } from '../../lib/table-tennis/sharing.mjs'
 
-test('新手套路库完整闭环：发球/接发、预览、选定、回退改选、保存分享重开往返与继续自编', () => {
+test('套路库完整闭环：发球/接发、预览、选定、回退改选、保存分享重开往返与继续自编', () => {
   // 1. Serve mode (3 steps) with 正手碰 (plainnf) -> save -> share -> reimport -> reopen in editor
   let st = createLibraryState({ mode: 'serve', myHand: 'right', hand: 'right' })
   st = selectLibraryFamily(st, 'plain')
@@ -65,8 +65,9 @@ test('新手套路库完整闭环：发球/接发、预览、选定、回退改�
   assert.equal(st.draft.steps.length, 1)
   v1 = getLibraryStepView(st)
   assert.equal(v1.cards[1].title, '正手搓 → 中间长')
-  st = confirmLibraryCard(st, v1.cards[1])
+  st = confirmLibraryCard(setLibraryPreview(st, 1), v1.cards[1])
   assert.equal(st.step, 2)
+  assert.equal(getLibraryStepView(rewindLibraryStep(st, 1)).activeCard.id, v1.cards[1].id)
 
   // Rewind again back to 正手碰 and finish to 'done'
   st = rewindLibraryStep(st, 1)
@@ -380,4 +381,64 @@ test('个人默认偏好异步加载或切标签页刷新不重置第 1 步发�
   assert.equal(updatedBrowse.rubbers.me.bh, 'raw')
   assert.equal(updatedBrowse.family, 'hook')
   assert.equal(updatedBrowse.previewIndex, 3)
+})
+
+test('生胶搓回弱下旋的反手拉简名贯穿保存、标题、分享和重载，继续自编仍保留原技术', async () => {
+  const { suggestRoutineTitle } = await import('./route-structure.mjs')
+  const { buildRoutineCard } = await import('../../lib/table-tennis/routine-card.mjs')
+  let state = updateLibraryRubber(createLibraryState({ startTutorial: true }), 'opponent', 'bh', 'raw')
+  for (const name of ['顺旋 · 左侧下旋', '反手搓', '反手拉']) {
+    const { activeCard } = getLibraryStepView(state)
+    assert.equal(activeCard.name, name)
+    state = confirmLibraryCard(state, activeCard)
+  }
+  const saved = toLibrarySaveDraft(state)
+  const title = suggestRoutineTitle(saved)
+  assert.match(title, /反手搓→反手拉$/)
+  const record = { ...saved, title, status: 'practice', category: '', note: '' }
+  const imported = importRoutine(exportRoutine(record))
+  assert.equal(buildRoutineCard(imported).rows[2].technique, '反手拉')
+  const restored = fromRoutine(imported)
+  assert.equal(restored.steps[2].label, '反手拉')
+  assert.equal(restored.steps[2].tech, 'bhHighUnder')
+  assert.equal(getStatus(restored).complete, true)
+  assert.equal(toEditorHandoffDraft(state).steps[2].label, undefined)
+})
+
+test('长胶实际旋转决定发球卡及接发提示，转不转分类不重复拼入球名', async () => {
+  const { shotName } = await import('../../lib/table-tennis/catalog.mjs')
+  const plain = selectLibraryFamily(createLibraryState({ mode: 'receive' }), 'plain')
+  const dead = getLibraryStepView(plain).cards.find(card => card.key === 'plainnf')
+  assert.equal(dead.shortTitle, '不转')
+  assert.equal(shotName(dead.shot, 'opponent', plain), '不转')
+  const long = updateLibraryRubber(plain, 'opponent', 'fh', 'longOx')
+  for (const [key, spin] of [['plaindf', '近似不转'], ['plainnf', '弱上旋'], ['topspinab', '上旋']]) {
+    const state = selectLibraryFamily(long, key.startsWith('plain') ? 'plain' : 'topspin')
+    const serve = getLibraryStepView(state).cards.find(card => card.key === key)
+    assert.equal(serve.spinLabel, spin)
+    const replies = getLibraryStepView(confirmLibraryCard(state, serve)).cards
+    assert.ok(replies.length)
+    for (const card of replies) {
+      if (spin.includes('上旋')) assert.doesNotMatch(card.tip, /不转/)
+      if (spin === '近似不转') assert.match(card.tip, /近似不转/)
+    }
+  }
+})
+
+test('长胶拱刮和借力挡提示匹配当前动作', async () => {
+  const { buildCoachTip } = await import('../../lib/table-tennis/beginner-policy.mjs')
+  for (const incoming of [
+    { tech: 'bhPushControl', short: true, top: -65 },
+    { tech: 'bhKnock', rubber: 'longOx', top: -92 },
+  ]) {
+    assert.match(buildCoachTip({ tech: 'bhPipPush' }, { incoming }), /拱/)
+    assert.match(buildCoachTip({ tech: 'fhScrape' }, { incoming }), /刮/)
+    assert.match(buildCoachTip({ tech: 'bhPushControl' }, { incoming }), /搓/)
+  }
+  for (const tech of ['bhBlock', 'fhBlock', 'bhSoftBlock', 'fhSoftBlock']) {
+    const incoming = { tech: 'bhBlock', top: 32, rubber: 'raw', pace: 4 }
+    const tip = buildCoachTip({ tech, condition: '来球较慢' }, { incoming })
+    assert.doesNotMatch(tip, /摩擦/)
+    assert.match(tip, /拍形/)
+  }
 })

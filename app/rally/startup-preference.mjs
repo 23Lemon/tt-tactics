@@ -143,7 +143,7 @@ export function createDefaultNotebookPreference(getStorage, getScope) {
 
 /**
  * Device-local persistence for explicit top-level view mode ("library" | "editor").
- * Returns null when unset so startup falls back to "library" (新手套路库) unless
+ * Returns null when unset so startup falls back to "library" (套路库) unless
  * overridden by unsaved editor drafts or higher-priority flows.
  */
 export function createViewModePreference(getStorage, getScope) {

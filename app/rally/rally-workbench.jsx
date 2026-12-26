@@ -33,6 +33,7 @@ import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
   confirmLibraryCard,
+  getLibraryStepView,
   createLibraryState,
   resetLibraryRoute,
   rewindLibraryStep,
@@ -88,6 +89,7 @@ function CourtPlayersBar({ draft, onOpenSettings, tourId }) {
 
 function OverflowMenu({
   inLibrary = false,
+  onHandoff,
   entry,
   hasSteps,
   onGuide,
@@ -136,6 +138,7 @@ function OverflowMenu({
     {open && <div className="rally-overflow-menu" role="menu">
       <button type="button" role="menuitem" onClick={() => run(onGuide)}><BookOpen size={15} aria-hidden="true"/>{inLibrary ? '重做实操教程' : '新手教程'}</button>
       <button type="button" role="menuitem" onClick={() => run(onExamples)}><PlayCircle size={15} aria-hidden="true"/>示例套路</button>
+      {inLibrary && <button type="button" role="menuitem" onClick={() => run(onHandoff)}><Route size={15} aria-hidden="true"/>继续自编</button>}
       {!inLibrary && !entry && <button type="button" role="menuitem" onClick={() => run(onIdeas)}><Compass size={15} aria-hidden="true"/>推荐开局</button>}
       {!inLibrary && !entry && hasSteps && <button type="button" role="menuitem" onClick={() => run(onCourt)}><Route size={15} aria-hidden="true"/>球路详情</button>}
       <button type="button" role="menuitem" onClick={() => run(onPlayers)}><Settings2 size={15} aria-hidden="true"/>双方设置</button>
@@ -881,7 +884,7 @@ export default function RallyWorkbench({
         if (pending?.example) {
           const fromLibrary = pending.source === 'library'
           setExampleSession({
-            title: fromLibrary ? '新手套路库线路' : '示例套路',
+            title: fromLibrary ? '套路库线路' : '示例套路',
             isLibrarySignIn: fromLibrary,
             origin: {
               mode: resume || 'serve',
@@ -1023,7 +1026,7 @@ export default function RallyWorkbench({
     }
   }, [editorTourPref])
 
-  // Auto-start first-time hands-on practical tutorial in 新手套路库 (remembered per scope, skipped on high-priority flows)
+  // Auto-start first-time hands-on practical tutorial in 套路库 (remembered per scope, skipped on high-priority flows)
   useEffect(() => {
     if (viewMode !== 'library' || !draftStorageReady || !startupNotebookReady) return
     if (libraryAutoTutCheckedRef.current) return
@@ -1575,7 +1578,7 @@ export default function RallyWorkbench({
         setLibraryState(nextLib)
         if (completed) {
           libTutorialPref.write(true)
-          showToast(`已保存「${item.title}」，已进入新手套路库`, [
+          showToast(`已保存「${item.title}」，已进入套路库`, [
             { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
             { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
           ])
@@ -1760,27 +1763,35 @@ export default function RallyWorkbench({
   />
 
   const inLibrary = viewMode === 'library'
-  const showSubbar = inLibrary || !entry
-  const subbarMode = inLibrary ? libraryState.mode : mode
+  const showSubbar = !inLibrary && !entry
+  const inPractice = inLibrary && libraryState.tutorial?.active
+  const libraryBack = inLibrary && libraryState.step !== 0
+  const previousBoard = libraryState.step === 'done' ? libraryState.selectedCards.length - 1 : libraryState.step - 1
   const activeSaveDraft = librarySavePending ?? saveDraft
   const playersModalDraft = inLibrary ? libraryState.draft : draft
 
-  return <div className="rally-app">
+  return <div className="rally-app" data-library={inLibrary || undefined}>
     <header className="rally-topbar">
       <div className="rally-topbar-inner">
         <div className="rally-topbar-left">
-          <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>
-          <div className="rally-mode-switch rally-view-switch" role="group" aria-label="切换新手套路库或自己编">
-            <button type="button" data-testid="view-tab-library" aria-pressed={inLibrary} onClick={() => switchViewMode('library', { persist: true })}>新手套路库</button>
+          {libraryBack ? <button className="rally-icon-button" type="button" aria-label="上一步"
+            data-testid="blib-back-btn" onClick={() => setLibraryState(prev => rewindLibraryStep(prev, previousBoard))}>
+            <ArrowLeft size={21} aria-hidden="true"/>
+          </button> : <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>}
+          {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程</strong> :
+          <div className="rally-mode-switch rally-view-switch" role="group" aria-label="切换套路库或自己编">
+            <button type="button" data-testid="view-tab-library" aria-pressed={inLibrary} onClick={() => switchViewMode('library', { persist: true })}>套路库</button>
             <button type="button" data-testid="view-tab-editor" aria-pressed={!inLibrary} onClick={() => switchViewMode('editor', { persist: true })}>自己编</button>
-          </div>
+          </div>}
         </div>
         <div className="rally-topbar-right">
           {topBarRight}
-          <button className="rally-library-button" type="button" onClick={() => openNotebookAt(null)}>
+          {inPractice ? <button className="blib-skip" type="button" data-testid="blib-tutorial-skip" onClick={handleSkipLibraryTutorial}>跳过教程</button> :
+          <button className="rally-library-button" aria-label="我的笔记" type="button" onClick={() => openNotebookAt(null)}>
             <Library size={16} aria-hidden="true"/>我的笔记
-          </button>
+          </button>}
           <OverflowMenu
+            onHandoff={() => handoffLibraryToEditor(getLibraryStepView(libraryState, pickedGroups).activeCard)}
             inLibrary={inLibrary}
             entry={Boolean(entry)}
             hasSteps={Boolean(draft.steps.length)}
@@ -1805,8 +1816,8 @@ export default function RallyWorkbench({
           <button
             type="button"
             data-testid="mode-tab-serve"
-            aria-pressed={subbarMode === 'serve'}
-            onClick={() => inLibrary ? setLibraryState(prev => selectLibraryMode(prev, 'serve')) : switchMode('serve')}
+            aria-pressed={mode === 'serve'}
+            onClick={() => switchMode('serve')}
           >
             <span>我发球</span>
             <small>一三板</small>
@@ -1814,8 +1825,8 @@ export default function RallyWorkbench({
           <button
             type="button"
             data-testid="mode-tab-receive"
-            aria-pressed={subbarMode === 'receive'}
-            onClick={() => inLibrary ? setLibraryState(prev => selectLibraryMode(prev, 'receive')) : switchMode('receive')}
+            aria-pressed={mode === 'receive'}
+            onClick={() => switchMode('receive')}
           >
             <span>我接发</span>
             <small>二四板</small>
@@ -1828,6 +1839,7 @@ export default function RallyWorkbench({
       {inLibrary ? <BeginnerLibrary
         state={libraryState}
         preferences={pickedGroups}
+        onSelectMode={value => setLibraryState(prev => selectLibraryMode(prev, value))}
         onSelectFamily={fam => setLibraryState(prev => selectLibraryFamily(prev, fam))}
         onPreviewIndex={idx => setLibraryState(prev => setLibraryPreview(prev, idx))}
         onConfirmCard={card => setLibraryState(prev => confirmLibraryCard(prev, card))}
@@ -1837,7 +1849,6 @@ export default function RallyWorkbench({
         onSaveRoutine={handleLibrarySave}
         onDiscardRoutine={handleLibraryDiscard}
         onEditInWorkbench={handoffLibraryToEditor}
-        onSkipTutorial={handleSkipLibraryTutorial}
         isSaved={Boolean(libraryState.savedRouteKey)}
       /> : entry ? <div className="rally-landing" data-tour="editor-landing">
         {entry.canReturn && <div className="rally-landing-back">
@@ -1860,9 +1871,9 @@ export default function RallyWorkbench({
           onOpenExamples={() => setDialog('examples')}
         />
       </div> : <div className="rally-workspace" ref={workspaceRef}>
-        {exampleSession && <div className="rally-example-banner" role="region" aria-label={exampleSession.isTourSandbox ? '引导体验提示' : exampleSession.isLibrarySignIn ? '新手套路库登录续存提示' : '示例体验提示'}>
+        {exampleSession && <div className="rally-example-banner" role="region" aria-label={exampleSession.isTourSandbox ? '引导体验提示' : exampleSession.isLibrarySignIn ? '套路库登录续存提示' : '示例体验提示'}>
           <div className="rally-example-banner-text">
-            <span className="rally-example-badge">{exampleSession.isTourSandbox ? '引导体验' : exampleSession.isLibrarySignIn ? '新手套路库' : '示例体验'}</span>
+            <span className="rally-example-badge">{exampleSession.isTourSandbox ? '引导体验' : exampleSession.isLibrarySignIn ? '套路库' : '示例体验'}</span>
             <strong>{exampleSession.title}</strong>
             <span className="rally-example-hint">{exampleSession.isTourSandbox ? '退出引导后自动恢复你原来的草稿' : exampleSession.isLibrarySignIn ? '登录后可继续保存，不影响你已有的编辑草稿' : '可自由修改试玩，不影响你的草稿'}</span>
           </div>
@@ -2094,7 +2105,7 @@ export default function RallyWorkbench({
     </RoutineStorage.Provider>
 
     {libraryHandoffPending && <Modal title="继续自编" close={() => setLibraryHandoffPending(null)}>
-      <p className="rally-muted">「自己编」的该模式已有未保存的草稿。要用新手套路库的当前线路替换吗？</p>
+      <p className="rally-muted">「自己编」的该模式已有未保存的草稿。要用套路库的当前线路替换吗？</p>
       <div className="rally-restart-actions">
         <button className="rally-button" type="button" onClick={() => setLibraryHandoffPending(null)}>保留原草稿</button>
         <button className="rally-button primary" type="button" onClick={() => applyLibraryHandoff(libraryHandoffPending)}>替换并继续自编</button>

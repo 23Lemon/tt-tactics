@@ -392,7 +392,11 @@ test('D 批球台落点引导、板次导航状态、按需教程与隔离示例
   assert.equal(libJsx.includes('previewDraftForLibraryCard'), false)
   assert.equal(libJsx.includes('下一球'), false)
   assert.equal(workbenchJsx.includes('下一球'), false)
-  assert.match(libJsx, /实操教程 · \{tutorialInfo\.total\} 选 1/)
+  assert.match(workbenchJsx, /data-testid="blib-tutorial-skip"/)
+  assert.match(libJsx, /左右滑动，任选一球打完一套/)
+  assert.match(libJsx, /onPointerMove=\{handlePointerMove\}/)
+  assert.match(libJsx, /role="group" aria-label="切换预览"/)
+  assert.match(libJsx, /回到哪一板改选/)
 })
 
 test('品牌图标与标题、新手教程短标签、精简关于推荐及默认进入套路笔记本开关回归检查', async () => {

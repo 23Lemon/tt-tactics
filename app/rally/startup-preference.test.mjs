@@ -169,7 +169,7 @@ test('普通启动与高优先级流程（分享、登录续接、冲突、URL �
   assert.equal(shouldAutoOpenNotebookOnStartup({ enabled: true, currentDialog: 'about' }), false)
 })
 
-test('视图模式（新手套路库/自己编）与双通道教程记忆按三端与账号隔离，未保存草稿优先回自己编', () => {
+test('视图模式（套路库/自己编）与双通道教程记忆按三端与账号隔离，未保存草稿优先回自己编', () => {
   const storage = createMemoryStorage()
   const pagesView = createViewModePreference(() => storage, () => 'pages:/tt-tactics/:guest')
   const webGuestView = createViewModePreference(() => storage, () => 'web:guest')
@@ -179,7 +179,7 @@ test('视图模式（新手套路库/自己编）与双通道教程记忆按三�
   assert.ok(pagesView.key().startsWith(`${VIEW_MODE_KEY_PREFIX}:`))
   assert.equal(pagesView.key(), viewModeStorageKey('pages:/tt-tactics/:guest'))
 
-  // Default view mode when unset & no unsaved draft -> 'library' (新手套路库)
+  // Default view mode when unset & no unsaved draft -> 'library' (套路库)
   assert.equal(resolveInitialViewMode({ storedViewMode: pagesView.read() }), 'library')
   // Unsaved editor draft or pending sign-in draft always wins -> 'editor'
   assert.equal(resolveInitialViewMode({ storedViewMode: 'library', hasUnsavedEditorDraft: true }), 'editor')

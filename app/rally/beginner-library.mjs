@@ -7,6 +7,7 @@ import {
   isServeAllowedForHands,
   normalizeBeginnerRubbers,
 } from '../../lib/table-tennis/beginner-serves.mjs'
+import { STROKES } from '../../lib/table-tennis/catalog.mjs'
 import { evaluateBeginnerBoard } from '../../lib/table-tennis/beginner-policy.mjs'
 import { mergeDefaultRubbersForMe } from '../../lib/table-tennis/preferences.mjs'
 import {
@@ -278,7 +279,7 @@ export function confirmLibraryCard(state, card) {
   const status = getStatus(nextDraft)
   if (status.invalidIndex !== -1) return state
 
-  const nextSelected = [...state.selectedCards.slice(0, state.step), card]
+  const nextSelected = [...state.selectedCards.slice(0, state.step), { ...card, previewIndex: state.previewIndex }]
   const nextStep = state.step + 1
   if (nextStep >= total) {
     return {
@@ -341,7 +342,7 @@ export function rewindLibraryStep(state, targetStep) {
   return {
     ...state,
     step: targetStep,
-    previewIndex: 0,
+    previewIndex: state.selectedCards[targetStep]?.previewIndex ?? 0,
     draft: nextDraft,
     selectedCards: state.selectedCards.slice(0, targetStep),
     savedRouteKey: null,
@@ -515,6 +516,7 @@ function serveCardFromSpec(s) {
     familyName: s.familyName,
     spin: s.spin,
     spinLabel: s.spinLabel,
+    actionLabel: s.family === 'plain' ? s.actionLabel + '动作' : s.familyName,
     zone: s.zone,
     zoneLabel: s.zoneLabel,
     name: s.title,
@@ -664,7 +666,12 @@ export function toLibrarySaveDraft(state) {
     mode: state.mode,
     myHand: state.myHand,
     hand: state.hand,
-    steps: buildRoutineSteps(state.draft),
+    // Only the notebook copy uses teaching names. Editor handoff keeps the exact stroke.
+    steps: buildRoutineSteps(state.draft).map((shot, index) => {
+      const card = state.selectedCards[index]
+      if (!shot.tech || card?.tech !== shot.tech || shot.label || card.name === STROKES[shot.tech].name) return shot
+      return { ...shot, label: card.name }
+    }),
   }
 }
 
