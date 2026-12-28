@@ -146,9 +146,8 @@ function Ticket({ view, card, offset, tone, onPick }) {
   const results = active ? previewResults : [...previewResults.slice(0, state.step), card.outcome ?? card.simBall]
   const [frame, replay] = useReplay(results, false, active)
   const serve = card.kind === 'serve'
-  const familyLabel = card.family === 'plain' ? '发球' : card.familyName
   const caption = serve
-    ? (card.outcome.rubber === 'longOx' ? card.actionLabel + ' · 长胶' : familyLabel)
+    ? card.caption
     : [roleName(actorAt(previewDraft, state.step)), card.effort].filter(Boolean).join(' · ')
   const name = serve ? card.spinLabel : card.name
   return (

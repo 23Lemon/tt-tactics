@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRoutineStorage } from './routine-storage-context.js'
 import { ArrowLeft, Folder, ChevronRight, Image as ImageIcon, Share2, Trash2 } from 'lucide-react'
-import { MAX_ROUTINE_TITLE_LENGTH, STROKES, patternKey, pointZone, routineRoutes, shotActor, shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { MAX_ROUTINE_TITLE_LENGTH, STROKES, patternKey, pointZone, routineRoutes, shotActor, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import { lastOpponentReplyIndex, maxObservedShots, resolveReviewRouteMatch, reviewCountTarget } from '../../lib/table-tennis/round-review.mjs'
 import { describeCurrentRoute, fromRoutine, receiverAt, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './rally-domain.mjs'
 import { buildPracticeEntries, createPracticeSlots, markSlotVisited, reconcilePracticeSlots, setSlotReplay, setSlotReplayById, swapPracticeSlots } from './practice-slots.mjs'
@@ -54,7 +55,7 @@ export function NotebookMenu({ label, children }) {
   )
 }
 
-const describeShot = (item, shot, index) => shotName(shot, shotActor(item.mode, index), item)
+const describeShot = (item, shot, index) => shotDisplayName(shot, shotActor(item.mode, index), item)
 
 export function formatRoutineHeadline(item) {
   const routes = routineRoutes(item.steps)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { MAX_ROUTINE_TITLE_LENGTH, playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { shotDisplayName } from "../../lib/table-tennis/serve-display.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
 import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
@@ -22,7 +23,12 @@ const statuses = { practice: "想练", using: "在用" }
 const searchTextByRecord = new WeakMap()
 function routineSearchText(item) {
   if (searchTextByRecord.has(item)) return searchTextByRecord.get(item)
-  const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => `${shotName(step, shotActor(item.mode, index), item)} ${zoneName(step.zone)}`))
+  const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => {
+    const actor = shotActor(item.mode, index)
+    const display = shotDisplayName(step, actor, item)
+    const raw = shotName(step, actor, item)
+    return `${display} ${raw === display ? "" : raw} ${zoneName(step.zone)}`
+  }))
   const text = [item.title, item.note, item.category, ...shots].join(" ").toLocaleLowerCase()
   searchTextByRecord.set(item, text)
   return text
@@ -101,7 +107,7 @@ function RouteSummary({ item, onRoute }) {
   return <><ol className="routine-route-summary" aria-label="套路线路">{steps.map((step, index) => {
     const actor = shotActor(item.mode, index)
     return <li key={index} className={actor === "me" ? "routine-my-shot" : "routine-opponent-shot"}>
-      <span className="routine-step-number">{index + 1}</span><span><strong>{shotName(step, actor, item)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"} · {zoneName(step.zone)}</small></span>
+      <span className="routine-step-number">{index + 1}</span><span><strong>{shotDisplayName(step, actor, item)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"} · {zoneName(step.zone)}</small></span>
     </li>
   })}</ol>{routes.length > 1 && <div className="routine-branch-section">
     <p className="routine-muted">{countInfo.label}</p>

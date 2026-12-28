@@ -442,3 +442,108 @@ test('长胶拱刮和借力挡提示匹配当前动作', async () => {
     assert.match(tip, /拍形/)
   }
 })
+
+test('长胶发球动作与实际旋转在球卡、汇总、保存名称、笔记重开、分享卡与继续自编中全程一致且不改底层ID', async () => {
+  const { suggestRoutineTitle } = await import('./route-structure.mjs')
+  const { buildRoutineCard, routineCardTitle } = await import('../../lib/table-tennis/routine-card.mjs')
+  const { describeServeDisplay, shotDisplayName } = await import('../../lib/table-tennis/serve-display.mjs')
+  const { serveShot } = await import('../../lib/table-tennis/catalog.mjs')
+
+  // 1. 我发球 + 我方正手长胶: plaindf (下旋动作 -> 近似不转), plainnf (不转动作 -> 弱上旋), pendulumuf (侧下动作 -> 左/右侧旋)
+  for (const [myHand, family, key, expectedCaption, expectedSpin, expectedDisplay, expectedBrief, expectedCardTech, expectedCardQualifier] of [
+    ['right', 'plain', 'plaindf', '下旋动作 · 长胶', '近似不转', '近似不转（下旋动作）', '近似不转（下旋动作）发正手短', '近似不转', '下旋动作'],
+    ['right', 'plain', 'plainnf', '不转动作 · 长胶', '弱上旋', '弱上旋（不转动作）', '弱上旋（不转动作）发正手短', '弱上旋', '不转动作'],
+    ['right', 'pendulum', 'pendulumuf', '顺旋侧下动作 · 长胶', '左侧旋', '顺旋 左侧旋（侧下动作）', '顺旋左侧旋（侧下动作）发正手短', '顺旋左侧旋', '侧下动作'],
+    ['left', 'pendulum', 'pendulumuf', '顺旋侧下动作 · 长胶', '右侧旋', '顺旋 右侧旋（侧下动作）', '顺旋右侧旋（侧下动作）发正手短', '顺旋右侧旋', '侧下动作'],
+  ]) {
+    let st = createLibraryState({ mode: 'serve', myHand, hand: 'right', rubbers: { me: { fh: 'longOx' } } })
+    st = selectLibraryFamily(st, family)
+    const v0 = getLibraryStepView(st)
+    const card = v0.cards.find(c => c.key === key)
+    assert.ok(card, `${myHand}|${key} should exist`)
+    assert.equal(card.caption, expectedCaption)
+    assert.equal(card.spinLabel, expectedSpin)
+    assert.equal(card.title, `${family === 'plain' ? expectedDisplay : expectedDisplay.replace(' ', ' · ')} → 正手短`)
+
+    // Walk full 3-board route
+    st = confirmLibraryCard(st, card)
+    st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
+    st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
+    assert.equal(st.step, 'done')
+
+    // Save payload -> default title, share card, JSON roundtrip, notebook reopen, custom title protection
+    const saved = toLibrarySaveDraft(st)
+    assert.equal(saved.steps[0].family, family)
+    assert.equal(saved.steps[0].spin, card.spin)
+    const autoTitle = suggestRoutineTitle(saved)
+    assert.ok(autoTitle.startsWith(`${expectedBrief} · `), `expected "${autoTitle}" to start with "${expectedBrief} · "`)
+    assert.equal(routineCardTitle('serve', saved.steps[0], '', saved), expectedBrief)
+    assert.equal(routineCardTitle('serve', saved.steps[0], '我的长胶发球', saved), '我的长胶发球')
+
+    const record = { ...saved, title: autoTitle, status: 'practice', category: '', note: '' }
+    const shareCard = buildRoutineCard(record)
+    assert.equal(shareCard.rows[0].technique, expectedCardTech)
+    assert.equal(shareCard.rows[0].target, `${expectedCardQualifier} · 对手正手短`)
+
+    const customCard = buildRoutineCard({ ...record, title: '我的长胶发球' })
+    assert.equal(customCard.title, '我的长胶发球')
+
+    const imported = importRoutine(exportRoutine(record))
+    const reopened = fromRoutine(imported)
+    assert.equal(reopened.steps[0].family, family)
+    assert.equal(reopened.steps[0].spin, card.spin)
+    assert.equal(shotDisplayName(reopened.steps[0], 'me', reopened), expectedDisplay)
+    assert.equal(getStatus(reopened).complete, true)
+
+    // Handoff to 自己编 keeps real action IDs and distinguishes action vs actual result
+    const handoff = toEditorHandoffDraft(st)
+    assert.equal(handoff.steps[0].family, family)
+    assert.equal(handoff.steps[0].spin, card.spin)
+    const editorInfo = describeServeDisplay(handoff.steps[0], 'me', handoff)
+    assert.equal(editorInfo.differs, true)
+    assert.equal(editorInfo.displayName, expectedDisplay)
+    assert.match(editorInfo.editorNote, new RegExp(expectedSpin))
+  }
+
+  // 2. 我接发 + 对手正手长胶: plaindf (下旋动作 -> 近似不转) & plainnf (不转动作 -> 弱上旋)
+  for (const [key, expectedBrief, expectedCardTitle] of [
+    ['plaindf', '接近似不转（下旋动作）正手短', '对手近似不转（下旋动作）发正手短'],
+    ['plainnf', '接弱上旋（不转动作）正手短', '对手弱上旋（不转动作）发正手短'],
+  ]) {
+    let st = createLibraryState({ mode: 'receive', myHand: 'right', hand: 'right', rubbers: { opponent: { fh: 'longOx' } } })
+    st = selectLibraryFamily(st, 'plain')
+    const card = getLibraryStepView(st).cards.find(c => c.key === key)
+    st = confirmLibraryCard(st, card)
+    for (let i = 0; i < 3; i++) {
+      st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
+    }
+    const saved = toLibrarySaveDraft(st)
+    const autoTitle = suggestRoutineTitle(saved)
+    assert.ok(autoTitle.startsWith(`${expectedBrief} · `), `receive ${key}: got "${autoTitle}"`)
+    assert.equal(routineCardTitle('receive', saved.steps[0], '', saved), expectedCardTitle)
+  }
+
+  // 3. 异胶面与反手发球触球面边界 + longSponge 避免嵌套括号 + 奔球实际等于动作不赘述
+  const meFhLongOnly = { myHand: 'right', hand: 'right', rubbers: { me: { fh: 'longOx' } } }
+  const meBhLongOnly = { myHand: 'right', hand: 'right', rubbers: { me: { bh: 'longOx' } } }
+  const bhServe = serveShot('backhand', 'sideUnder', 'bh-long')
+  assert.equal(describeServeDisplay(bhServe, 'me', meFhLongOnly).differs, false)
+  assert.equal(shotDisplayName(bhServe, 'me', meFhLongOnly), '反手 右侧下旋')
+  assert.equal(describeServeDisplay(bhServe, 'me', meBhLongOnly).differs, true)
+  assert.equal(shotDisplayName(bhServe, 'me', meBhLongOnly), '反手 右侧旋（侧下动作）')
+  assert.equal(describeServeDisplay({ ...bhServe, face: 'fh' }, 'me', meBhLongOnly).differs, false)
+
+  const topspinLong = describeServeDisplay(serveShot('topspin', 'top', 'mid-long', 'medium', -1, undefined, 'fast'), 'me', meFhLongOnly)
+  assert.equal(topspinLong.differs, false)
+  assert.equal(topspinLong.cardCaption, '奔球 · 长胶')
+  assert.equal(topspinLong.displayName, '奔球 上旋')
+
+  const longSpongeRevTop = describeServeDisplay(
+    serveShot('reverse', 'sideTop', 'fh-short'),
+    'me',
+    { myHand: 'right', hand: 'right', rubbers: { me: { fh: 'longSponge' } } },
+  )
+  assert.equal(longSpongeRevTop.differs, true)
+  assert.equal(longSpongeRevTop.displayName, '逆旋 右侧旋（带弱上旋） · 侧上动作')
+  assert.doesNotMatch(longSpongeRevTop.displayName, /（[^）]*（/)
+})

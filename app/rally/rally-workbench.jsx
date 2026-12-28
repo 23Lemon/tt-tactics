@@ -5,6 +5,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BookOpen, Route, C
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
+import { describeServeDisplay, serveDisplayName, shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
 import { extractMyDefaults, formatMyDefaultsSummary, mergeDefaultRubbersForMe, sameMyDefaults } from '../../lib/table-tennis/preferences.mjs'
@@ -161,7 +162,7 @@ function AddServeRoute({ draft, count, onAdd }) {
 }
 
 function playLabel(shot, actor, draft) {
-  const name = shotName(shot, actor, draft)
+  const name = shotDisplayName(shot, actor, draft)
   const target = zoneName(shot.zone)
   if (!target) return name
   return shot.family ? name + ' · ' + target : name + ' → ' + target
@@ -193,8 +194,8 @@ function LandingExtras({ records, draft, onOpenNotebook, onOpenRoutine, onStartE
           {recent.map(item => {
             const summary = routeCountSummary(item.steps, item.mode)
             const openingText = item.mode === 'receive'
-              ? `接${shotName(item.steps[0], actorAt(item, 0), item)}${zoneName(item.steps[0].zone)}`
-              : `${shotName(item.steps[0], actorAt(item, 0), item)}发${zoneName(item.steps[0].zone)}`
+              ? `接${shotDisplayName(item.steps[0], actorAt(item, 0), item)}${zoneName(item.steps[0].zone)}`
+              : `${shotDisplayName(item.steps[0], actorAt(item, 0), item)}发${zoneName(item.steps[0].zone)}`
             return <div key={item.id} className="rally-recent-row">
               <button type="button" className="rally-recent-open" onClick={() => onOpenRoutine(item.id, 'route')}>
                 <strong>{item.title}</strong>
@@ -274,9 +275,13 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, sett
     </button>
     {expanded === key && <div className={`rally-pick-list${key === 'family' ? ' rally-serve-picker' : ''}`}>{options.map(([value, label]) => <button key={value} type="button" aria-pressed={setup[key] === value} onClick={() => { onChange({ [key]: value }); setPart(key === 'family' ? 'spin' : null) }}>{label}{setup[key] === value && <Check size={14} aria-hidden="true"/>}</button>)}</div>}
   </div>
+  const serveInfo = setup.family && setup.spin && outcome?.valid
+    ? describeServeDisplay(setup, actorAt(draft, 0), draft, { outcome })
+    : null
   return <>
     {group('family', '发球手法', Object.entries(SERVES).map(([key, value]) => [key, value.name]))}
     {setup.family && group('spin', '旋转', SERVES[setup.family].spins.map(spin => [spin, serveSpinName({ ...setup, spin }, actorAt(draft, 0), draft)]))}
+    {serveInfo?.editorNote && <p className="rally-inline-message">{serveInfo.editorNote}</p>}
     {setup.family === 'topspin' && outcome?.valid && outcome.short &&
       <p className="rally-inline-message">当前发球二跳台内。练奔球可把落点移向端线，保持球速。</p>}
     {setup.family && <details open={settingsOpen} className="rally-disclosure rally-serve-settings" onToggle={event => onSettingsToggle?.(event.currentTarget.open)}><summary>
@@ -311,7 +316,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
     return <div className="rally-ball-context">
       <p className="rally-ball-line is-current">
         <span className="rally-ball-tag">本板</span>
-        <span>{roleName(actorAt(draft, 0))}{shotName(serve, actorAt(draft, 0), draft)} → {roleName(receiverAt(draft, 0))}{zoneName(serve.zone)}{bounce ? ` · ${bounce}` : ''}</span>
+        <span>{roleName(actorAt(draft, 0))}{serveDisplayName(serve, actorAt(draft, 0), draft, { outcome })} → {roleName(receiverAt(draft, 0))}{zoneName(serve.zone)}{bounce ? ` · ${bounce}` : ''}</span>
       </p>
     </div>
   }
@@ -320,7 +325,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
   const incoming = results[prevIndex]
   const curShot = draft.steps[index]
   const curResult = results[index]
-  const previousName = prevShot ? shotName(prevShot, actorAt(draft, prevIndex), draft) : ''
+  const previousName = prevShot ? shotDisplayName(prevShot, actorAt(draft, prevIndex), draft, { outcome: incoming }) : ''
   const spin = incoming?.valid ? spinDescription(incoming) : ''
   const incomingBounce = incoming?.valid ? secondBounceDescription(incoming) : ''
   const curBounce = curResult?.valid ? secondBounceDescription(curResult) : ''
@@ -1709,7 +1714,7 @@ export default function RallyWorkbench({
   function boardChipLabel(index) {
     const shot = editingDraft.steps[index]
     if (!shot) return titleAt(editingDraft, index)
-    const name = shotName(shot, actorAt(editingDraft, index), editingDraft)
+    const name = shotDisplayName(shot, actorAt(editingDraft, index), editingDraft, { outcome: editingResults[index] })
     const z = zoneName(shot.zone)
     return <>{name}{z && <span className="rally-chip-zone">·{z}</span>}</>
   }

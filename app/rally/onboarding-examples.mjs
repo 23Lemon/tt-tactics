@@ -1,4 +1,5 @@
-import { shotName, validateSteps, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { validateSteps, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import {
   actorAt,
   buildRoutineSteps,
@@ -86,7 +87,7 @@ export function buildVerifiedExampleDraft(example, baseDraft) {
 export function summarizeExampleBoards(draft) {
   return draft.steps.map((shot, index) => {
     const actor = actorAt(draft, index)
-    const name = shotName(shot, actor, draft)
+    const name = shotDisplayName(shot, actor, draft)
     const zone = zoneName(shot.zone)
     return {
       index,

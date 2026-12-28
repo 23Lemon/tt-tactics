@@ -1,20 +1,11 @@
 import {
-  SERVES,
   defaultStepCount,
   routineRoutes,
   shotActor,
   shotName,
   zoneName,
 } from '../../lib/table-tennis/catalog.mjs'
-
-const SERVE_SPIN_SHORT = {
-  sideUnder: '侧下',
-  sideTop: '侧上',
-  side: '侧旋',
-  under: '下旋',
-  top: '上旋',
-  dead: '不转',
-}
+import { describeServeDisplay } from '../../lib/table-tennis/serve-display.mjs'
 
 function shotKey(shot) {
   if (!shot) return ''
@@ -22,14 +13,13 @@ function shotKey(shot) {
   return `${shot.tech ?? ''}:${shot.zone ?? ''}:${shot.face ?? ''}:${shot.label?.trim() ?? ''}${ct}`
 }
 
-function serveBrief(serve, mode) {
-  if (!serve?.family || !SERVES[serve.family]) return mode === 'receive' ? '接发套路' : '发球套路'
-  const spin = SERVE_SPIN_SHORT[serve.spin] ?? ''
-  const familyName = serve.family === 'plain' ? spin : `${SERVES[serve.family].name}${spin}`
+function serveBrief(serve, mode, hands) {
+  const info = describeServeDisplay(serve, shotActor(mode, 0), hands)
+  if (!info) return mode === 'receive' ? '接发套路' : '发球套路'
   const zone = zoneName(serve.zone)
   return mode === 'receive'
-    ? `接${familyName}${zone}`
-    : `${familyName}发${zone}`
+    ? `接${info.compactLabel}${zone}`
+    : `${info.compactLabel}发${zone}`
 }
 
 function shotPlayText(shot, actor, hands) {
@@ -279,7 +269,7 @@ export function suggestRoutineTitle(item) {
       hand: item.hand ?? 'right',
       rubbers: item.rubbers ?? routes[0][0]?.rubbers,
     }
-    const opening = serveBrief(routes[0][0], mode)
+    const opening = serveBrief(routes[0][0], mode, hands)
     const summary = routeCountSummary(item.steps, mode)
 
     if (routes.length === 1) {
