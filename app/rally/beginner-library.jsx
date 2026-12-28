@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, MessageSquareText, Play, Target } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, MessageSquareText, Play, Settings2, Target } from 'lucide-react'
 import { SERVES } from '../../lib/table-tennis/catalog.mjs'
 import { secondLanding } from '../../lib/table-tennis/physics.mjs'
 import { Modal } from '../routine-controls.jsx'
 import { clipRebound, flightInsets } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 import { actorAt } from './rally-domain.mjs'
-import { getLibraryStepView } from './beginner-library.mjs'
+import {
+  describeLibrarySetup,
+  getLibraryStepView,
+  libraryServeCardCaption,
+  shouldHandleLibraryArrowKey,
+  stepLibraryCardIndex,
+} from './beginner-library.mjs'
 import './beginner-library.css'
 
 const roleName = actor => actor === 'me' ? '我' : '对手'
@@ -18,6 +24,21 @@ const questions = {
 const actions = {
   serve: ['就发这球', '选这种接法', '看完整套路'],
   receive: ['选这个来球', '就这样接', '选这一板', '看完整套路'],
+}
+
+const FINE_POINTER_QUERY = '(hover: hover) and (pointer: fine)'
+function subscribeFinePointer(callback) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const mql = window.matchMedia(FINE_POINTER_QUERY)
+  mql.addEventListener?.('change', callback)
+  return () => mql.removeEventListener?.('change', callback)
+}
+function getFinePointerSnapshot() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia(FINE_POINTER_QUERY).matches
+}
+function useIsFinePointer() {
+  return useSyncExternalStore(subscribeFinePointer, getFinePointerSnapshot, () => false)
 }
 
 // Neighboring cards already carry their verified simulation. Never re-run selection while dragging.
@@ -94,6 +115,41 @@ function Paddle() {
   )
 }
 
+function SetupEchoChip({ setupInfo, simplification, onOpenSettings }) {
+  if (!setupInfo && !simplification) return null
+  const ariaParts = [
+    setupInfo?.ariaLabel,
+    simplification?.detailNote,
+    !setupInfo ? '点击查看或修改双方设置' : '',
+  ].filter(Boolean)
+  return (
+    <div className="blib-setup-bar">
+      <button
+        type="button"
+        className="blib-setup-chip"
+        data-testid="blib-setup-badge"
+        data-longox={setupInfo?.longPipsRestricted ? 'true' : undefined}
+        data-simplified={simplification ? 'true' : undefined}
+        aria-label={ariaParts.join(' ')}
+        onClick={onOpenSettings}
+      >
+        <Settings2 size={13} aria-hidden="true" className="blib-setup-icon"/>
+        <span className="blib-setup-parts">
+          {setupInfo?.myPart && <span className="blib-setup-part">{setupInfo.myPart}</span>}
+          {setupInfo?.opponentPart && <span className="blib-setup-part">{setupInfo.opponentPart}</span>}
+          {setupInfo?.restrictionTag && (
+            <span className="blib-setup-tag" data-testid="blib-longox-note">{setupInfo.restrictionTag}</span>
+          )}
+          {simplification && (
+            <span className="blib-setup-note" data-testid="blib-simplified-note">{simplification.shortLabel}</span>
+          )}
+        </span>
+        <ChevronDown size={13} aria-hidden="true" className="blib-setup-chevron"/>
+      </button>
+    </div>
+  )
+}
+
 function Primary({ testId, onClick, disabled = false, children, icon = <ArrowRight/> }) {
   return <button type="button" className="blib-primary" data-testid={testId} disabled={disabled} onClick={onClick}>
     {children}<span aria-hidden="true">{icon}</span>
@@ -102,20 +158,26 @@ function Primary({ testId, onClick, disabled = false, children, icon = <ArrowRig
 
 function History({ state, onRewind }) {
   return <ol className="blib-summary-list" aria-label="已选线路明细">
-    {state.selectedCards.map((card, i) => (
-      <li key={i}>
-        <button type="button" className="blib-summary-row" onClick={() => onRewind(i)}
-          aria-label={`改选第${i + 1}板，${card.title}`}>
-          <span>{i + 1}</span><small>{roleName(actorAt(state.draft, i))}</small>
-          <strong>{card.title}</strong><ChevronRight size={17} aria-hidden="true"/>
-        </button>
-      </li>
-    ))}
+    {state.selectedCards.map((card, i) => {
+      const actor = actorAt(state.draft, i)
+      return (
+        <li key={i}>
+          <button type="button" className="blib-summary-row" onClick={() => onRewind(i)}
+            aria-label={`改选第${i + 1}板，${card.title}`}>
+            <span data-actor={actor}>{i + 1}</span><small>{roleName(actor)}</small>
+            <strong>{card.title}</strong><ChevronRight size={17} aria-hidden="true"/>
+          </button>
+        </li>
+      )
+    })}
   </ol>
 }
 
 function CompletionView({
   view,
+  setupInfo,
+  simplification,
+  onOpenSettings,
   onRewind,
   onSave,
   onDiscard,
@@ -134,6 +196,7 @@ function CompletionView({
         <h1>完整套路</h1>
         <button type="button" className="blib-replay-btn" onClick={replay}><Play size={17}/>回放球路</button>
       </div>
+      <SetupEchoChip setupInfo={setupInfo} simplification={simplification} onOpenSettings={onOpenSettings}/>
       <div className="blib-complete-court">
         <LibraryCardCourt draft={previewDraft} results={previewResults} playback={frame} overview/>
       </div>
@@ -153,7 +216,7 @@ function CompletionView({
       ) : (
         <div className="blib-secondary-actions">
           <button type="button" data-testid="blib-discard-btn" onClick={onDiscard}>
-            {tutorialInfo ? '放弃并结束教程' : '放弃重选'}
+            {tutorialInfo ? '不保存，结束教程' : '放弃重选'}
           </button>
           <button type="button" data-testid="blib-edit-btn" onClick={() => onEditInWorkbench(null)}>继续自编</button>
         </div>
@@ -172,31 +235,40 @@ function CompletionView({
 }
 
 function Ticket({ view, card, offset, tone, onPick }) {
-  const { state, previewResults, previewDraft } = view
+  const { state, previewResults, previewDraft, tutorialInfo } = view
   const active = offset === 0
   const results = active ? previewResults : [...previewResults.slice(0, state.step), card.outcome ?? card.simBall]
   const [frame, replay] = useReplay(results, false, active)
   const serve = card.kind === 'serve'
   const caption = serve
-    ? card.caption
+    ? libraryServeCardCaption(card, state.mode)
     : [roleName(actorAt(previewDraft, state.step)), card.effort].filter(Boolean).join(' · ')
   const name = serve ? card.spinLabel : card.name
+  const showOrientation = Boolean(tutorialInfo?.active && state.step === 0 && active)
   return (
     <article className="blib-card" data-tone={tone} data-active={active} data-testid={active ? 'blib-active-card' : undefined}
       style={{ '--offset': offset, '--distance': Math.abs(offset) }}>
-      <div className="blib-card-top">
-        <span>{caption}</span>
-        <h2 data-testid={active ? 'blib-card-title' : undefined}>{name}</h2>
-        <Paddle/>
+      <div className="blib-card-surface">
+        <div className="blib-card-top">
+          <span data-testid={active ? 'blib-card-caption' : undefined}>{caption}</span>
+          <h2 data-testid={active ? 'blib-card-title' : undefined}>{name}</h2>
+          <Paddle/>
+        </div>
+        <div className="blib-middle" data-oriented={showOrientation || undefined}>
+          {showOrientation && (
+            <div className="blib-orientation-guide" data-testid="blib-orientation-guide" aria-hidden="true">
+              <span className="is-me">我方（左）</span>
+              <span className="is-opponent">对手（右）</span>
+            </div>
+          )}
+          <LibraryCardCourt draft={previewDraft} results={results} playback={active ? frame : null}/>
+        </div>
+        <div className="blib-stub">
+          <Target size={18}/>落点<strong>{card.zoneLabel}</strong>
+          <span className="blib-play" aria-hidden="true"><Play size={17} fill="currentColor"/></span>
+        </div>
       </div>
-      <div className="blib-middle">
-        <LibraryCardCourt draft={previewDraft} results={results} playback={active ? frame : null}/>
-      </div>
-      <div className="blib-stub">
-        <Target size={18}/>落点<strong>{card.zoneLabel}</strong>
-        <span className="blib-play"><Play size={17} fill="currentColor"/></span>
-      </div>
-      <button type="button" className="blib-hit" tabIndex={active ? 0 : -1}
+      <button type="button" className="blib-hit" tabIndex={active ? 0 : -1} draggable={false}
         aria-label={(active ? '回放' : '预览') + card.title} onClick={active ? replay : onPick}/>
     </article>
   )
@@ -209,30 +281,121 @@ function cardOffset(index, current, count) {
   return delta
 }
 
-function Deck({ view, onPreviewIndex, onConfirmCard }) {
+function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   const { cards, previewIndex, activeCard } = view
   const count = cards.length
   const deckRef = useRef(null)
   const pointer = useRef(null)
   const blockClick = useRef(false)
+  const blockClickTimer = useRef(null)
+  const goRef = useRef(null)
   const atEdge = dx => count === 2 && (previewIndex === 0 ? dx > 0 : dx < 0)
-  const go = delta => onPreviewIndex((previewIndex + delta + count) % count)
+  const go = delta => {
+    const next = stepLibraryCardIndex(previewIndex, delta, count)
+    if (next !== previewIndex) onPreviewIndex(next)
+  }
+
+  useEffect(() => {
+    goRef.current = delta => {
+      const next = stepLibraryCardIndex(previewIndex, delta, count)
+      if (next !== previewIndex) onPreviewIndex(next)
+    }
+  }, [previewIndex, count, onPreviewIndex])
+
+  function armBlockClick() {
+    blockClick.current = true
+    clearTimeout(blockClickTimer.current)
+    blockClickTimer.current = setTimeout(() => { blockClick.current = false }, 240)
+  }
+
+  function releasePointer(deck, start) {
+    if (start?.captured && deck?.hasPointerCapture?.(start.id)) {
+      try { deck.releasePointerCapture(start.id) } catch { /* ignore synthetic capture state */ }
+    }
+    if (deck) {
+      delete deck.dataset.dragging
+      deck.style.removeProperty('--drag')
+    }
+    pointer.current = null
+  }
+
+  useEffect(() => {
+    function onWindowBlur() {
+      const start = pointer.current
+      if (!start) return
+      if (start.locked === 'x') armBlockClick()
+      releasePointer(deckRef.current, start)
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      window.removeEventListener('blur', onWindowBlur)
+      clearTimeout(blockClickTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (count <= 1 || blocked) return
+    function onWindowKeyDown(event) {
+      if (!shouldHandleLibraryArrowKey(event, { count, blocked })) return
+      event.preventDefault()
+      if (event.target?.closest?.('.blib-hit')) {
+        deckRef.current?.focus({ preventScroll: true })
+      }
+      goRef.current?.(event.key === 'ArrowLeft' ? -1 : 1)
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [count, blocked])
 
   function handlePointerDown(event) {
     if (pointer.current) return
+    clearTimeout(blockClickTimer.current)
     blockClick.current = false
-    if (event.pointerType === 'mouse') return
     if (!event.isPrimary || event.button !== 0 || count < 2) return
-    pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    pointer.current = {
+      id: event.pointerId,
+      type: event.pointerType,
+      x: event.clientX,
+      y: event.clientY,
+      locked: null,
+      captured: false,
+    }
   }
 
   function handlePointerMove(event) {
     const start = pointer.current
-    if (event.pointerId !== start?.id) return
-    const dx = event.clientX - start.x
-    if (Math.abs(dx) < 6 && !blockClick.current) return
-    blockClick.current = true
+    if (!start || event.pointerId !== start.id) return
     const deck = deckRef.current
+    if (start.type === 'mouse' && event.buttons === 0) {
+      if (start.locked === 'x') armBlockClick()
+      releasePointer(deck, start)
+      return
+    }
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (start.locked === 'y') return
+    if (!start.locked) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
+      if (start.type !== 'mouse' && Math.abs(dy) > Math.abs(dx) * 1.1) {
+        start.locked = 'y'
+        return
+      }
+      if (start.type === 'mouse' && Math.abs(dy) > Math.abs(dx) * 1.4 && Math.abs(dx) < 10) {
+        return
+      }
+      if (Math.abs(dx) < 6) return
+      start.locked = 'x'
+      blockClick.current = true
+      if (start.type !== 'touch') {
+        try {
+          deck?.setPointerCapture?.(event.pointerId)
+          start.captured = true
+        } catch {
+          start.captured = false
+        }
+      }
+    }
+    if (!deck) return
     deck.dataset.dragging = 'true'
     const limit = Math.min(deck.clientWidth * .68, 300)
     const edge = atEdge(dx)
@@ -240,48 +403,55 @@ function Deck({ view, onPreviewIndex, onConfirmCard }) {
   }
 
   function handlePointerCancel(event) {
-    if (event.pointerId !== pointer.current?.id) return
-    pointer.current = null
-    delete deckRef.current.dataset.dragging
-    deckRef.current.style.removeProperty('--drag')
+    const start = pointer.current
+    if (!start || (event?.pointerId != null && event.pointerId !== start.id)) return
+    if (start.locked === 'x') armBlockClick()
+    releasePointer(deckRef.current, start)
+  }
+
+  function handleLostPointerCapture(event) {
+    if (event.target !== deckRef.current) return
+    handlePointerCancel(event)
   }
 
   function handlePointerUp(event) {
     const start = pointer.current
-    if (event.pointerId !== start?.id) return
-    handlePointerCancel(event)
+    if (!start || event.pointerId !== start.id) return
+    const wasDraggingX = start.locked === 'x'
     const dx = event.clientX - start.x
-    if (Math.abs(dx) < 38 || Math.abs(dx) < Math.abs(event.clientY - start.y) * 1.2) return
-    blockClick.current = true
+    const dy = event.clientY - start.y
+    releasePointer(deckRef.current, start)
+    if (wasDraggingX) armBlockClick()
+    if (!wasDraggingX) return
+    if (Math.abs(dx) < 38 || Math.abs(dx) < Math.abs(dy) * 1.2) return
     if (atEdge(dx)) return
     go(dx < 0 ? 1 : -1)
   }
 
   function handleClickCapture(event) {
     if (!blockClick.current || !event.detail) return
+    clearTimeout(blockClickTimer.current)
     blockClick.current = false
     event.preventDefault()
     event.stopPropagation()
   }
 
-  function handleKeys(event) {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      if (count > 1) {
-        if (event.target.closest('.blib-hit')) deckRef.current.focus({ preventScroll: true })
-        go(event.key === 'ArrowLeft' ? -1 : 1)
-      }
-    } else if (event.key === 'Enter' && event.target === deckRef.current) {
+  function handleDeckKeyDown(event) {
+    if (event.key === 'Enter' && event.target === deckRef.current) {
       event.preventDefault()
       onConfirmCard(activeCard)
     }
   }
 
   return <>
-    <div className="blib-center" onKeyDown={handleKeys}>
+    <div className="blib-center" onKeyDown={handleDeckKeyDown}>
       <div className="blib-deck" role="region" aria-label="左右切换球卡" tabIndex={0} ref={deckRef}
+        data-draggable={count > 1 ? 'true' : undefined}
+        data-count={count}
+        onDragStart={event => event.preventDefault()}
         onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel} onClickCapture={handleClickCapture}>
+        onPointerCancel={handlePointerCancel} onLostPointerCapture={handleLostPointerCapture}
+        onClickCapture={handleClickCapture}>
         {cards.map((card, index) => {
           const offset = cardOffset(index, previewIndex, count)
           if (Math.abs(offset) > 1) return null
@@ -293,14 +463,15 @@ function Deck({ view, onPreviewIndex, onConfirmCard }) {
         <span className="blib-sr">{previewIndex + 1} / {count}，{activeCard.title}</span>
         {activeCard.tip && <p data-testid="blib-card-tip"><MessageSquareText size={17}/>{activeCard.tip}</p>}
       </div>
-      {count > 1 && <div className="blib-pager">
+      {count > 1 ? <div className="blib-pager">
         <button type="button" className="blib-nav-arrow" aria-label="上一张卡片" disabled={count === 2 && !previewIndex} onClick={() => go(-1)}><ArrowLeft size={21}/></button>
         <div data-testid="blib-pill-strip" role="group" aria-label="切换预览">
           {cards.map((card, i) => <button key={card.id} type="button" aria-pressed={i === previewIndex}
             data-index={i} aria-label={card.title} onClick={() => onPreviewIndex(i)}><span/></button>)}
         </div>
+        <span className="blib-pager-count" aria-hidden="true" data-testid="blib-pager-count">{previewIndex + 1}/{count}</span>
         <button type="button" className="blib-nav-arrow" aria-label="下一张卡片" disabled={count === 2 && previewIndex === 1} onClick={() => go(1)}><ArrowRight size={21}/></button>
-      </div>}
+      </div> : <p className="blib-single-note" data-testid="blib-single-note">当前仅 1 项推荐 · 点球卡可回放</p>}
     </div>
     <Primary testId="blib-confirm-btn" onClick={() => onConfirmCard(activeCard)}>
       {actions[view.state.mode][view.state.step]}
@@ -312,43 +483,55 @@ export default function BeginnerLibrary({
   state, preferences, onSelectMode, onSelectFamily, onPreviewIndex, onConfirmCard,
   onRewindStep, onOpenSettings, onRestorePreferences, onSaveRoutine,
   onDiscardRoutine, onEditInWorkbench, savedRecord = null, onOpenSaved, saveBusy = false,
+  defaultSimplification = null,
 }) {
   const view = useMemo(() => getLibraryStepView(state, preferences), [state, preferences])
-  const { state: safe, isDone, families, longPipsRestricted, tutorialInfo, activeCard, emptyKind, emptyReason } = view
+  const { state: safe, isDone, families, tutorialInfo, cards, activeCard, emptyKind, emptyReason } = view
   const { mode, step, family } = safe
   const previous = safe.selectedCards.at(-1)
   const [history, setHistory] = useState(false)
+  const isFinePointer = useIsFinePointer()
+  const setupInfo = useMemo(() => describeLibrarySetup(safe), [safe])
+  const hasSetupEcho = Boolean(setupInfo || defaultSimplification)
   const deckKey = [mode, step, family, tutorialInfo?.total, safe.myHand, safe.hand, JSON.stringify(safe.rubbers)].join(':')
+  const tutorialHint = cards.length <= 1
+    ? '点球卡回放球路，确认后练下一板'
+    : isFinePointer
+      ? '左右拖动或按 ← → 切球，任选一球打完一套'
+      : '左右滑动，任选一球打完一套'
 
   return (
-    <div className="blib-shell" data-testid="beginner-library">
+    <div className="blib-shell" data-testid="beginner-library" data-has-setup={hasSetupEcho || undefined}>
       {isDone ? (
-        <CompletionView view={view} onRewind={onRewindStep} onSave={onSaveRoutine}
+        <CompletionView view={view} setupInfo={setupInfo} simplification={defaultSimplification}
+          onOpenSettings={onOpenSettings} onRewind={onRewindStep} onSave={onSaveRoutine}
           onDiscard={onDiscardRoutine} onEditInWorkbench={onEditInWorkbench}
           savedRecord={savedRecord} onOpenSaved={onOpenSaved} saveBusy={saveBusy}/>
       ) : (
-        <section className="blib-step-section" aria-label={view.heading.title}>
+        <section className="blib-step-section" data-step={step} aria-label={view.heading.title}>
           <header className="blib-intro">
             {step === 0 && !tutorialInfo ? <>
               <div className="blib-roles" role="group" aria-label="发球或接发">
                 <button type="button" data-testid="mode-tab-serve" aria-pressed={mode === 'serve'} onClick={() => onSelectMode('serve')}>我发球</button>
                 <button type="button" data-testid="mode-tab-receive" aria-pressed={mode === 'receive'} onClick={() => onSelectMode('receive')}>我接发</button>
               </div>
-              <div className="blib-family-tabs" role="group" aria-label="发球手法分类" data-testid="blib-family-tabs">
+              <div className="blib-family-tabs" role="group" aria-label="发球手法分类"
+                data-compact={families.length < 6 || undefined} data-testid="blib-family-tabs">
                 {families.map(fam => <button type="button" key={fam} data-family={fam}
                   aria-pressed={family === fam} onClick={() => onSelectFamily(fam)}>{SERVES[fam].name}</button>)}
-                {longPipsRestricted && <button type="button" data-testid="blib-longox-note" onClick={onOpenSettings}>对手长胶 · 8 球 <ChevronDown size={14}/></button>}
               </div>
+              <SetupEchoChip setupInfo={setupInfo} simplification={defaultSimplification} onOpenSettings={onOpenSettings}/>
             </> : <>
               <h1>{questions[mode][step]}</h1>
-              {step === 0 ? <p>左右滑动，任选一球打完一套</p> :
+              {step === 0 ? <p data-testid="blib-tutorial-hint">{tutorialHint}</p> :
                 <button type="button" className="blib-previous" onClick={() => setHistory(true)} aria-haspopup="dialog">
                   上一板 · {previous?.title}<ChevronDown size={15}/>
                 </button>}
+              <SetupEchoChip setupInfo={setupInfo} simplification={defaultSimplification} onOpenSettings={onOpenSettings}/>
             </>}
           </header>
           {activeCard ? <Deck key={deckKey}
-            view={view} onPreviewIndex={onPreviewIndex} onConfirmCard={onConfirmCard}/> :
+            view={view} onPreviewIndex={onPreviewIndex} onConfirmCard={onConfirmCard} blocked={history}/> :
             <div className="blib-empty" data-testid="blib-empty">
               <p role="status">{emptyReason || '当前设置下暂无推荐方案。'}</p>
               {emptyKind === 'preferencesFiltered' && onRestorePreferences &&

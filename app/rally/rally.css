@@ -1508,6 +1508,16 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   line-height: 1.45;
   color: var(--rally-muted);
 }
+.rally-player-simplification-note {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #d8bc8a;
+  background: var(--rally-warm-bg, #f7efdd);
+  color: var(--rally-warm-ink, #6e4e1c);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 .rally-player-defaults-bar {
   margin-top: 10px;
   padding: 10px;

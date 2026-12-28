@@ -7,8 +7,11 @@ import {
   classifyLibraryHandoffConflict,
   confirmLibraryCard,
   createLibraryState,
+  describeBeginnerRubberSimplification,
+  describeLibrarySetup,
   getLibraryStepView,
   libraryRouteSignature,
+  libraryServeCardCaption,
   markLibraryRouteSaved,
   prepareLibrarySaveAttempt,
   resetLibraryRoute,
@@ -18,7 +21,9 @@ import {
   selectLibraryMode,
   serializeLibrarySession,
   setLibraryPreview,
+  shouldHandleLibraryArrowKey,
   skipLibraryTutorial,
+  stepLibraryCardIndex,
   toEditorHandoffDraft,
   toLibrarySaveDraft,
   updateLibraryHands,
@@ -798,4 +803,175 @@ test('源码回归：套路库保存成功不出现再次保存诱导，SaveRout
   assert.match(managerJsx, /requestSeqRef/)
   assert.match(wbJsx, /blib-toast/)
   assert.match(wbJsx, /librarySaveTokenRef/)
+})
+
+test('套路库切卡步进与全局方向键守卫：单张/两张边界不越界、多张循环、不劫持输入控件顶栏和弹窗', () => {
+  // 1. Single card stays at 0
+  assert.equal(stepLibraryCardIndex(0, 1, 1), 0)
+  assert.equal(stepLibraryCardIndex(0, -1, 1), 0)
+
+  // 2. Two cards clamp cleanly at boundaries (matches disabled edge arrows & drag resistance)
+  assert.equal(stepLibraryCardIndex(0, -1, 2), 0)
+  assert.equal(stepLibraryCardIndex(0, 1, 2), 1)
+  assert.equal(stepLibraryCardIndex(1, 1, 2), 1)
+  assert.equal(stepLibraryCardIndex(1, -1, 2), 0)
+
+  // 3. 3+ cards cycle cleanly
+  assert.equal(stepLibraryCardIndex(0, -1, 3), 2)
+  assert.equal(stepLibraryCardIndex(2, 1, 3), 0)
+  assert.equal(stepLibraryCardIndex(0, -1, 5), 4)
+  assert.equal(stepLibraryCardIndex(4, 1, 5), 0)
+
+  const makeTarget = ({ tagName = 'DIV', role = null, ce = null, isContentEditable = false, inShell = false, inBlocked = false } = {}) => ({
+    tagName,
+    isContentEditable,
+    getAttribute: name => (name === 'role' ? role : name === 'contenteditable' ? ce : null),
+    closest: selector => {
+      if (selector === '.blib-shell') return inShell ? {} : null
+      return inBlocked ? {} : null
+    },
+  })
+
+  // Allowed without prior card click: body, html, deck/button inside .blib-shell
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), true)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowLeft' }, { count: 2, hasOpenOverlay: false, target: makeTarget({ tagName: 'HTML' }) }), true)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BUTTON', inShell: true }) }), true)
+
+  // Blocked when count <= 1, blocked flag, overlay open, non-arrow, modifiers, composing, or prevented
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 1, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 3, blocked: true, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 3, hasOpenOverlay: true, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'Enter' }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowLeft', altKey: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight', metaKey: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight', ctrlKey: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight', shiftKey: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight', isComposing: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+  assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight', defaultPrevented: true }, { count: 3, hasOpenOverlay: false, target: makeTarget({ tagName: 'BODY' }) }), false)
+
+  // Blocked on inputs, selects, textareas, contenteditable, ARIA arrow controls, topbar/toast/dialog ancestors, or controls outside .blib-shell
+  for (const target of [
+    makeTarget({ tagName: 'INPUT', inShell: true }),
+    makeTarget({ tagName: 'TEXTAREA', inShell: true }),
+    makeTarget({ tagName: 'SELECT', inShell: true }),
+    makeTarget({ tagName: 'DIV', isContentEditable: true, inShell: true }),
+    makeTarget({ tagName: 'DIV', ce: 'true', inShell: true }),
+    makeTarget({ tagName: 'BUTTON', role: 'switch', inShell: true }),
+    makeTarget({ tagName: 'BUTTON', role: 'menuitem', inShell: true }),
+    makeTarget({ tagName: 'DIV', role: 'slider', inShell: true }),
+    makeTarget({ tagName: 'BUTTON', role: 'tab', inShell: true }),
+    makeTarget({ tagName: 'BUTTON', inBlocked: true }),
+    makeTarget({ tagName: 'BUTTON', inShell: false }),
+  ]) {
+    assert.equal(shouldHandleLibraryArrowKey({ key: 'ArrowRight' }, { count: 3, hasOpenOverlay: false, target }), false)
+  }
+})
+
+test('非默认手别/胶皮回显：默认双右双反为空，极端组合区分我/对手与正反手，不支持的默认胶面给出简化反馈', () => {
+  // 1. Default right/right double-inverted -> null (no permanent clutter!)
+  const defState = createLibraryState({ mode: 'serve', myHand: 'right', hand: 'right', rubbers: {} })
+  assert.equal(describeLibrarySetup(defState), null)
+
+  // 2. Single-side non-default cases distinguish me/opponent & FH/BH clearly
+  const meLeft = describeLibrarySetup(createLibraryState({ myHand: 'left' }))
+  assert.equal(meLeft.myPart, '我左手')
+  assert.equal(meLeft.opponentPart, null)
+  assert.equal(meLeft.longPipsRestricted, false)
+
+  const meBhRaw = describeLibrarySetup(createLibraryState({ rubbers: { me: { bh: 'raw' } } }))
+  assert.equal(meBhRaw.myPart, '我反手生胶')
+  assert.equal(meBhRaw.opponentPart, null)
+
+  const meFhShort = describeLibrarySetup(createLibraryState({ rubbers: { me: { fh: 'short' } } }))
+  assert.equal(meFhShort.myPart, '我正手正胶')
+
+  const meBothRaw = describeLibrarySetup(createLibraryState({ rubbers: { me: { fh: 'raw', bh: 'raw' } } }))
+  assert.equal(meBothRaw.myPart, '我双生胶')
+
+  const oppBhLong = describeLibrarySetup(createLibraryState({ rubbers: { opponent: { bh: 'longOx' } } }))
+  assert.equal(oppBhLong.myPart, null)
+  assert.equal(oppBhLong.opponentPart, '对手反手长胶')
+  assert.equal(oppBhLong.longPipsRestricted, true)
+  assert.equal(oppBhLong.restrictionTag, '8 球')
+
+  // 3. Extreme combination: both left-handed + different non-inverted rubbers on all 4 faces
+  const extreme = describeLibrarySetup(createLibraryState({
+    myHand: 'left',
+    hand: 'left',
+    rubbers: {
+      me: { fh: 'longOx', bh: 'raw' },
+      opponent: { fh: 'longOx', bh: 'short' },
+    },
+  }))
+  assert.equal(extreme.myPart, '我左手·正长胶/反生胶')
+  assert.equal(extreme.opponentPart, '对手左手·正长胶/反正胶')
+  assert.equal(extreme.restrictionTag, '8 球')
+  assert.match(extreme.ariaLabel, /我方左手.*正手长胶（单胶皮）.*反手生胶/)
+  assert.match(extreme.ariaLabel, /对手左手.*正手长胶（单胶皮）.*反手正胶/)
+
+  // 4. Unsupported personal default rubbers produce clear simplification notice without mutating input
+  assert.equal(describeBeginnerRubberSimplification({ myHand: 'right', rubbers: { me: { fh: 'inverted', bh: 'raw' } } }), null)
+  assert.equal(describeBeginnerRubberSimplification({ myHand: 'left', rubbers: { me: { fh: 'short', bh: 'longOx' } } }), null)
+
+  const rawAnti = { myHand: 'right', rubbers: { me: { fh: 'softAnti', bh: 'softAnti' } } }
+  const antiInfo = describeBeginnerRubberSimplification(rawAnti)
+  assert.ok(antiInfo)
+  assert.equal(antiInfo.shortLabel, '默认软防弧暂按反胶展示')
+  assert.match(antiInfo.detailNote, /软防弧.*反胶.*自己编/)
+  assert.equal(rawAnti.rubbers.me.fh, 'softAnti', '不得改写原个人默认')
+
+  const mixedUnsupported = describeBeginnerRubberSimplification({
+    myHand: 'right',
+    rubbers: { me: { fh: 'hardAnti', bh: 'longSponge' } },
+  })
+  assert.ok(mixedUnsupported)
+  assert.equal(mixedUnsupported.items.length, 2)
+  assert.match(mixedUnsupported.shortLabel, /正手硬防弧→反胶/)
+  assert.match(mixedUnsupported.shortLabel, /反手长胶（带海绵）→长胶/)
+  assert.match(mixedUnsupported.detailNote, /长胶（单胶皮）/)
+})
+
+test('我接发开局明确对手发球与第三批文案/样式/占位回归检查', () => {
+  // 1. Receive mode step 0 captions explicitly identify opponent serve (including opponent long pips)
+  const serveNormal = getLibraryStepView(createLibraryState({ mode: 'serve' }))
+  assert.equal(libraryServeCardCaption(serveNormal.cards[0], 'serve'), '顺旋')
+
+  const recvPendulum = getLibraryStepView(createLibraryState({ mode: 'receive' }))
+  assert.equal(libraryServeCardCaption(recvPendulum.cards[0], 'receive'), '对手发球 · 顺旋')
+
+  const recvPlain = getLibraryStepView(selectLibraryFamily(createLibraryState({ mode: 'receive' }), 'plain'))
+  assert.equal(libraryServeCardCaption(recvPlain.cards[0], 'receive'), '对手发球')
+
+  const recvOppLongPlain = getLibraryStepView(
+    selectLibraryFamily(createLibraryState({ mode: 'receive', rubbers: { opponent: { fh: 'longOx' } } }), 'plain'),
+  )
+  assert.equal(libraryServeCardCaption(recvOppLongPlain.cards[0], 'receive'), '对手长胶 · 下旋动作')
+
+  const recvOppLongTopspin = getLibraryStepView(
+    selectLibraryFamily(createLibraryState({ mode: 'receive', rubbers: { opponent: { fh: 'longOx' } } }), 'topspin'),
+  )
+  assert.equal(libraryServeCardCaption(recvOppLongTopspin.cards[0], 'receive'), '对手长胶 · 奔球')
+
+  // 2. Source regression checks for Batch 3 polish & disambiguation
+  const libJsx = fs.readFileSync(new URL('./beginner-library.jsx', import.meta.url), 'utf8')
+  const libCss = fs.readFileSync(new URL('./beginner-library.css', import.meta.url), 'utf8')
+  const wbJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  const catJsx = fs.readFileSync(new URL('./category-picker.jsx', import.meta.url), 'utf8')
+
+  assert.match(libJsx, /blib-orientation-guide/)
+  assert.match(libJsx, /我方（左）/)
+  assert.match(libJsx, /对手（右）/)
+  assert.match(libJsx, /不保存，结束教程/)
+  assert.doesNotMatch(libJsx, /放弃并结束教程/)
+  assert.match(libJsx, /blib-setup-badge/)
+  assert.match(libJsx, /blib-single-note/)
+  assert.match(libCss, /blib-card-surface[\s\S]*mask:/)
+  assert.doesNotMatch(libCss, /\.blib-stub::after/)
+  assert.match(libCss, /\.rally-app\[data-library\] \.web-account-button/)
+  assert.match(wbJsx, /重选教程发球/)
+  assert.match(wbJsx, /用当前发球自编/)
+  assert.match(wbJsx, /修改会保留在当前套路库练习中（不覆盖「自己编」草稿）/)
+  assert.match(wbJsx, /player-simplification-note/)
+  assert.match(wbJsx, /inPractice && !libraryDone/)
+  assert.match(catJsx, /placeholder = "对手、比赛或日期（选填）"/)
 })

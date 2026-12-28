@@ -1,13 +1,16 @@
 import {
+  BEGINNER_RUBBER_OPTIONS,
   BEGINNER_SERVE_BY_KEY,
   beginnerFamiliesFor,
   beginnerServesFor,
   beginnerTutorialKeysFor,
   hasOpponentLongPips,
   isServeAllowedForHands,
+  normalizeBeginnerRubberId,
   normalizeBeginnerRubbers,
 } from '../../lib/table-tennis/beginner-serves.mjs'
 import { STROKES } from '../../lib/table-tennis/catalog.mjs'
+import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { evaluateBeginnerBoard } from '../../lib/table-tennis/beginner-policy.mjs'
 import { mergeDefaultRubbersForMe } from '../../lib/table-tennis/preferences.mjs'
 import {
@@ -918,4 +921,205 @@ export function restoreLibraryState(snapshot, preferences = []) {
     hasProgress: st.step !== 0 || Boolean(st.tutorial?.active) || st.mode !== 'serve' || st.previewIndex > 0,
     partial,
   }
+}
+
+const BEGINNER_RUBBER_SHORT = {
+  inverted: '反胶',
+  short: '正胶',
+  raw: '生胶',
+  longOx: '长胶',
+  longSponge: '长胶',
+}
+
+const BEGINNER_SUPPORTED_SET = new Set(BEGINNER_RUBBER_OPTIONS)
+
+const ARROW_CONTROL_ROLES = new Set([
+  'textbox',
+  'searchbox',
+  'combobox',
+  'listbox',
+  'slider',
+  'spinbutton',
+  'tab',
+  'tablist',
+  'radiogroup',
+  'radio',
+  'menu',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'switch',
+  'tree',
+  'grid',
+])
+
+const BLOCKING_ANCESTOR_SELECTOR = [
+  'dialog',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '.rally-topbar',
+  '.rally-toast',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
+  '[role="slider"]',
+  '[role="tablist"]',
+  '[role="radiogroup"]',
+  '[role="switch"]',
+].join(', ')
+
+export function stepLibraryCardIndex(currentIndex, delta, count) {
+  if (!Number.isInteger(count) || count <= 1) return 0
+  const cur = Math.max(0, Math.min(count - 1, Number.isInteger(currentIndex) ? currentIndex : 0))
+  if (!delta) return cur
+  const dir = delta > 0 ? 1 : -1
+  if (count === 2) return Math.max(0, Math.min(1, cur + dir))
+  return (cur + dir + count) % count
+}
+
+export function shouldHandleLibraryArrowKey(
+  event,
+  { count = 0, blocked = false, target = event?.target, hasOpenOverlay } = {},
+) {
+  if (blocked || count <= 1) return false
+  if (!event || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return false
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return false
+  }
+  const overlayOpen = hasOpenOverlay ?? (
+    typeof document !== 'undefined' &&
+    Boolean(document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]'))
+  )
+  if (overlayOpen) return false
+  if (!target) return true
+
+  const tag = String(target.tagName || '').toUpperCase()
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') return false
+  if (target.isContentEditable) return false
+
+  if (typeof target.getAttribute === 'function') {
+    const ce = target.getAttribute('contenteditable')
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return false
+    const role = target.getAttribute('role')
+    if (role && ARROW_CONTROL_ROLES.has(role)) return false
+  }
+
+  if (typeof target.closest === 'function') {
+    if (target.closest(BLOCKING_ANCESTOR_SELECTOR)) return false
+    if (tag && tag !== 'BODY' && tag !== 'HTML' && !target.closest('.blib-shell')) return false
+  }
+  return true
+}
+
+export function libraryServeCardCaption(card, mode = 'serve') {
+  const raw = card?.caption || '发球'
+  if (card?.kind !== 'serve' || mode !== 'receive') return raw
+  if (raw === '发球') return '对手发球'
+  if (raw === '长胶发球') return '对手长胶发球'
+  if (raw.endsWith(' · 长胶')) {
+    return `对手长胶 · ${raw.slice(0, -' · 长胶'.length)}`
+  }
+  return `对手发球 · ${raw}`
+}
+
+function formatLibrarySetupSide(prefix, hand, fh, bh) {
+  const isLeft = hand === 'left'
+  const fhChanged = fh !== 'inverted'
+  const bhChanged = bh !== 'inverted'
+  if (!isLeft && !fhChanged && !bhChanged) return null
+
+  let rubberPart = ''
+  if (fhChanged || bhChanged) {
+    const fhShort = BEGINNER_RUBBER_SHORT[fh] ?? RUBBERS[fh]?.name ?? '反胶'
+    const bhShort = BEGINNER_RUBBER_SHORT[bh] ?? RUBBERS[bh]?.name ?? '反胶'
+    if (fh === bh) rubberPart = `双${fhShort}`
+    else if (fhChanged && !bhChanged) rubberPart = `正手${fhShort}`
+    else if (!fhChanged && bhChanged) rubberPart = `反手${bhShort}`
+    else rubberPart = `正${fhShort}/反${bhShort}`
+  }
+  const detail = [isLeft ? '左手' : '', rubberPart].filter(Boolean).join('·')
+  return `${prefix}${detail}`
+}
+
+function fullSideEquipmentLabel(prefix, hand, fh, bh) {
+  const handText = hand === 'left' ? '左手' : '右手'
+  const fhName = RUBBERS[fh]?.name ?? '反胶'
+  const bhName = RUBBERS[bh]?.name ?? '反胶'
+  const rubberText = fh === 'inverted' && bh === 'inverted'
+    ? '双反'
+    : `正手${fhName}、反手${bhName}`
+  return `${prefix}${handText}（${rubberText}）`
+}
+
+export function describeLibrarySetup(state) {
+  if (!state) return null
+  const myHand = state.myHand === 'left' ? 'left' : 'right'
+  const oppHand = state.hand === 'left' ? 'left' : 'right'
+  const myFh = rubberFor(state, 'me', 'fh')
+  const myBh = rubberFor(state, 'me', 'bh')
+  const oppFh = rubberFor(state, 'opponent', 'fh')
+  const oppBh = rubberFor(state, 'opponent', 'bh')
+
+  const myPart = formatLibrarySetupSide('我', myHand, myFh, myBh)
+  const opponentPart = formatLibrarySetupSide('对手', oppHand, oppFh, oppBh)
+  if (!myPart && !opponentPart) return null
+
+  const longPipsRestricted = hasOpponentLongPips(state)
+  const parts = [myPart, opponentPart].filter(Boolean)
+  const restrictionTag = longPipsRestricted ? '8 球' : ''
+  const ariaSegments = [
+    fullSideEquipmentLabel('我方', myHand, myFh, myBh),
+    fullSideEquipmentLabel('对手', oppHand, oppFh, oppBh),
+    longPipsRestricted ? '对手含长胶，已收窄为转不转与奔球 8 球' : '',
+  ].filter(Boolean)
+
+  return {
+    isNonDefault: true,
+    longPipsRestricted,
+    myPart,
+    opponentPart,
+    parts,
+    restrictionTag,
+    ariaLabel: `当前双方设置：${ariaSegments.join('，')}。点击修改双方设置`,
+  }
+}
+
+export function describeBeginnerRubberSimplification(myDefaults) {
+  const meRubbers = myDefaults?.rubbers?.me
+  if (!meRubbers || typeof meRubbers !== 'object') return null
+
+  const items = []
+  for (const [face, faceLabel] of [['fh', '正手'], ['bh', '反手']]) {
+    const originalId = meRubbers[face]
+    if (!originalId || !Object.hasOwn(RUBBERS, originalId) || BEGINNER_SUPPORTED_SET.has(originalId)) continue
+    const mappedId = normalizeBeginnerRubberId(originalId)
+    items.push({
+      face,
+      faceLabel,
+      originalId,
+      originalName: RUBBERS[originalId].name,
+      mappedId,
+      mappedName: RUBBERS[mappedId].name,
+      mappedShort: BEGINNER_RUBBER_SHORT[mappedId] ?? RUBBERS[mappedId].name,
+    })
+  }
+  if (!items.length) return null
+
+  let shortLabel
+  let detailNote
+  if (items.length === 2 && items[0].originalId === items[1].originalId) {
+    const { originalName, mappedName, mappedShort } = items[0]
+    shortLabel = `默认${originalName}暂按${mappedShort}展示`
+    detailNote = `套路库暂支持反胶、正胶、生胶与长胶（单胶皮）。你的个人默认「${originalName}」当前已按「${mappedName}」简化展示，不会改动原默认设置；如需完整胶面请使用「自己编」。`
+  } else if (items.length === 1) {
+    const { faceLabel, originalName, mappedName, mappedShort } = items[0]
+    shortLabel = `默认${faceLabel}${originalName}暂按${mappedShort}展示`
+    detailNote = `套路库暂支持反胶、正胶、生胶与长胶（单胶皮）。你的个人默认（${faceLabel}${originalName}）当前已按「${mappedName}」简化展示，不会改动原默认设置；如需完整胶面请使用「自己编」。`
+  } else {
+    shortLabel = `默认${items.map(it => `${it.faceLabel}${it.originalName}→${it.mappedShort}`).join('、')}`
+    detailNote = `套路库暂支持反胶、正胶、生胶与长胶（单胶皮）。你的个人默认（${items.map(it => `${it.faceLabel}${it.originalName}→${it.mappedName}`).join('，')}）当前已简化展示，不会改动原默认设置；如需完整胶面请使用「自己编」。`
+  }
+
+  return { items, shortLabel, detailNote }
 }

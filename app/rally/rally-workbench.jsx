@@ -37,9 +37,11 @@ import {
   applyMyDefaultsToLibraryState,
   classifyLibraryHandoffConflict,
   confirmLibraryCard,
-  getLibraryStepView,
   createLibraryState,
+  describeBeginnerRubberSimplification,
+  getLibraryStepView,
   libraryRouteSignature,
+  libraryStepCount,
   markLibraryRouteSaved,
   prepareLibrarySaveAttempt,
   resetLibraryRoute,
@@ -97,6 +99,8 @@ function CourtPlayersBar({ draft, onOpenSettings, tourId }) {
 
 function OverflowMenu({
   inLibrary = false,
+  inPractice = false,
+  libraryStep = 0,
   onHandoff,
   entry,
   hasSteps,
@@ -144,9 +148,14 @@ function OverflowMenu({
       <MoreHorizontal size={18} aria-hidden="true"/>
     </button>
     {open && <div className="rally-overflow-menu" role="menu">
-      <button type="button" role="menuitem" onClick={() => run(onGuide)}><BookOpen size={15} aria-hidden="true"/>{inLibrary ? '重做实操教程' : '新手教程'}</button>
+      {!(inLibrary && inPractice && libraryStep === 0) && (
+        <button type="button" role="menuitem" onClick={() => run(onGuide)}>
+          <BookOpen size={15} aria-hidden="true"/>
+          {inLibrary ? (inPractice ? '重选教程发球' : '重做实操教程') : '新手教程'}
+        </button>
+      )}
       <button type="button" role="menuitem" onClick={() => run(onExamples)}><PlayCircle size={15} aria-hidden="true"/>示例套路</button>
-      {inLibrary && <button type="button" role="menuitem" onClick={() => run(onHandoff)}><Route size={15} aria-hidden="true"/>继续自编</button>}
+      {inLibrary && <button type="button" role="menuitem" onClick={() => run(onHandoff)}><Route size={15} aria-hidden="true"/>{libraryStep === 0 ? '用当前发球自编' : '继续自编'}</button>}
       {!inLibrary && !entry && <button type="button" role="menuitem" onClick={() => run(onIdeas)}><Compass size={15} aria-hidden="true"/>推荐开局</button>}
       {!inLibrary && !entry && hasSteps && <button type="button" role="menuitem" onClick={() => run(onCourt)}><Route size={15} aria-hidden="true"/>球路详情</button>}
       <button type="button" role="menuitem" onClick={() => run(onPlayers)}><Settings2 size={15} aria-hidden="true"/>双方设置</button>
@@ -544,7 +553,7 @@ function applyMyDefaultsToDraft(draft, myDefaults) {
   return { ...draft, myHand: myDefaults.myHand, rubbers: nextRubbers }
 }
 
-function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, beginnerMode = false, close }) {
+function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRubber, openRepertoire = false, beginnerMode = false, simplification = null, close }) {
   const [groups, setGroups] = useState(null)
   const [defaultFeedback, setDefaultFeedback] = useState(null)
   const selectedGroups = checkedReceiveGroups(groups ?? preferences.snapshot?.groups)
@@ -601,9 +610,13 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
     <div className="rally-settings-form">
       {['me', 'opponent'].map(actor => <fieldset className="rally-player-settings" key={actor}>
         <legend>{roleName(actor)}</legend>
-        <p className="rally-player-scope-note">{actor === 'me'
-          ? '此处修改仅影响当前套路。'
-          : '对手设置仅影响当前套路。'}</p>
+        <p className="rally-player-scope-note">{beginnerMode
+          ? (actor === 'me'
+            ? '修改会保留在当前套路库练习中（不覆盖「自己编」草稿）；点下方可存为个人默认。'
+            : '修改会保留在当前套路库练习中（不覆盖「自己编」草稿）。')
+          : (actor === 'me'
+            ? '此处修改仅影响当前套路。'
+            : '对手设置仅影响当前套路。')}</p>
         <Segments label={roleName(actor) + '持拍手'} values={{ right: '右手', left: '左手' }} value={playerHand(actor, draft)}
           onChange={value => onHands(actor === 'me' ? { myHand: value } : { hand: value })}/>
         <div className="rally-rubber-fields">{[['fh', '正手'], ['bh', '反手']].map(([face, label]) => {
@@ -614,6 +627,11 @@ function PlayerSettings({ draft, preferences, signIn, storageCopy, onHands, onRu
             {rubberIds.map(id => <option key={id} value={id}>{RUBBERS[id].name}</option>)}
           </select><ChevronDown size={14} aria-hidden="true"/></span>{RUBBERS[rubber]?.description && <small>{RUBBERS[rubber].description}</small>}</label>
         })}</div>
+        {actor === 'me' && beginnerMode && simplification && (
+          <p className="rally-player-simplification-note" role="status" data-testid="player-simplification-note">
+            {simplification.detailNote}
+          </p>
+        )}
         {actor === 'me' && <div className="rally-player-defaults-bar" data-testid="workbench-player-defaults">
           <div className="rally-player-defaults-meta">
             <span className="rally-player-defaults-badge" data-tone={activeConflict ? 'danger' : preferences.snapshot?.pendingSync ? 'warm' : undefined}>{scopeLabel}</span>
@@ -730,6 +748,7 @@ export default function RallyWorkbench({
     initialLibrarySession?.restored?.state ?? createLibraryState({ mode: 'serve' }))
   const [librarySavePending, setLibrarySavePending] = useState(null)
   const [libraryHandoffPending, setLibraryHandoffPending] = useState(null)
+  const [libraryManualMeRubber, setLibraryManualMeRubber] = useState(() => Boolean(initialLibrarySession?.restored?.manualMe))
   const manualLibraryEditRef = useRef(Boolean(initialLibrarySession?.restored?.manualMe))
   const partialLibraryRestoreRef = useRef(
     initialLibrarySession?.restored?.partial ? initialLibrarySession.raw : null,
@@ -936,6 +955,7 @@ export default function RallyWorkbench({
     if (restoredLib?.state) {
       setLibraryState(restoredLib.state)
       manualLibraryEditRef.current = Boolean(restoredLib.manualMe)
+      setLibraryManualMeRubber(Boolean(restoredLib.manualMe))
       partialLibraryRestoreRef.current = restoredLib.partial ? rawLibSession : null
     }
     let pending = null
@@ -1086,7 +1106,10 @@ export default function RallyWorkbench({
       (typeof nextStep === 'number' && typeof curStep === 'number' && nextStep > curStep)
     if (improved) {
       manualLibraryEditRef.current = Boolean(retried.manualMe)
-      const frame = requestAnimationFrame(() => setLibraryState(retried.state))
+      const frame = requestAnimationFrame(() => {
+        setLibraryManualMeRubber(Boolean(retried.manualMe))
+        setLibraryState(retried.state)
+      })
       return () => cancelAnimationFrame(frame)
     }
   }, [draftStorageReady, preferences.loaded, pickedGroups])
@@ -1531,7 +1554,9 @@ export default function RallyWorkbench({
 
   function changeHands(patch) {
     if (viewMode === 'library') {
-      if (Object.hasOwn(patch, 'myHand')) manualLibraryEditRef.current = true
+      if (Object.hasOwn(patch, 'myHand')) {
+        manualLibraryEditRef.current = true
+      }
       updateLibrary(prev => updateLibraryHands(prev, patch))
       return
     }
@@ -1549,7 +1574,10 @@ export default function RallyWorkbench({
 
   function changeRubber(actor, face, id) {
     if (viewMode === 'library') {
-      if (actor === 'me') manualLibraryEditRef.current = true
+      if (actor === 'me') {
+        manualLibraryEditRef.current = true
+        setLibraryManualMeRubber(true)
+      }
       updateLibrary(prev => updateLibraryRubber(prev, actor, face, id))
       return
     }
@@ -1901,9 +1929,24 @@ export default function RallyWorkbench({
     return live ? { id: rec.id, title: live.title || rec.title } : rec
   }, [libraryState.savedRecord, records])
 
+  const defaultSimplification = useMemo(
+    () => (preferences.loaded ? describeBeginnerRubberSimplification(myDefaults) : null),
+    [preferences.loaded, myDefaults],
+  )
+  const mainScreenSimplification = useMemo(() => {
+    if (!defaultSimplification || libraryManualMeRubber) return null
+    const expected = defaultSimplification.items.every(
+      item => (libraryState.rubbers?.me?.[item.face] ?? 'inverted') === item.mappedId,
+    )
+    return expected ? defaultSimplification : null
+  }, [defaultSimplification, libraryManualMeRubber, libraryState.rubbers])
   const inLibrary = viewMode === 'library'
   const showSubbar = !inLibrary && !entry
-  const inPractice = inLibrary && libraryState.tutorial?.active
+  const inPractice = inLibrary && Boolean(libraryState.tutorial?.active)
+  const libraryDone = inLibrary && libraryState.step === 'done'
+  const practiceProgress = inPractice
+    ? (libraryDone ? '完成' : `${libraryState.step + 1}/${libraryStepCount(libraryState.mode)}`)
+    : ''
   const libraryBack = inLibrary && libraryState.step !== 0
   const previousBoard = libraryState.step === 'done' ? libraryState.selectedCards.length - 1 : libraryState.step - 1
   const activeSaveDraft = librarySavePending?.draft ?? saveDraft
@@ -1917,7 +1960,7 @@ export default function RallyWorkbench({
             data-testid="blib-back-btn" onClick={() => updateLibrary(prev => rewindLibraryStep(prev, previousBoard))}>
             <ArrowLeft size={21} aria-hidden="true"/>
           </button> : <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>}
-          {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程</strong> :
+          {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程<span className="blib-tut-progress" data-testid="blib-tutorial-progress">{practiceProgress}</span></strong> :
           <div className="rally-mode-switch rally-view-switch" role="group" aria-label="切换套路库或自己编">
             <button type="button" data-testid="view-tab-library" aria-pressed={inLibrary} onClick={() => switchViewMode('library', { persist: true })}>套路库</button>
             <button type="button" data-testid="view-tab-editor" aria-pressed={!inLibrary} onClick={() => switchViewMode('editor', { persist: true })}>自己编</button>
@@ -1925,13 +1968,15 @@ export default function RallyWorkbench({
         </div>
         <div className="rally-topbar-right">
           {topBarRight}
-          {inPractice ? <button className="blib-skip" type="button" data-testid="blib-tutorial-skip" onClick={handleSkipLibraryTutorial}>跳过教程</button> :
-          <button className="rally-library-button" aria-label="我的笔记" type="button" onClick={() => openNotebookAt(null)}>
+          {inPractice && !libraryDone ? <button className="blib-skip" type="button" data-testid="blib-tutorial-skip" onClick={handleSkipLibraryTutorial}>跳过教程</button> :
+          <button className="rally-library-button" aria-label="我的笔记" title="我的笔记" type="button" onClick={() => openNotebookAt(null)}>
             <Library size={16} aria-hidden="true"/>我的笔记
           </button>}
           <OverflowMenu
             onHandoff={() => handoffLibraryToEditor(getLibraryStepView(libraryState, pickedGroups).activeCard)}
             inLibrary={inLibrary}
+            inPractice={inPractice}
+            libraryStep={libraryState.step}
             entry={Boolean(entry)}
             hasSteps={Boolean(draft.steps.length)}
             onGuide={handleGuideAction}
@@ -2013,6 +2058,7 @@ export default function RallyWorkbench({
         savedRecord={liveLibrarySavedRecord}
         onOpenSaved={openNotebookAt}
         saveBusy={Boolean(librarySavePending)}
+        defaultSimplification={mainScreenSimplification}
       /> : entry ? <div className="rally-landing" data-tour="editor-landing">
         {entry.canReturn && <div className="rally-landing-back">
           <button type="button" className="rally-link-button" onClick={() => { if (entry.fromLibrary) setManager('library'); setEntry(null) }}>
@@ -2307,7 +2353,7 @@ export default function RallyWorkbench({
     </Modal>}
 
     {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
-    {dialog === 'players' && <PlayerSettings draft={playersModalDraft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} beginnerMode={inLibrary} close={() => setDialog(null)}/>}
+    {dialog === 'players' && <PlayerSettings draft={playersModalDraft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} beginnerMode={inLibrary} simplification={inLibrary ? defaultSimplification : null} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {
         try { setPreviewIdea(applySteps(draft, steps)); setDialog('idea-preview') }
