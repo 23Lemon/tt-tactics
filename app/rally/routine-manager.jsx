@@ -369,6 +369,7 @@ function RoutineLibrary({
   savedRoute,
   savedStep,
   onSaved,
+  onDeleted,
 }) {
   const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
@@ -661,6 +662,6 @@ function RoutineLibrary({
     {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)}>
       <CategoryManageContent records={records} activeFilter={category} onMutated={async nextFilter => { setCategory(nextFilter); await reload() }}/>
     </Modal>}
-    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setCursor(null); setFeedback("套路已删除。"); reload() }}/>}
+    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { const deletedItem = overlay.item; setOverlay(null); setCursor(null); setFeedback("套路已删除。"); onDeleted?.(deletedItem); reload() }}/>}
   </>
 }

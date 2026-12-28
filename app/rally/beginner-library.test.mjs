@@ -5,6 +5,7 @@ import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
   classifyLibraryHandoffConflict,
+  clearLibrarySavedRecord,
   confirmLibraryCard,
   createLibraryState,
   describeBeginnerRubberSimplification,
@@ -14,6 +15,7 @@ import {
   libraryServeCardCaption,
   markLibraryRouteSaved,
   prepareLibrarySaveAttempt,
+  reconcileLibrarySavedRecord,
   resetLibraryRoute,
   restoreLibraryState,
   rewindLibraryStep,
@@ -974,4 +976,156 @@ test('我接发开局明确对手发球与第三批文案/样式/占位回归检
   assert.match(wbJsx, /player-simplification-note/)
   assert.match(wbJsx, /inPractice && !libraryDone/)
   assert.match(catJsx, /placeholder = "对手、比赛或日期（选填）"/)
+})
+
+test('套路库删除已保存记录后消除虚假已保存并允许新 ID 重存；异步未刷新或加载失败不误清', () => {
+  let seq = 0
+  const nextId = () => `rec-${++seq}`
+
+  let st = createLibraryState({ mode: 'serve', myHand: 'right', hand: 'right' })
+  for (let i = 0; i < 3; i++) {
+    st = confirmLibraryCard(st, getLibraryStepView(st).cards[0])
+  }
+  assert.equal(st.step, 'done')
+
+  const attempt1 = prepareLibrarySaveAttempt(st, nextId)
+  assert.equal(attempt1.saveId, 'rec-1')
+  const saved = markLibraryRouteSaved(attempt1.state, { id: 'rec-1', title: '我的顺旋套路' })
+  assert.equal(saved.savedRecord.id, 'rec-1')
+
+  // 1. Before async records load / while post-save refresh is still pending / when refresh fails -> MUST NOT clear!
+  const beforeLoaded = reconcileLibrarySavedRecord(saved, [], {
+    recordsLoaded: false,
+    recordsVersion: 0,
+    savedAtVersion: 0,
+    hasSeenRecord: false,
+  })
+  assert.equal(beforeLoaded, saved, '列表尚未加载完成时绝不能误清已保存状态')
+  assert.equal(prepareLibrarySaveAttempt(beforeLoaded, nextId).alreadySaved, true)
+
+  const staleBeforePostSaveRefresh = reconcileLibrarySavedRecord(saved, [{ id: 'other-1', title: '其他' }], {
+    recordsLoaded: true,
+    recordsVersion: 3,
+    savedAtVersion: 3,
+    hasSeenRecord: false,
+  })
+  assert.equal(staleBeforePostSaveRefresh, saved, '保存后的异步刷新未返回或加载失败（版本号未推进）时绝不能误清')
+  assert.equal(prepareLibrarySaveAttempt(staleBeforePostSaveRefresh, nextId).alreadySaved, true)
+
+  // 2. Post-save list arrives with the saved record -> keeps saved state and syncs renamed title
+  const renamed = reconcileLibrarySavedRecord(saved, [{ id: 'rec-1', title: '改名后的顺旋套路' }], {
+    recordsLoaded: true,
+    recordsVersion: 4,
+    savedAtVersion: 3,
+    hasSeenRecord: true,
+  })
+  assert.equal(renamed.savedRecord.title, '改名后的顺旋套路')
+
+  // 3. Direct delete of a DIFFERENT record does not clear our saved record
+  assert.equal(clearLibrarySavedRecord(renamed, 'other-1'), renamed)
+
+  // 4. Direct delete of the saved record immediately clears saved state; route stays on 'done' and re-saves with a NEW ID!
+  const afterDirectDelete = clearLibrarySavedRecord(renamed, 'rec-1')
+  assert.equal(afterDirectDelete.step, 'done')
+  assert.equal(afterDirectDelete.savedRecord, null)
+  assert.equal(afterDirectDelete.savedRouteKey, null)
+  assert.equal(afterDirectDelete.pendingSaveId, null)
+
+  const attempt2 = prepareLibrarySaveAttempt(afterDirectDelete, nextId)
+  assert.equal(attempt2.alreadySaved, false)
+  assert.ok(attempt2.draft)
+  assert.equal(attempt2.saveId, 'rec-2', '删除后原线路重新保存必须分配新 ID')
+
+  // 5. Authoritative post-delete list refresh (e.g., deleted in another tab) also clears saved state cleanly
+  const afterExternalDelete = reconcileLibrarySavedRecord(renamed, [{ id: 'other-1', title: '其他' }], {
+    recordsLoaded: true,
+    recordsVersion: 5,
+    savedAtVersion: 3,
+    hasSeenRecord: true,
+  })
+  assert.equal(afterExternalDelete.savedRecord, null)
+  assert.equal(afterExternalDelete.savedRouteKey, null)
+
+  // 6. Source wiring check: RoutineManager forwards onDeleted and workbench handles immediate + authoritative sync
+  const managerJsx = fs.readFileSync(new URL('./routine-manager.jsx', import.meta.url), 'utf8')
+  const wbJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  assert.match(managerJsx, /onDeleted\?\.\(deletedItem\)/)
+  assert.match(wbJsx, /clearLibrarySavedRecord\(prev, deletedItem\.id\)/)
+  assert.match(wbJsx, /reconcileLibrarySavedRecord\(prev, recordsState\.items/)
+})
+
+test('刷新完成页后回退各板按真实匹配恢复非首卡索引（覆盖反手长胶反手刮与接发多板）', () => {
+  // 1. User repro: 双右我双反对方反手长胶，我发不转反手长 -> 第二板选非首卡「反手刮 → 反手长」-> 第三板选「反手拉 → 反手长」-> 完成 -> 刷新 -> 点第二板回原卡
+  let st = createLibraryState({
+    mode: 'serve',
+    myHand: 'right',
+    hand: 'right',
+    rubbers: { me: { fh: 'inverted', bh: 'inverted' }, opponent: { fh: 'inverted', bh: 'longOx' } },
+  })
+  st = selectLibraryFamily(st, 'plain')
+  const v0 = getLibraryStepView(st)
+  const nbIdx = v0.cards.findIndex(c => c.key === 'plainnb')
+  assert.ok(nbIdx > 0, 'plainnb 应为非首卡以同时验证第 1 板索引恢复')
+  st = confirmLibraryCard(setLibraryPreview(st, nbIdx), v0.cards[nbIdx])
+
+  const v1 = getLibraryStepView(st)
+  const scrapeIdx = v1.cards.findIndex(c => c.tech === 'bhScrape' && c.zone === 'bh-long')
+  assert.ok(scrapeIdx > 0, '反手刮 → 反手长 应为非首卡')
+  st = confirmLibraryCard(setLibraryPreview(st, scrapeIdx), v1.cards[scrapeIdx])
+
+  const v2 = getLibraryStepView(st)
+  const loopIdx = v2.cards.findIndex(c => c.tech === 'bhLoopTop' && c.zone === 'bh-long')
+  assert.ok(loopIdx >= 0)
+  st = confirmLibraryCard(setLibraryPreview(st, loopIdx), v2.cards[loopIdx])
+  assert.equal(st.step, 'done')
+
+  // Simulate full browser refresh via session snapshot restore
+  const snap = serializeLibrarySession(st, { viewMode: 'library' })
+  const restored = restoreLibraryState(snap)
+  assert.ok(restored?.state)
+  assert.equal(restored.state.step, 'done')
+  assert.equal(restored.state.selectedCards[1].previewIndex, scrapeIdx)
+
+  // Click board 2 after refresh -> MUST restore 反手刮 → 反手长 (scrapeIdx), NOT index 0!
+  const rewoundB2 = rewindLibraryStep(restored.state, 1)
+  assert.equal(rewoundB2.step, 1)
+  assert.equal(rewoundB2.previewIndex, scrapeIdx)
+  assert.equal(getLibraryStepView(rewoundB2).activeCard.title, '反手刮 → 反手长')
+
+  // Click board 1 after refresh -> restores plainnb (nbIdx)
+  const rewoundB1 = rewindLibraryStep(restored.state, 0)
+  assert.equal(rewoundB1.step, 0)
+  assert.equal(rewoundB1.previewIndex, nbIdx)
+  assert.equal(getLibraryStepView(rewoundB1).activeCard.key, 'plainnb')
+
+  // Even if stored previewIndex on selectedCards[1] is stale (0), rewindLibraryStep matches by real card identity!
+  const stalePreviewState = {
+    ...restored.state,
+    selectedCards: restored.state.selectedCards.map((c, i) => (i === 1 ? { ...c, previewIndex: 0 } : c)),
+  }
+  const matchedRewind = rewindLibraryStep(stalePreviewState, 1)
+  assert.equal(matchedRewind.previewIndex, scrapeIdx)
+  assert.equal(getLibraryStepView(matchedRewind).activeCard.title, '反手刮 → 反手长')
+
+  // 2. Receive mode (4 boards): select non-first cards on B1, B2, B3, B4 -> refresh -> every board rewinds to its exact original card!
+  let rcv = createLibraryState({ mode: 'receive', myHand: 'right', hand: 'right' })
+  rcv = selectLibraryFamily(rcv, 'hook')
+  const chosenIndices = []
+  const chosenTitles = []
+  for (let step = 0; step < 4; step++) {
+    const view = getLibraryStepView(rcv)
+    const pickIdx = view.cards.length > 1 ? view.cards.length - 1 : 0
+    chosenIndices.push(pickIdx)
+    chosenTitles.push(view.cards[pickIdx].title)
+    rcv = confirmLibraryCard(setLibraryPreview(rcv, pickIdx), view.cards[pickIdx])
+  }
+  assert.equal(rcv.step, 'done')
+  const rcvRestored = restoreLibraryState(serializeLibrarySession(rcv, { viewMode: 'library' }))
+  assert.equal(rcvRestored.state.step, 'done')
+  for (let step = 0; step < 4; step++) {
+    const rw = rewindLibraryStep(rcvRestored.state, step)
+    assert.equal(rw.step, step)
+    assert.equal(rw.previewIndex, chosenIndices[step], `receive step ${step} should restore exact index`)
+    assert.equal(getLibraryStepView(rw).activeCard.title, chosenTitles[step])
+  }
 })

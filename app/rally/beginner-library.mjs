@@ -328,7 +328,27 @@ export function confirmLibraryCard(state, card) {
   }
 }
 
-export function rewindLibraryStep(state, targetStep) {
+function findMatchingReplyIndex(cards, target) {
+  if (!Array.isArray(cards) || !cards.length || !target) return -1
+  if (typeof target.id === 'string' && target.id) {
+    const byId = cards.findIndex(c => c.id === target.id)
+    if (byId >= 0) return byId
+  }
+  const tech = target.stepSpec?.tech ?? target.tech
+  const zone = target.stepSpec?.zone ?? target.zone
+  const face = target.stepSpec?.face ?? target.face
+  if (tech && zone) {
+    const bySpec = cards.findIndex(c =>
+      (c.stepSpec?.tech ?? c.tech) === tech &&
+      (c.stepSpec?.zone ?? c.zone) === zone &&
+      (face ? c.stepSpec?.face === face : !c.stepSpec?.face),
+    )
+    if (bySpec >= 0) return bySpec
+  }
+  return -1
+}
+
+export function rewindLibraryStep(state, targetStep, preferences = []) {
   const currentNum = state.step === 'done' ? libraryStepCount(state.mode) : state.step
   if (!Number.isInteger(targetStep) || targetStep < 0 || targetStep >= currentNum) return state
 
@@ -367,15 +387,28 @@ export function rewindLibraryStep(state, targetStep) {
     active: targetStep,
     pendingStep: false,
   }
-  return {
+  const prevCard = state.selectedCards[targetStep] ?? null
+  const rewoundBase = {
     ...state,
     step: targetStep,
-    previewIndex: state.selectedCards[targetStep]?.previewIndex ?? 0,
+    previewIndex: 0,
     draft: nextDraft,
     selectedCards: state.selectedCards.slice(0, targetStep),
     savedRouteKey: null,
     savedRecord: null,
     pendingSaveId: null,
+  }
+  const boardView = getLibraryStepView(rewoundBase, preferences)
+  const matchedIndex = findMatchingReplyIndex(boardView.cards, prevCard)
+  const fallbackIndex =
+    Number.isInteger(prevCard?.previewIndex) &&
+    prevCard.previewIndex >= 0 &&
+    prevCard.previewIndex < boardView.cards.length
+      ? prevCard.previewIndex
+      : 0
+  return {
+    ...rewoundBase,
+    previewIndex: matchedIndex >= 0 ? matchedIndex : fallbackIndex,
   }
 }
 
@@ -790,6 +823,43 @@ export function markLibraryRouteSaved(state, record) {
   }
 }
 
+export function clearLibrarySavedRecord(state, deletedId = null) {
+  if (!state) return state
+  const currentId = state.savedRecord?.id || state.savedRouteKey
+  if (!currentId) return state
+  if (deletedId && currentId !== deletedId) return state
+  return {
+    ...state,
+    savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
+  }
+}
+
+export function reconcileLibrarySavedRecord(
+  state,
+  records,
+  { recordsLoaded = false, recordsVersion = 0, savedAtVersion = 0, hasSeenRecord = false } = {},
+) {
+  const savedId = state?.savedRecord?.id
+  if (!savedId || !recordsLoaded || !Array.isArray(records)) return state
+  const live = records.find(item => item?.id === savedId)
+  if (live) {
+    const nextTitle = typeof live.title === 'string' && live.title ? live.title : state.savedRecord.title
+    if (nextTitle !== state.savedRecord.title) {
+      return {
+        ...state,
+        savedRecord: { ...state.savedRecord, title: nextTitle },
+      }
+    }
+    return state
+  }
+  if (recordsVersion > savedAtVersion || hasSeenRecord) {
+    return clearLibrarySavedRecord(state, savedId)
+  }
+  return state
+}
+
 export function classifyLibraryHandoffConflict(targetDraft, { hasPendingFinal = false } = {}) {
   if (!targetDraft) return { conflict: false, kind: 'none', title: '' }
   const dirty = hasUnsavedWork(targetDraft) || Boolean(hasPendingFinal)
@@ -859,17 +929,19 @@ export function restoreLibraryState(snapshot, preferences = []) {
   let partial = false
   const hasServe = typeof snapshot.serveKey === 'string' && snapshot.serveKey.length > 0
   if (hasServe) {
-    const step0View = getLibraryStepView(st, preferences)
-    let matchedServe = step0View.cards.find(c => c.key === snapshot.serveKey) ?? null
-    if (!matchedServe && !st.tutorial?.active) {
+    let step0View = getLibraryStepView(st, preferences)
+    let matchedServeIdx = step0View.cards.findIndex(c => c.key === snapshot.serveKey)
+    if (matchedServeIdx < 0 && !st.tutorial?.active) {
       const spec = BEGINNER_SERVE_BY_KEY[snapshot.serveKey]
       if (spec && beginnerFamiliesFor(st).includes(spec.family)) {
         st = selectLibraryFamily(st, spec.family)
-        matchedServe = getLibraryStepView(st, preferences).cards.find(c => c.key === snapshot.serveKey) ?? null
+        step0View = getLibraryStepView(st, preferences)
+        matchedServeIdx = step0View.cards.findIndex(c => c.key === snapshot.serveKey)
       }
     }
+    const matchedServe = matchedServeIdx >= 0 ? step0View.cards[matchedServeIdx] : null
     if (matchedServe) {
-      const confirmed = confirmLibraryCard(st, matchedServe)
+      const confirmed = confirmLibraryCard(setLibraryPreview(st, matchedServeIdx), matchedServe)
       if (confirmed.step === 1) {
         st = confirmed
         const maxReplies = libraryStepCount(mode) - 1
@@ -880,19 +952,12 @@ export function restoreLibraryState(snapshot, preferences = []) {
             break
           }
           const boardView = getLibraryStepView(st, preferences)
-          const matchCard =
-            (typeof reply.id === 'string' ? boardView.cards.find(c => c.id === reply.id) : null) ??
-            boardView.cards.find(c =>
-              c.stepSpec?.tech === reply.tech &&
-              c.stepSpec?.zone === reply.zone &&
-              (reply.face ? c.stepSpec?.face === reply.face : !c.stepSpec?.face),
-            ) ??
-            null
-          if (!matchCard) {
+          const matchIndex = findMatchingReplyIndex(boardView.cards, reply)
+          if (matchIndex < 0) {
             partial = true
             break
           }
-          const nextSt = confirmLibraryCard(st, matchCard)
+          const nextSt = confirmLibraryCard(setLibraryPreview(st, matchIndex), boardView.cards[matchIndex])
           if (nextSt === st) {
             partial = true
             break

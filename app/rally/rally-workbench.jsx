@@ -36,6 +36,7 @@ import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
   classifyLibraryHandoffConflict,
+  clearLibrarySavedRecord,
   confirmLibraryCard,
   createLibraryState,
   describeBeginnerRubberSimplification,
@@ -44,6 +45,7 @@ import {
   libraryStepCount,
   markLibraryRouteSaved,
   prepareLibrarySaveAttempt,
+  reconcileLibrarySavedRecord,
   resetLibraryRoute,
   restoreLibraryState,
   rewindLibraryStep,
@@ -785,7 +787,10 @@ export default function RallyWorkbench({
   const [managerTarget, setManagerTarget] = useState(null)
   const [toast, setToast] = useState(null)
   const [toastPaused, setToastPaused] = useState(false)
-  const [records, setRecords] = useState([])
+  const [recordsState, setRecordsState] = useState({ items: [], version: 0, loaded: false })
+  const records = recordsState.items
+  const recordsVersionRef = useRef(0)
+  const librarySavedTrackerRef = useRef(null)
   const fromNotebook = useRef({ serve: Boolean(drafts.serve.saved), receive: Boolean(drafts.receive.saved) })
   const replayRef = useRef(null)
   const [replayReset, setReplayReset] = useState(0)
@@ -882,7 +887,10 @@ export default function RallyWorkbench({
   const refreshRecords = useCallback(() => {
     const request = ++librarySequence.current
     routines.listRoutines().then(items => {
-      if (request === librarySequence.current) setRecords(items)
+      if (request === librarySequence.current && Array.isArray(items)) {
+        const nextVersion = ++recordsVersionRef.current
+        setRecordsState({ items, version: nextVersion, loaded: true })
+      }
     }).catch(() => {})
   }, [routines])
 
@@ -891,6 +899,26 @@ export default function RallyWorkbench({
     refreshRecords()
     return routines.subscribeRoutines(refreshRecords)
   }, [canStoreRoutines, refreshRecords, routines])
+
+  useEffect(() => {
+    if (!recordsState.loaded) return
+    const currentSaved = libraryStateRef.current.savedRecord
+    if (!currentSaved?.id) return
+    const tracker = librarySavedTrackerRef.current
+    const tracked = tracker?.id === currentSaved.id ? tracker : null
+    const exists = recordsState.items.some(item => item?.id === currentSaved.id)
+    if (tracked && exists) {
+      tracked.seen = true
+    } else if (tracked && (recordsState.version > tracked.savedAtVersion || tracked.seen)) {
+      librarySavedTrackerRef.current = null
+    }
+    setLibraryState(prev => reconcileLibrarySavedRecord(prev, recordsState.items, {
+      recordsLoaded: recordsState.loaded,
+      recordsVersion: recordsState.version,
+      savedAtVersion: tracked ? tracked.savedAtVersion : recordsState.version,
+      hasSeenRecord: Boolean(tracked?.seen),
+    }))
+  }, [recordsState])
 
   // Track soft-keyboard / focused text input so mobile court sticky auto-releases.
   useEffect(() => {
@@ -1744,6 +1772,11 @@ export default function RallyWorkbench({
         }
       } else {
         setToast(null)
+        librarySavedTrackerRef.current = {
+          id: item.id,
+          savedAtVersion: recordsVersionRef.current,
+          seen: false,
+        }
         updateLibrary(prev =>
           libraryRouteSignature(prev) === pendingSave.routeSignature
             ? markLibraryRouteSaved(prev, item)
@@ -1957,7 +1990,7 @@ export default function RallyWorkbench({
       <div className="rally-topbar-inner">
         <div className="rally-topbar-left">
           {libraryBack ? <button className="rally-icon-button" type="button" aria-label="上一步"
-            data-testid="blib-back-btn" onClick={() => updateLibrary(prev => rewindLibraryStep(prev, previousBoard))}>
+            data-testid="blib-back-btn" onClick={() => updateLibrary(prev => rewindLibraryStep(prev, previousBoard, pickedGroups))}>
             <ArrowLeft size={21} aria-hidden="true"/>
           </button> : <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>}
           {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程<span className="blib-tut-progress" data-testid="blib-tutorial-progress">{practiceProgress}</span></strong> :
@@ -2049,7 +2082,7 @@ export default function RallyWorkbench({
         onSelectFamily={fam => updateLibrary(prev => selectLibraryFamily(prev, fam))}
         onPreviewIndex={idx => updateLibrary(prev => setLibraryPreview(prev, idx))}
         onConfirmCard={card => updateLibrary(prev => confirmLibraryCard(prev, card))}
-        onRewindStep={stepIdx => updateLibrary(prev => rewindLibraryStep(prev, stepIdx))}
+        onRewindStep={stepIdx => updateLibrary(prev => rewindLibraryStep(prev, stepIdx, pickedGroups))}
         onOpenSettings={() => openPlayers(false)}
         onRestorePreferences={async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) }}
         onSaveRoutine={handleLibrarySave}
@@ -2317,6 +2350,15 @@ export default function RallyWorkbench({
         onOpen={openRoutine}
         onNew={newFromNotebook}
         onSaved={savedRoutine}
+        onDeleted={deletedItem => {
+          if (deletedItem?.id) {
+            if (librarySavedTrackerRef.current?.id === deletedItem.id) {
+              librarySavedTrackerRef.current = null
+            }
+            updateLibrary(prev => clearLibrarySavedRecord(prev, deletedItem.id))
+            refreshRecords()
+          }
+        }}
       />
     </RoutineStorage.Provider>
 
