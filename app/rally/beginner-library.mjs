@@ -17,6 +17,7 @@ import {
   getAnalysis,
   getStatus,
   goTo,
+  hasUnsavedWork,
   setHands,
   setRubber,
   updateServe,
@@ -91,6 +92,8 @@ export function createLibraryState({
     draft: createFreshDraft(cleanMode, myHand, hand, cleanRubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
     tutorial,
   })
 }
@@ -150,6 +153,8 @@ export function sanitizeLibraryState(state) {
       draft: createFreshDraft(next.mode, next.myHand, next.hand, cleanRubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     }
   }
 
@@ -167,6 +172,8 @@ export function selectLibraryMode(state, nextMode) {
     draft: createFreshDraft(cleanMode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -182,6 +189,8 @@ export function selectLibraryFamily(state, family) {
     draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -199,6 +208,8 @@ export function resetLibraryRoute(state) {
     draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -213,6 +224,8 @@ export function startLibraryTutorial(state) {
     draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
     tutorial: { active: true, keys },
   })
 }
@@ -229,6 +242,8 @@ export function skipLibraryTutorial(state) {
     draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
     selectedCards: [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -249,6 +264,8 @@ export function advanceLibraryTutorial(state, { saved = false } = {}) {
       draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     }),
   }
 }
@@ -270,6 +287,8 @@ export function confirmLibraryCard(state, card) {
       draft: goTo(withServe, 1),
       selectedCards: [card],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     }
   }
 
@@ -289,6 +308,8 @@ export function confirmLibraryCard(state, card) {
       draft: { ...nextDraft, active: -1 },
       selectedCards: nextSelected,
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     }
   }
 
@@ -299,6 +320,8 @@ export function confirmLibraryCard(state, card) {
     draft: goTo(nextDraft, nextStep),
     selectedCards: nextSelected,
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   }
 }
 
@@ -329,6 +352,8 @@ export function rewindLibraryStep(state, targetStep) {
       draft: createFreshDraft(state.mode, state.myHand, state.hand, state.rubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -346,6 +371,8 @@ export function rewindLibraryStep(state, targetStep) {
     draft: nextDraft,
     selectedCards: state.selectedCards.slice(0, targetStep),
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   }
 }
 
@@ -368,6 +395,8 @@ export function applyMyDefaultsToLibraryState(state, myDefaults) {
     rubbers: nextRubbers,
     draft: createFreshDraft(state.mode, nextMyHand, state.hand, nextRubbers),
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -384,6 +413,8 @@ export function updateLibraryHands(state, patch) {
       draft: createFreshDraft(state.mode, myHand, hand, state.rubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -401,6 +432,8 @@ export function updateLibraryHands(state, patch) {
       draft: createFreshDraft(state.mode, myHand, hand, state.rubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -416,6 +449,8 @@ export function updateLibraryHands(state, patch) {
     draft: goTo(nextHandsDraft, 1),
     selectedCards: refreshedServe ? [serveCardFromSpec(refreshedServe)] : [],
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -438,6 +473,8 @@ export function updateLibraryRubber(state, actor, face, rubberId) {
       draft: createFreshDraft(state.mode, state.myHand, state.hand, nextRubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -448,6 +485,8 @@ export function updateLibraryRubber(state, actor, face, rubberId) {
       draft: createFreshDraft(state.mode, state.myHand, state.hand, nextRubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -467,6 +506,8 @@ export function updateLibraryRubber(state, actor, face, rubberId) {
       draft: createFreshDraft(state.mode, state.myHand, state.hand, nextRubbers),
       selectedCards: [],
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -486,6 +527,8 @@ export function updateLibraryRubber(state, actor, face, rubberId) {
       draft: { ...updatedDraft, active: -1 },
       selectedCards: updatedSelected,
       savedRouteKey: null,
+      savedRecord: null,
+      pendingSaveId: null,
     })
   }
 
@@ -504,6 +547,8 @@ export function updateLibraryRubber(state, actor, face, rubberId) {
     draft: trimmedDraft,
     selectedCards: updatedSelected.slice(0, nextStep),
     savedRouteKey: null,
+    savedRecord: null,
+    pendingSaveId: null,
   })
 }
 
@@ -690,4 +735,187 @@ export function toEditorHandoffDraft(state, previewCard = null) {
     return { ...updateServe(base, { family: state.family }), active: 0, saved: null }
   }
   return { ...goTo(state.draft, state.step), saved: null }
+}
+
+export function libraryRouteSignature(state) {
+  if (!state) return ''
+  return JSON.stringify({
+    mode: state.mode,
+    step: state.step,
+    myHand: state.myHand,
+    hand: state.hand,
+    rubbers: normalizeBeginnerRubbers(state.rubbers),
+    tutorial: Boolean(state.tutorial?.active),
+    steps: state.draft?.steps ?? [],
+  })
+}
+
+export function prepareLibrarySaveAttempt(state, createId) {
+  if (!state || state.step !== 'done') {
+    return { state, draft: null, saveId: null, alreadySaved: false, routeSignature: '' }
+  }
+  if (state.savedRouteKey || state.savedRecord?.id) {
+    return { state, draft: null, saveId: null, alreadySaved: true, routeSignature: libraryRouteSignature(state) }
+  }
+  const draft = toLibrarySaveDraft(state)
+  if (!draft) {
+    return { state, draft: null, saveId: null, alreadySaved: false, routeSignature: '' }
+  }
+  const saveId = state.pendingSaveId || (typeof createId === 'function' ? createId() : null)
+  const nextState = saveId && saveId !== state.pendingSaveId
+    ? { ...state, pendingSaveId: saveId }
+    : state
+  return {
+    state: nextState,
+    draft,
+    saveId,
+    alreadySaved: false,
+    routeSignature: libraryRouteSignature(nextState),
+  }
+}
+
+export function markLibraryRouteSaved(state, record) {
+  if (!state || state.step !== 'done' || !record?.id) return state
+  return {
+    ...state,
+    savedRouteKey: record.id,
+    savedRecord: {
+      id: record.id,
+      title: typeof record.title === 'string' ? record.title : '',
+    },
+    pendingSaveId: null,
+  }
+}
+
+export function classifyLibraryHandoffConflict(targetDraft, { hasPendingFinal = false } = {}) {
+  if (!targetDraft) return { conflict: false, kind: 'none', title: '' }
+  const dirty = hasUnsavedWork(targetDraft) || Boolean(hasPendingFinal)
+  if (targetDraft.saved) {
+    return {
+      conflict: true,
+      kind: dirty ? 'editing-dirty' : 'editing-clean',
+      title: typeof targetDraft.saved.title === 'string' ? targetDraft.saved.title : '',
+    }
+  }
+  if (dirty) {
+    return { conflict: true, kind: 'unsaved-draft', title: '' }
+  }
+  return { conflict: false, kind: 'none', title: '' }
+}
+
+export function serializeLibrarySession(state, { viewMode = 'library', manualMe = false, clearProgress = false } = {}) {
+  const cleanView = viewMode === 'editor' ? 'editor' : 'library'
+  if (!state) return { v: 1, viewMode: cleanView }
+  const safe = sanitizeLibraryState(state)
+  const isSaved = Boolean(safe.savedRouteKey || safe.savedRecord?.id)
+  const dropRoute = Boolean(clearProgress || isSaved)
+  const serveCard = dropRoute ? null : safe.selectedCards[0]
+  const serveKey = serveCard?.key || serveKeyFromStep(dropRoute ? null : safe.draft?.steps?.[0])
+  const replies = dropRoute || !serveKey
+    ? []
+    : safe.selectedCards.slice(1).map(card => ({
+        ...(card?.id ? { id: card.id } : {}),
+        tech: card?.stepSpec?.tech ?? card?.tech ?? '',
+        zone: card?.stepSpec?.zone ?? card?.zone ?? '',
+        ...(card?.stepSpec?.face ? { face: card.stepSpec.face } : {}),
+      })).filter(reply => reply.tech && reply.zone)
+
+  return {
+    v: 1,
+    viewMode: cleanView,
+    mode: safe.mode,
+    myHand: safe.myHand,
+    hand: safe.hand,
+    rubbers: normalizeBeginnerRubbers(safe.rubbers),
+    manualMe: Boolean(manualMe),
+    family: safe.family,
+    tutorial: dropRoute ? false : Boolean(safe.tutorial?.active),
+    previewIndex: dropRoute ? 0 : Math.max(0, Number.isInteger(safe.previewIndex) ? safe.previewIndex : 0),
+    serveKey: serveKey || null,
+    replies,
+  }
+}
+
+export function restoreLibraryState(snapshot, preferences = []) {
+  if (!snapshot || typeof snapshot !== 'object' || snapshot.v !== 1) return null
+  const mode = snapshot.mode === 'receive' ? 'receive' : snapshot.mode === 'serve' ? 'serve' : null
+  if (!mode) return null
+  const myHand = snapshot.myHand === 'left' ? 'left' : snapshot.myHand === 'right' ? 'right' : 'right'
+  const hand = snapshot.hand === 'left' ? 'left' : snapshot.hand === 'right' ? 'right' : 'right'
+  const rubbers = normalizeBeginnerRubbers(snapshot.rubbers)
+  const startTutorial = snapshot.tutorial === true
+
+  let st = createLibraryState({ mode, myHand, hand, rubbers, startTutorial })
+  if (!startTutorial && typeof snapshot.family === 'string') {
+    const families = beginnerFamiliesFor(st)
+    if (families.includes(snapshot.family)) {
+      st = selectLibraryFamily(st, snapshot.family)
+    }
+  }
+
+  let partial = false
+  const hasServe = typeof snapshot.serveKey === 'string' && snapshot.serveKey.length > 0
+  if (hasServe) {
+    const step0View = getLibraryStepView(st, preferences)
+    let matchedServe = step0View.cards.find(c => c.key === snapshot.serveKey) ?? null
+    if (!matchedServe && !st.tutorial?.active) {
+      const spec = BEGINNER_SERVE_BY_KEY[snapshot.serveKey]
+      if (spec && beginnerFamiliesFor(st).includes(spec.family)) {
+        st = selectLibraryFamily(st, spec.family)
+        matchedServe = getLibraryStepView(st, preferences).cards.find(c => c.key === snapshot.serveKey) ?? null
+      }
+    }
+    if (matchedServe) {
+      const confirmed = confirmLibraryCard(st, matchedServe)
+      if (confirmed.step === 1) {
+        st = confirmed
+        const maxReplies = libraryStepCount(mode) - 1
+        const rawReplies = Array.isArray(snapshot.replies) ? snapshot.replies.slice(0, maxReplies) : []
+        for (const reply of rawReplies) {
+          if (!reply || typeof reply !== 'object' || typeof reply.tech !== 'string' || typeof reply.zone !== 'string') {
+            partial = true
+            break
+          }
+          const boardView = getLibraryStepView(st, preferences)
+          const matchCard =
+            (typeof reply.id === 'string' ? boardView.cards.find(c => c.id === reply.id) : null) ??
+            boardView.cards.find(c =>
+              c.stepSpec?.tech === reply.tech &&
+              c.stepSpec?.zone === reply.zone &&
+              (reply.face ? c.stepSpec?.face === reply.face : !c.stepSpec?.face),
+            ) ??
+            null
+          if (!matchCard) {
+            partial = true
+            break
+          }
+          const nextSt = confirmLibraryCard(st, matchCard)
+          if (nextSt === st) {
+            partial = true
+            break
+          }
+          st = nextSt
+        }
+      } else {
+        partial = true
+      }
+    } else {
+      partial = true
+    }
+  }
+
+  if (st.step !== 'done' && Number.isInteger(snapshot.previewIndex) && snapshot.previewIndex > 0) {
+    const currentView = getLibraryStepView(st, preferences)
+    if (currentView.cards.length > 0) {
+      const clamped = Math.min(snapshot.previewIndex, currentView.cards.length - 1)
+      st = setLibraryPreview(st, clamped)
+    }
+  }
+
+  return {
+    state: sanitizeLibraryState(st),
+    manualMe: Boolean(snapshot.manualMe),
+    hasProgress: st.step !== 0 || Boolean(st.tutorial?.active) || st.mode !== 'serve' || st.previewIndex > 0,
+    partial,
+  }
 }

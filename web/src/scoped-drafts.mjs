@@ -1,5 +1,6 @@
 import { createDraftStorage, draftModes, draftStorageKey } from "../../app/rally/draft-storage.mjs"
 import { buildRoutineSteps, getStatus, hasUnsavedWork } from "../../app/rally/rally-domain.mjs"
+import { clearLibrarySession, resolveWebStartupScope } from "../../app/rally/startup-preference.mjs"
 import { validateSteps } from "../../lib/table-tennis/catalog.mjs"
 
 export const WEB_AUTH_CHANNEL = "tt-tactics:web:auth"
@@ -157,7 +158,11 @@ export function clearWebDraftsIfUnchanged(accountId, expectedRawDrafts = {}, sto
  * Thoroughly remove all draft keys strictly for the given accountId (or guest when null).
  * Never touches guest drafts when clearing a signed-in account, and never touches other accounts.
  */
-export function clearWebDrafts(accountId, storage = globalThis.localStorage) {
+export function clearWebDrafts(
+  accountId,
+  storage = globalThis.localStorage,
+  sessionStorageImpl = globalThis.sessionStorage,
+) {
   const scope = resolveWebDraftScope(accountId)
   let removed = 0
   for (const mode of draftModes) {
@@ -169,6 +174,7 @@ export function clearWebDrafts(accountId, storage = globalThis.localStorage) {
       storage?.removeItem(key)
     } catch { /* Best-effort cleanup. */ }
   }
+  clearLibrarySession(sessionStorageImpl, resolveWebStartupScope(accountId))
   return removed
 }
 

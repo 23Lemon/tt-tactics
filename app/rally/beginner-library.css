@@ -247,6 +247,165 @@
 .blib-summary-row strong { font-size: clamp(13px, 3.8vw, 16px); }
 .blib-secondary-actions { justify-content: space-around; }
 .blib-secondary-actions button:first-child { color: var(--library-muted); }
+.blib-secondary-actions.is-saved {
+  justify-content: space-between;
+  gap: 6px;
+}
+.blib-secondary-actions.is-saved button {
+  font-size: clamp(13px, 3.7vw, 15px);
+  color: #133e33;
+}
+.blib-secondary-actions.is-saved button:last-child {
+  color: var(--library-muted);
+}
+.blib-saved-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: #defbe6;
+  border: 1px solid #133e3326;
+  color: var(--library-ink);
+  font-size: clamp(13px, 3.6vw, 14px);
+  font-weight: 600;
+  text-align: left;
+  box-sizing: border-box;
+}
+.blib-saved-badge {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #133e33;
+  color: #a7f0ba;
+  display: grid;
+  place-items: center;
+}
+.blib-saved-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* In-flow top feedback notice in 套路库: never covers primary CTA, pager arrows, tabs, or court. */
+.rally-app[data-library] .rally-toast.blib-toast {
+  position: relative;
+  inset: auto;
+  transform: none;
+  z-index: auto;
+  width: min(520px, calc(100% - 20px));
+  margin: 4px auto 4px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 14px;
+  background: #defbe6;
+  color: var(--library-ink);
+  border: 1px solid #133e332e;
+  box-shadow: 0 4px 12px #102f2912;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 13px;
+  line-height: 1.32;
+  box-sizing: border-box;
+}
+.rally-app[data-library] .blib-toast-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #133e33;
+  color: #a7f0ba;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-text {
+  grid-column: 2;
+  font-weight: 600;
+  color: var(--library-ink);
+  text-align: left;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-close {
+  grid-area: 1 / 3;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border-radius: 50%;
+  color: var(--library-muted);
+  cursor: pointer;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-close:hover {
+  color: var(--library-ink);
+  background: #133e3312;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-close:focus-visible,
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-action:focus-visible {
+  outline: 2px solid #156f61;
+  outline-offset: 1px;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-actions {
+  grid-column: 2 / 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-action {
+  min-height: 30px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #133e3333;
+  background: #ffffffd9;
+  color: #133e33;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.rally-app[data-library] .rally-toast.blib-toast .rally-toast-action:hover {
+  background: #ffffff;
+}
+.rally-app[data-library][data-has-toast] .blib-step-section,
+.rally-app[data-library][data-has-toast] .blib-complete {
+  min-height: auto;
+}
+.rally-app[data-library][data-has-toast] .blib-intro {
+  min-height: 76px;
+  gap: 0;
+  padding-top: 0;
+}
+.rally-app[data-library][data-has-toast] .blib-center {
+  padding-block: 4px;
+}
+.rally-app[data-library][data-has-toast] .blib-caption:not(:has(p)) {
+  min-height: 4px;
+}
+.rally-app[data-library][data-has-toast] .blib-pager {
+  margin-top: 4px;
+}
+@media (min-width: 740px) {
+  .rally-app[data-library] .rally-toast.blib-toast {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    width: min(720px, calc(100% - 40px));
+    padding: 6px 8px 6px 12px;
+    gap: 8px;
+  }
+  .rally-app[data-library] .rally-toast.blib-toast .rally-toast-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .rally-app[data-library] .rally-toast.blib-toast .rally-toast-actions {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .rally-app[data-library] .rally-toast.blib-toast .rally-toast-close {
+    flex: none;
+  }
+}
 @media (min-width: 740px) {
   .blib-deck { --spread: 84%; }
 }
@@ -256,6 +415,7 @@
   .blib-center { padding-block: 5px; }
   .blib-shell { --card-w: min(80vw, 290px); --card-h: max(291px, 49dvh); }
   .blib-pager { margin-top: 4px; }
+  .rally-app[data-library][data-has-toast] .blib-shell { --card-h: max(248px, 42dvh); }
 }
 @media (max-height: 610px) {
   .rally-app[data-library] .rally-topbar-inner { min-height: 48px; height: 48px; padding-block: 2px; }
@@ -267,6 +427,14 @@
   .blib-paddle { top: 15%; }
   .blib-complete-court { width: min(100%, 39dvh); }
   .blib-summary-list .blib-summary-row { padding-block: 6px; }
+  .blib-saved-banner { padding: 6px 10px; font-size: 12.5px; }
+  .rally-app[data-library] .rally-toast.blib-toast { padding: 5px 7px 5px 9px; font-size: 12px; gap: 3px 6px; }
+  .rally-app[data-library][data-has-toast] .blib-shell { --card-h: 210px; --card-w: min(76vw, 232px); }
+  .rally-app[data-library][data-has-toast] .blib-intro { min-height: 68px; }
+  .rally-app[data-library][data-has-toast] .blib-roles button { min-height: 36px; font-size: 17px; }
+  .rally-app[data-library][data-has-toast] .blib-roles button[aria-pressed=true] { font-size: 22px; }
+  .rally-app[data-library][data-has-toast] .blib-family-tabs button { min-height: 36px; }
+  .rally-app[data-library][data-has-toast] .blib-shell .blib-primary { height: 48px; }
 }
 @media (max-width: 380px) {
   .rally-app[data-library] .rally-view-switch { gap: 9px; padding-left: 0; }

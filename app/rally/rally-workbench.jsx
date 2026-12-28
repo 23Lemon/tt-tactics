@@ -22,29 +22,36 @@ import { draftModes } from './draft-storage.mjs'
 import { DefaultNotebookSwitch } from './default-notebook-switch.jsx'
 import {
   createDefaultNotebookPreference,
+  createLibrarySessionStore,
   createTourSeenPreference,
   createViewModePreference,
   hasStartupPriorityUrl,
   resolveInitialViewMode,
   shouldAutoOpenNotebookOnStartup,
 } from './startup-preference.mjs'
+import { createRoutineId } from './routine-id.mjs'
 import { BEGINNER_RUBBER_OPTIONS } from '../../lib/table-tennis/beginner-serves.mjs'
 import BeginnerLibrary from './beginner-library.jsx'
 import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
+  classifyLibraryHandoffConflict,
   confirmLibraryCard,
   getLibraryStepView,
   createLibraryState,
+  libraryRouteSignature,
+  markLibraryRouteSaved,
+  prepareLibrarySaveAttempt,
   resetLibraryRoute,
+  restoreLibraryState,
   rewindLibraryStep,
   selectLibraryFamily,
   selectLibraryMode,
+  serializeLibrarySession,
   setLibraryPreview,
   skipLibraryTutorial,
   startLibraryTutorial,
   toEditorHandoffDraft,
-  toLibrarySaveDraft,
   updateLibraryHands,
   updateLibraryRubber,
 } from './beginner-library.mjs'
@@ -693,8 +700,22 @@ export default function RallyWorkbench({
     ),
     [resolvedStartupPref],
   )
+  const librarySessionStore = useMemo(
+    () => createLibrarySessionStore(
+      () => window.sessionStorage,
+      resolvedStartupPref.scope ?? (() => 'default'),
+    ),
+    [resolvedStartupPref],
+  )
 
   const [initial] = useState(() => signIn ? null : draftStore.restore())
+  const [initialLibrarySession] = useState(() => {
+    if (signIn) return null
+    const raw = librarySessionStore.read()
+    if (!raw) return null
+    const restored = restoreLibraryState(raw)
+    return { viewMode: raw.viewMode, raw, restored }
+  })
   const [defaultNotebook, setDefaultNotebook] = useState(() => signIn ? false : resolvedStartupPref.read())
   const [defaultNotebookError, setDefaultNotebookError] = useState('')
   const [viewMode, setViewMode] = useState(() => signIn
@@ -702,11 +723,21 @@ export default function RallyWorkbench({
     : resolveInitialViewMode({
         storedViewMode: viewModePref.read(),
         hasUnsavedEditorDraft: Boolean(initial?.resume),
+        sessionViewMode: initialLibrarySession?.viewMode ?? null,
+        hasRestoredLibrarySession: Boolean(initialLibrarySession?.viewMode === 'library' && initialLibrarySession?.restored?.state),
       }))
-  const [libraryState, setLibraryState] = useState(() => createLibraryState({ mode: 'serve' }))
+  const [libraryState, setLibraryState] = useState(() =>
+    initialLibrarySession?.restored?.state ?? createLibraryState({ mode: 'serve' }))
   const [librarySavePending, setLibrarySavePending] = useState(null)
   const [libraryHandoffPending, setLibraryHandoffPending] = useState(null)
-  const manualLibraryEditRef = useRef(false)
+  const manualLibraryEditRef = useRef(Boolean(initialLibrarySession?.restored?.manualMe))
+  const partialLibraryRestoreRef = useRef(
+    initialLibrarySession?.restored?.partial ? initialLibrarySession.raw : null,
+  )
+  const clearNextLibraryProgressRef = useRef(false)
+  const libraryStateRef = useRef(libraryState)
+  const librarySaveSeqRef = useRef(0)
+  const librarySaveTokenRef = useRef(null)
   const libraryAutoTutCheckedRef = useRef(false)
   const [editorTour, setEditorTour] = useState(null)
   const editorAutoTourCheckedRef = useRef(false)
@@ -734,6 +765,7 @@ export default function RallyWorkbench({
   const [manager, setManager] = useState(null)
   const [managerTarget, setManagerTarget] = useState(null)
   const [toast, setToast] = useState(null)
+  const [toastPaused, setToastPaused] = useState(false)
   const [records, setRecords] = useState([])
   const fromNotebook = useRef({ serve: Boolean(drafts.serve.saved), receive: Boolean(drafts.receive.saved) })
   const replayRef = useRef(null)
@@ -807,8 +839,26 @@ export default function RallyWorkbench({
   const librarySequence = useRef(0)
 
   const showToast = useCallback((text, actions = []) => {
+    setToastPaused(false)
     setToast(text ? { id: Date.now(), text, actions } : null)
   }, [])
+
+  const dismissToast = useCallback(() => {
+    if (document.activeElement?.closest('.rally-toast')) {
+      document.querySelector('.rally-topbar .rally-view-switch [aria-pressed="true"], .rally-topbar button')?.focus({ preventScroll: true })
+    }
+    setToastPaused(false)
+    setToast(null)
+  }, [])
+
+  const updateLibrary = useCallback(updater => {
+    partialLibraryRestoreRef.current = null
+    setLibraryState(updater)
+  }, [])
+
+  useLayoutEffect(() => {
+    libraryStateRef.current = libraryState
+  }, [libraryState])
 
   const refreshRecords = useCallback(() => {
     const request = ++librarySequence.current
@@ -881,6 +931,13 @@ export default function RallyWorkbench({
     }
     setDraftStorageReady(true)
     setDefaultNotebook(resolvedStartupPref.read())
+    const rawLibSession = librarySessionStore.read()
+    const restoredLib = rawLibSession ? restoreLibraryState(rawLibSession) : null
+    if (restoredLib?.state) {
+      setLibraryState(restoredLib.state)
+      manualLibraryEditRef.current = Boolean(restoredLib.manualMe)
+      partialLibraryRestoreRef.current = restoredLib.partial ? rawLibSession : null
+    }
     let pending = null
     if (signIn?.signedIn) {
       try {
@@ -918,9 +975,11 @@ export default function RallyWorkbench({
         storedViewMode: viewModePref.read(),
         hasUnsavedEditorDraft: Boolean(resume),
         hasPendingSignInDraft: false,
+        sessionViewMode: rawLibSession?.viewMode ?? null,
+        hasRestoredLibrarySession: Boolean(rawLibSession?.viewMode === 'library' && restoredLib?.state),
       }))
     }
-  }, [draftStore, signIn, openSignInDraft, entry, resolvedStartupPref, viewModePref])
+  }, [draftStore, signIn, openSignInDraft, entry, resolvedStartupPref, viewModePref, librarySessionStore])
 
   useLayoutEffect(() => {
     if (!draftStorageReady || !startupNotebookReady || didApplyDefaultNotebookRef.current) return
@@ -1013,6 +1072,41 @@ export default function RallyWorkbench({
     }
   }, [draftStorageReady, preferences.loaded, myDefaults])
 
+  // If initial library restore partially stopped because filtered opponent preferences had not loaded yet, retry once.
+  useEffect(() => {
+    if (!draftStorageReady || !preferences.loaded || !partialLibraryRestoreRef.current) return
+    const raw = partialLibraryRestoreRef.current
+    partialLibraryRestoreRef.current = null
+    const retried = restoreLibraryState(raw, pickedGroups)
+    if (!retried?.state) return
+    const curStep = libraryStateRef.current.step
+    const nextStep = retried.state.step
+    const improved =
+      (nextStep === 'done' && curStep !== 'done') ||
+      (typeof nextStep === 'number' && typeof curStep === 'number' && nextStep > curStep)
+    if (improved) {
+      manualLibraryEditRef.current = Boolean(retried.manualMe)
+      const frame = requestAnimationFrame(() => setLibraryState(retried.state))
+      return () => cancelAnimationFrame(frame)
+    }
+  }, [draftStorageReady, preferences.loaded, pickedGroups])
+
+  // Persist minimal tab-local UI state for 套路库 refresh recovery and active view tracking.
+  useEffect(() => {
+    if (!draftStorageReady) return
+    if (partialLibraryRestoreRef.current && !preferences.loaded) return
+    const clearProgress = clearNextLibraryProgressRef.current
+    clearNextLibraryProgressRef.current = false
+    const persistedViewMode = exampleSession?.origin?.viewMode ?? viewMode
+    librarySessionStore.write(
+      serializeLibrarySession(libraryState, {
+        viewMode: persistedViewMode,
+        manualMe: manualLibraryEditRef.current,
+        clearProgress,
+      }),
+    )
+  }, [draftStorageReady, preferences.loaded, librarySessionStore, libraryState, viewMode, exampleSession])
+
   const closeEditorTour = useCallback((markSeen = true) => {
     if (markSeen) editorTourPref.write(true)
     setEditorTour(null)
@@ -1044,7 +1138,10 @@ export default function RallyWorkbench({
     const frame = requestAnimationFrame(() => {
       if (libraryAutoTutCheckedRef.current) return
       libraryAutoTutCheckedRef.current = true
-      setLibraryState(prev => startLibraryTutorial(prev))
+      setLibraryState(prev => {
+        if (prev.tutorial?.active || prev.step !== 0 || prev.selectedCards.length > 0) return prev
+        return startLibraryTutorial(prev)
+      })
     })
     return () => cancelAnimationFrame(frame)
   }, [
@@ -1131,11 +1228,11 @@ export default function RallyWorkbench({
   }
 
   useEffect(() => {
-    if (!toast) return
+    if (!toast || toastPaused) return
     const duration = toast.actions?.length ? 6500 : 4500
     const id = setTimeout(() => setToast(null), duration)
     return () => clearTimeout(id)
-  }, [toast])
+  }, [toast, toastPaused])
 
   useLayoutEffect(() => {
     const nav = strip.current
@@ -1357,7 +1454,7 @@ export default function RallyWorkbench({
 
   function handleGuideAction() {
     if (viewMode === 'library') {
-      setLibraryState(prev => startLibraryTutorial(prev))
+      updateLibrary(prev => startLibraryTutorial(prev))
       return
     }
     startEditorTour()
@@ -1365,10 +1462,7 @@ export default function RallyWorkbench({
 
   function applyLibraryHandoff(handoffDraft) {
     setLibraryHandoffPending(null)
-    if (libraryState.tutorial?.active) {
-      libTutorialPref.write(true)
-      setLibraryState(prev => skipLibraryTutorial(prev))
-    }
+    clearNextLibraryProgressRef.current = true
     setExampleSession(null)
     fromNotebook.current[handoffDraft.mode] = false
     setDrafts(old => ({ ...old, [handoffDraft.mode]: handoffDraft }))
@@ -1380,45 +1474,65 @@ export default function RallyWorkbench({
   function handoffLibraryToEditor(previewCard) {
     const handoffDraft = toEditorHandoffDraft(libraryState, previewCard)
     const targetMode = handoffDraft.mode
-    if (hasUnsavedWork(drafts[targetMode]) || pendingFinal?.base === drafts[targetMode]) {
-      setLibraryHandoffPending(handoffDraft)
+    const conflict = classifyLibraryHandoffConflict(drafts[targetMode], {
+      hasPendingFinal: pendingFinal?.base === drafts[targetMode],
+    })
+    if (conflict.conflict) {
+      setLibraryHandoffPending({ draft: handoffDraft, conflict })
       return
     }
     applyLibraryHandoff(handoffDraft)
   }
 
   function handleLibrarySave() {
-    const libSave = toLibrarySaveDraft(libraryState)
-    if (!libSave) {
+    if (librarySaveTokenRef.current !== null || manager === 'save') return
+    const current = libraryStateRef.current
+    const attempt = prepareLibrarySaveAttempt(current, createRoutineId)
+    if (attempt.alreadySaved) return
+    if (!attempt.draft) {
       showToast('请先走完当前套路的全部板次后再保存。')
       return
     }
-    setLibrarySavePending(libSave)
+    if (attempt.state !== current) {
+      libraryStateRef.current = attempt.state
+      updateLibrary(attempt.state)
+    }
+    const token = ++librarySaveSeqRef.current
+    librarySaveTokenRef.current = token
+    setLibrarySavePending({
+      draft: attempt.draft,
+      saveId: attempt.saveId,
+      token,
+      routeSignature: attempt.routeSignature,
+      isTutorial: Boolean(attempt.state.tutorial?.active),
+    })
     setManager('save')
   }
 
   function handleLibraryDiscard() {
     if (libraryState.tutorial?.active) {
       const { state: nextLib, completed } = advanceLibraryTutorial(libraryState, { saved: false })
-      setLibraryState(nextLib)
+      updateLibrary(nextLib)
       if (completed) {
         libTutorialPref.write(true)
         showToast('已结束实操教程，现在可自由挑选套路。')
       }
       return
     }
-    setLibraryState(prev => resetLibraryRoute(prev))
+    setToast(null)
+    updateLibrary(prev => resetLibraryRoute(prev))
   }
 
   function handleSkipLibraryTutorial() {
     libTutorialPref.write(true)
-    setLibraryState(prev => skipLibraryTutorial(prev))
+    setToast(null)
+    updateLibrary(prev => skipLibraryTutorial(prev))
   }
 
   function changeHands(patch) {
     if (viewMode === 'library') {
       if (Object.hasOwn(patch, 'myHand')) manualLibraryEditRef.current = true
-      setLibraryState(prev => updateLibraryHands(prev, patch))
+      updateLibrary(prev => updateLibraryHands(prev, patch))
       return
     }
     if (entry) {
@@ -1436,7 +1550,7 @@ export default function RallyWorkbench({
   function changeRubber(actor, face, id) {
     if (viewMode === 'library') {
       if (actor === 'me') manualLibraryEditRef.current = true
-      setLibraryState(prev => updateLibraryRubber(prev, actor, face, id))
+      updateLibrary(prev => updateLibraryRubber(prev, actor, face, id))
       return
     }
     if (entry) {
@@ -1575,12 +1689,24 @@ export default function RallyWorkbench({
 
   function savedRoutine(item) {
     if (librarySavePending) {
+      if (librarySaveTokenRef.current !== librarySavePending.token || !item?.id) return
+      librarySaveTokenRef.current = null
+      const pendingSave = librarySavePending
       setLibrarySavePending(null)
       setManager(null)
       refreshRecords()
-      if (libraryState.tutorial?.active) {
-        const { state: nextLib, completed } = advanceLibraryTutorial(libraryState, { saved: true })
-        setLibraryState(nextLib)
+      const currentLib = libraryStateRef.current
+      const sameRoute = libraryRouteSignature(currentLib) === pendingSave.routeSignature
+      if (!sameRoute) {
+        showToast(`已保存「${item.title}」`, [
+          { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
+          { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
+        ])
+        return
+      }
+      if (currentLib.tutorial?.active && pendingSave.isTutorial) {
+        const { state: nextLib, completed } = advanceLibraryTutorial(currentLib, { saved: true })
+        updateLibrary(nextLib)
         if (completed) {
           libTutorialPref.write(true)
           showToast(`已保存「${item.title}」，已进入套路库`, [
@@ -1589,11 +1715,12 @@ export default function RallyWorkbench({
           ])
         }
       } else {
-        setLibraryState(prev => ({ ...prev, savedRouteKey: item.id }))
-        showToast(`已保存「${item.title}」`, [
-          { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
-          { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },
-        ])
+        setToast(null)
+        updateLibrary(prev =>
+          libraryRouteSignature(prev) === pendingSave.routeSignature
+            ? markLibraryRouteSaved(prev, item)
+            : prev,
+        )
       }
       return
     }
@@ -1767,20 +1894,27 @@ export default function RallyWorkbench({
     showStance={Boolean(stancePreview && draft.active === 0)}
   />
 
+  const liveLibrarySavedRecord = useMemo(() => {
+    const rec = libraryState.savedRecord
+    if (!rec?.id) return null
+    const live = records.find(item => item.id === rec.id)
+    return live ? { id: rec.id, title: live.title || rec.title } : rec
+  }, [libraryState.savedRecord, records])
+
   const inLibrary = viewMode === 'library'
   const showSubbar = !inLibrary && !entry
   const inPractice = inLibrary && libraryState.tutorial?.active
   const libraryBack = inLibrary && libraryState.step !== 0
   const previousBoard = libraryState.step === 'done' ? libraryState.selectedCards.length - 1 : libraryState.step - 1
-  const activeSaveDraft = librarySavePending ?? saveDraft
+  const activeSaveDraft = librarySavePending?.draft ?? saveDraft
   const playersModalDraft = inLibrary ? libraryState.draft : draft
 
-  return <div className="rally-app" data-library={inLibrary || undefined}>
+  return <div className="rally-app" data-library={inLibrary || undefined} data-has-toast={(inLibrary && Boolean(toast)) || undefined}>
     <header className="rally-topbar">
       <div className="rally-topbar-inner">
         <div className="rally-topbar-left">
           {libraryBack ? <button className="rally-icon-button" type="button" aria-label="上一步"
-            data-testid="blib-back-btn" onClick={() => setLibraryState(prev => rewindLibraryStep(prev, previousBoard))}>
+            data-testid="blib-back-btn" onClick={() => updateLibrary(prev => rewindLibraryStep(prev, previousBoard))}>
             <ArrowLeft size={21} aria-hidden="true"/>
           </button> : <img src="./icon-v4.svg" width="24" height="24" alt="柠的套路" className="rally-brand-icon"/>}
           {inPractice ? <strong data-testid="blib-tutorial-banner">实操教程</strong> :
@@ -1815,6 +1949,28 @@ export default function RallyWorkbench({
       </div>
     </header>
 
+    {inLibrary && toast && <div
+      className="rally-toast blib-toast"
+      role="status"
+      aria-live="polite"
+      data-testid="blib-toast"
+      onMouseEnter={() => setToastPaused(true)}
+      onMouseLeave={() => setToastPaused(false)}
+      onFocus={() => setToastPaused(true)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setToastPaused(false)
+      }}
+    >
+      <span className="blib-toast-icon" aria-hidden="true"><Check size={14}/></span>
+      <span className="rally-toast-text">{toast.text}</span>
+      {toast.actions?.length > 0 && <div className="rally-toast-actions">
+        {toast.actions.map((action, idx) => (
+          <button key={idx} type="button" className="rally-toast-action" onClick={action.onClick}>{action.label}</button>
+        ))}
+      </div>}
+      <button type="button" className="rally-toast-close" onClick={dismissToast} aria-label="关闭提示"><X size={16}/></button>
+    </div>}
+
     {showSubbar && <nav className="rally-subbar" aria-label="切换发球或接发模式">
       <div className="rally-subbar-inner">
         <div className="rally-subbar-switch" role="group" aria-label="发球或接发">
@@ -1844,17 +2000,19 @@ export default function RallyWorkbench({
       {inLibrary ? <BeginnerLibrary
         state={libraryState}
         preferences={pickedGroups}
-        onSelectMode={value => setLibraryState(prev => selectLibraryMode(prev, value))}
-        onSelectFamily={fam => setLibraryState(prev => selectLibraryFamily(prev, fam))}
-        onPreviewIndex={idx => setLibraryState(prev => setLibraryPreview(prev, idx))}
-        onConfirmCard={card => setLibraryState(prev => confirmLibraryCard(prev, card))}
-        onRewindStep={stepIdx => setLibraryState(prev => rewindLibraryStep(prev, stepIdx))}
+        onSelectMode={value => updateLibrary(prev => selectLibraryMode(prev, value))}
+        onSelectFamily={fam => updateLibrary(prev => selectLibraryFamily(prev, fam))}
+        onPreviewIndex={idx => updateLibrary(prev => setLibraryPreview(prev, idx))}
+        onConfirmCard={card => updateLibrary(prev => confirmLibraryCard(prev, card))}
+        onRewindStep={stepIdx => updateLibrary(prev => rewindLibraryStep(prev, stepIdx))}
         onOpenSettings={() => openPlayers(false)}
         onRestorePreferences={async () => { if (!await preferences.save(preferences.snapshot, { groups: [] })) openPlayers(true) }}
         onSaveRoutine={handleLibrarySave}
         onDiscardRoutine={handleLibraryDiscard}
         onEditInWorkbench={handoffLibraryToEditor}
-        isSaved={Boolean(libraryState.savedRouteKey)}
+        savedRecord={liveLibrarySavedRecord}
+        onOpenSaved={openNotebookAt}
+        saveBusy={Boolean(librarySavePending)}
       /> : entry ? <div className="rally-landing" data-tour="editor-landing">
         {entry.canReturn && <div className="rally-landing-back">
           <button type="button" className="rally-link-button" onClick={() => { if (entry.fromLibrary) setManager('library'); setEntry(null) }}>
@@ -2075,14 +2233,14 @@ export default function RallyWorkbench({
       </div>}
     </main>
 
-    {toast && <div className="rally-toast" role="status">
+    {!inLibrary && toast && <div className="rally-toast" role="status">
       <span className="rally-toast-text">{toast.text}</span>
       {toast.actions?.length > 0 && <div className="rally-toast-actions">
         {toast.actions.map((action, idx) => (
           <button key={idx} type="button" className="rally-toast-action" onClick={action.onClick}>{action.label}</button>
         ))}
       </div>}
-      <button type="button" className="rally-toast-close" onClick={() => setToast(null)} aria-label="关闭提示"><X size={16}/></button>
+      <button type="button" className="rally-toast-close" onClick={dismissToast} aria-label="关闭提示"><X size={16}/></button>
     </div>}
 
     <RoutineStorage.Provider value={routines}>
@@ -2099,8 +2257,15 @@ export default function RallyWorkbench({
           example: Boolean(exampleSession || librarySavePending),
           ...(librarySavePending ? { source: 'library' } : exampleSession ? { source: 'example' } : {}),
         })}
-        onClose={() => { setManager(null); setManagerTarget(null); setLibrarySavePending(null) }}
+        onClose={() => {
+          librarySaveTokenRef.current = null
+          setManager(null)
+          setManagerTarget(null)
+          setLibrarySavePending(null)
+        }}
         draftToSave={activeSaveDraft}
+        defaultNewId={librarySavePending?.saveId ?? null}
+        saveSessionKey={librarySavePending ? `lib-${librarySavePending.token}` : null}
         savedRoute={librarySavePending ? 0 : draft.routeIndex}
         savedStep={librarySavePending ? 0 : Math.max(0, focusedStep(draft))}
         onOpen={openRoutine}
@@ -2110,10 +2275,18 @@ export default function RallyWorkbench({
     </RoutineStorage.Provider>
 
     {libraryHandoffPending && <Modal title="继续自编" close={() => setLibraryHandoffPending(null)}>
-      <p className="rally-muted">「自己编」的该模式已有未保存的草稿。要用套路库的当前线路替换吗？</p>
+      <p className="rally-muted">
+        {libraryHandoffPending.conflict.kind === 'editing-dirty'
+          ? `「自己编」正在编辑已有套路「${libraryHandoffPending.conflict.title || '未命名套路'}」，且有未保存修改。要用套路库的当前线路替换吗？`
+          : libraryHandoffPending.conflict.kind === 'editing-clean'
+            ? `「自己编」正在编辑已有套路「${libraryHandoffPending.conflict.title || '未命名套路'}」。继续自编会退出当前套路的编辑并换为套路库线路，是否继续？`
+            : '「自己编」的该模式已有未保存的草稿。要用套路库的当前线路替换吗？'}
+      </p>
       <div className="rally-restart-actions">
-        <button className="rally-button" type="button" onClick={() => setLibraryHandoffPending(null)}>保留原草稿</button>
-        <button className="rally-button primary" type="button" onClick={() => applyLibraryHandoff(libraryHandoffPending)}>替换并继续自编</button>
+        <button className="rally-button" type="button" onClick={() => setLibraryHandoffPending(null)}>
+          {libraryHandoffPending.conflict.kind === 'unsaved-draft' ? '保留原草稿' : '保留原编辑'}
+        </button>
+        <button className="rally-button primary" type="button" onClick={() => applyLibraryHandoff(libraryHandoffPending.draft)}>替换并继续自编</button>
       </div>
     </Modal>}
 

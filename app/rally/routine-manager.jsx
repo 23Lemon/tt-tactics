@@ -136,31 +136,63 @@ export function titleSuggestion(item) {
   return suggestRoutineTitle(item)
 }
 
-export function SaveRoutineDialog({ item, categories, records = [], accountSync = false, storageCopy, close, onSaved }) {
+export function SaveRoutineDialog({
+  item,
+  categories,
+  records = [],
+  accountSync = false,
+  storageCopy,
+  defaultNewId = null,
+  close,
+  onSaved,
+}) {
   const { saveRoutine } = useRoutineStorage()
   const suggestedTitle = useMemo(() => suggestRoutineTitle(item), [item])
   const [form, setForm] = useState(() => ({ title: item.title || suggestedTitle, category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   function set(key, value) { setForm(previous => ({ ...previous, [key]: value })) }
-  const newId = useRef(null)
+  const newId = useRef(defaultNewId || null)
+  const inFlightRef = useRef(false)
+  const completedRef = useRef(false)
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
+  }, [])
+
   async function save(asNew) {
     const trimmedTitle = form.title.trim()
-    if (busy || !trimmedTitle) return
+    if (inFlightRef.current || completedRef.current || busy || !trimmedTitle) return
     if (trimmedTitle.length > MAX_ROUTINE_TITLE_LENGTH) { setError(`套路名称最多 ${MAX_ROUTINE_TITLE_LENGTH} 个字。`); return }
     const catCheck = validateCategoryName(form.category, { allowEmpty: true })
     if (!catCheck.ok) { setError(catCheck.error); return }
+    inFlightRef.current = true
+    const seq = ++requestSeqRef.current
     setBusy(true); setError("")
     try {
       if (asNew) newId.current ??= createRoutineId()
       const saved = await saveRoutine({ ...item, ...form, title: trimmedTitle, category: catCheck.value }, { newId: asNew ? newId.current : undefined })
+      if (!mountedRef.current || seq !== requestSeqRef.current || completedRef.current) return
+      completedRef.current = true
+      inFlightRef.current = false
       onSaved(saved)
     }
-    catch (problem) { setError(problem.message); setBusy(false) }
+    catch (problem) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      inFlightRef.current = false
+      setError(problem?.message || "保存失败，请重试。")
+      setBusy(false)
+    }
   }
   return <Modal title="保存套路" close={close} busy={busy}>
     <RouteSummary item={item}/>
-    <form className="routine-form" onSubmit={event => { event.preventDefault(); save(!item.id) }}>
+    <form className="routine-form" aria-busy={busy || undefined} onSubmit={event => { event.preventDefault(); save(!item.id) }}>
       <label className="routine-field">
         <span className="routine-field-head">
           <span>套路名称 <small>用于识别整个套路，不随线路切换变化</small></span>
@@ -332,6 +364,8 @@ function RoutineLibrary({
   onOpen,
   onNew,
   draftToSave,
+  defaultNewId = null,
+  saveSessionKey = null,
   savedRoute,
   savedStep,
   onSaved,
@@ -491,7 +525,7 @@ function RoutineLibrary({
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()

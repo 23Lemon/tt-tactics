@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import test from 'node:test'
 import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
+  classifyLibraryHandoffConflict,
   confirmLibraryCard,
   createLibraryState,
   getLibraryStepView,
+  libraryRouteSignature,
+  markLibraryRouteSaved,
+  prepareLibrarySaveAttempt,
   resetLibraryRoute,
+  restoreLibraryState,
   rewindLibraryStep,
   selectLibraryFamily,
   selectLibraryMode,
+  serializeLibrarySession,
   setLibraryPreview,
   skipLibraryTutorial,
   toEditorHandoffDraft,
@@ -546,4 +553,249 @@ test('长胶发球动作与实际旋转在球卡、汇总、保存名称、笔�
   assert.equal(longSpongeRevTop.differs, true)
   assert.equal(longSpongeRevTop.displayName, '逆旋 右侧旋（带弱上旋） · 侧上动作')
   assert.doesNotMatch(longSpongeRevTop.displayName, /（[^）]*（/)
+})
+
+test('防重复保存：同一次已保存未改线路阻断重复保存，失败原地重试复用幂等 ID，改选或再选一套可正常另建', () => {
+  let seq = 0
+  const nextId = () => `id-${++seq}`
+
+  let st = createLibraryState({ mode: 'serve', myHand: 'right', hand: 'right' })
+  // Incomplete route cannot save
+  const incomplete = prepareLibrarySaveAttempt(st, nextId)
+  assert.equal(incomplete.draft, null)
+  assert.equal(incomplete.alreadySaved, false)
+
+  // Walk complete 3-board route
+  for (let i = 0; i < 3; i++) {
+    const view = getLibraryStepView(st)
+    st = confirmLibraryCard(st, view.cards[0])
+  }
+  assert.equal(st.step, 'done')
+
+  // First save attempt assigns an idempotent saveId; simulated retry reuses the EXACT same saveId
+  const attempt1 = prepareLibrarySaveAttempt(st, nextId)
+  assert.ok(attempt1.draft)
+  assert.equal(attempt1.alreadySaved, false)
+  assert.equal(attempt1.saveId, 'id-1')
+  assert.equal(attempt1.state.pendingSaveId, 'id-1')
+
+  const retryAttempt = prepareLibrarySaveAttempt(attempt1.state, nextId)
+  assert.equal(retryAttempt.saveId, 'id-1', '失败重试必须复用同一个幂等 ID，避免超时后重复落库')
+  assert.equal(seq, 1)
+
+  // Confirm save success -> marks savedRecord and blocks duplicate save on this unedited route
+  const savedState = markLibraryRouteSaved(attempt1.state, { id: 'id-1', title: '顺旋发反手长测试' })
+  assert.equal(savedState.savedRouteKey, 'id-1')
+  assert.deepEqual(savedState.savedRecord, { id: 'id-1', title: '顺旋发反手长测试' })
+  assert.equal(savedState.pendingSaveId, null)
+
+  const dupAttempt = prepareLibrarySaveAttempt(savedState, nextId)
+  assert.equal(dupAttempt.alreadySaved, true)
+  assert.equal(dupAttempt.draft, null)
+
+  // Rewind step 2 -> clears saved state and changes routeSignature -> re-completing can save again with fresh ID
+  const rewound = rewindLibraryStep(savedState, 2)
+  assert.equal(rewound.savedRouteKey, null)
+  assert.equal(rewound.savedRecord, null)
+  assert.notEqual(libraryRouteSignature(rewound), attempt1.routeSignature)
+
+  const v2 = getLibraryStepView(rewound)
+  const reCompleted = confirmLibraryCard(rewound, v2.cards[Math.min(1, v2.cards.length - 1)])
+  const attempt2 = prepareLibrarySaveAttempt(reCompleted, nextId)
+  assert.equal(attempt2.alreadySaved, false)
+  assert.ok(attempt2.draft)
+  assert.equal(attempt2.saveId, 'id-2')
+
+  // Deliberately starting a new route ("再选一套") and picking the EXACT same cards is allowed to save anew
+  let sameAgain = resetLibraryRoute(savedState)
+  assert.equal(sameAgain.savedRecord, null)
+  for (let i = 0; i < 3; i++) {
+    sameAgain = confirmLibraryCard(sameAgain, getLibraryStepView(sameAgain).cards[0])
+  }
+  const attempt3 = prepareLibrarySaveAttempt(sameAgain, nextId)
+  assert.equal(attempt3.alreadySaved, false)
+  assert.ok(attempt3.draft)
+  assert.equal(attempt3.saveId, 'id-3', '不能全局禁止用户有意另建同样套路')
+
+  // Hands/rubber mutation also clears saved state
+  const afterHandChange = updateLibraryHands(savedState, { hand: 'left' })
+  assert.equal(afterHandChange.savedRecord, null)
+  assert.equal(afterHandChange.savedRouteKey, null)
+})
+
+test('刷新恢复：支持发/接发中途进度、手别胶面、教程恢复；保存/放弃/重选/交接后不复活旧状态，异常与长胶篡改安全回退', () => {
+  // 1. Receive mode mid-step (step 2 of 4) with custom hands, rubbers, and previewIndex
+  let rcv = createLibraryState({
+    mode: 'receive',
+    myHand: 'left',
+    hand: 'left',
+    rubbers: { me: { fh: 'raw', bh: 'short' }, opponent: { fh: 'inverted', bh: 'inverted' } },
+  })
+  rcv = selectLibraryFamily(rcv, 'hook')
+  rcv = confirmLibraryCard(rcv, getLibraryStepView(rcv).cards[1]) // step 1
+  rcv = confirmLibraryCard(rcv, getLibraryStepView(rcv).cards[0]) // step 2
+  const rcvView2 = getLibraryStepView(rcv)
+  const targetPreview = rcvView2.cards.length > 1 ? 1 : 0
+  rcv = setLibraryPreview(rcv, targetPreview)
+
+  const snap = serializeLibrarySession(rcv, { viewMode: 'library', manualMe: true })
+  // Minimal pure UI payload: no notes, titles, saved IDs, or physics trajectories
+  assert.equal(snap.v, 1)
+  assert.equal(snap.viewMode, 'library')
+  assert.equal(snap.manualMe, true)
+  assert.equal(Object.hasOwn(snap, 'title'), false)
+  assert.equal(Object.hasOwn(snap, 'note'), false)
+  assert.equal(Object.hasOwn(snap, 'draft'), false)
+
+  const restored = restoreLibraryState(snap)
+  assert.ok(restored)
+  assert.equal(restored.manualMe, true)
+  assert.equal(restored.partial, false)
+  assert.equal(restored.state.mode, 'receive')
+  assert.equal(restored.state.myHand, 'left')
+  assert.equal(restored.state.hand, 'left')
+  assert.equal(restored.state.rubbers.me.fh, 'raw')
+  assert.equal(restored.state.rubbers.me.bh, 'short')
+  assert.equal(restored.state.step, 2)
+  assert.equal(restored.state.previewIndex, targetPreview)
+  assert.equal(restored.state.selectedCards.length, 2)
+  assert.equal(restored.state.selectedCards[0].key, rcv.selectedCards[0].key)
+
+  // 2. Unsaved completion ('done') restores intact; AFTER save, serialized session drops route so refresh does NOT resurrect it!
+  let done = confirmLibraryCard(rcv, getLibraryStepView(rcv).cards[0])
+  done = confirmLibraryCard(done, getLibraryStepView(done).cards[0])
+  assert.equal(done.step, 'done')
+  const unsavedDoneRestored = restoreLibraryState(serializeLibrarySession(done, { viewMode: 'library' }))
+  assert.equal(unsavedDoneRestored.state.step, 'done')
+  assert.equal(unsavedDoneRestored.state.savedRecord, null)
+
+  const savedDone = markLibraryRouteSaved(done, { id: 'saved-1', title: '测试已保存' })
+  const afterSaveSnap = serializeLibrarySession(savedDone, { viewMode: 'library' })
+  assert.equal(afterSaveSnap.serveKey, null)
+  assert.deepEqual(afterSaveSnap.replies, [])
+  const afterSaveRestored = restoreLibraryState(afterSaveSnap)
+  assert.equal(afterSaveRestored.state.step, 0, '保存后刷新不得复活旧完成页')
+
+  // 3. Rewind, discard, skip tutorial, and editor handoff (clearProgress) never resurrect old progress
+  const rewoundTo1 = rewindLibraryStep(rcv, 1)
+  const restoredRewound = restoreLibraryState(serializeLibrarySession(rewoundTo1, { viewMode: 'library' }))
+  assert.equal(restoredRewound.state.step, 1)
+  assert.equal(restoredRewound.state.selectedCards.length, 1)
+
+  const discarded = resetLibraryRoute(rcv)
+  assert.equal(restoreLibraryState(serializeLibrarySession(discarded, { viewMode: 'library' })).state.step, 0)
+
+  const handoffSnap = serializeLibrarySession(rcv, { viewMode: 'editor', clearProgress: true })
+  assert.equal(handoffSnap.viewMode, 'editor')
+  assert.equal(handoffSnap.serveKey, null)
+  assert.deepEqual(handoffSnap.replies, [])
+
+  // 4. Tutorial mid-progress restores cleanly; after skip or completion, does not resurrect tutorial
+  let tut = createLibraryState({ mode: 'serve', startTutorial: true })
+  tut = setLibraryPreview(tut, 2)
+  tut = confirmLibraryCard(tut, getLibraryStepView(tut).cards[2]) // plainnf -> step 1
+  const tutRestored = restoreLibraryState(serializeLibrarySession(tut, { viewMode: 'library' }))
+  assert.equal(tutRestored.state.tutorial?.active, true)
+  assert.equal(tutRestored.state.step, 1)
+  assert.equal(tutRestored.state.selectedCards[0].key, 'plainnf')
+
+  const tutDone = advanceLibraryTutorial(tut, { saved: false }).state
+  const tutDoneRestored = restoreLibraryState(serializeLibrarySession(tutDone, { viewMode: 'library' }))
+  assert.equal(tutDoneRestored.state.tutorial, null)
+  assert.equal(tutDoneRestored.state.step, 0)
+
+  // 5. Corrupted/tampered snapshots and opponent long-pips bypass attempts safely fall back!
+  assert.equal(restoreLibraryState(null), null)
+  assert.equal(restoreLibraryState({ v: 99, mode: 'serve' }), null)
+  assert.equal(restoreLibraryState({ v: 1, mode: 'invalid' }), null)
+
+  const tamperedLongPips = restoreLibraryState({
+    v: 1,
+    viewMode: 'library',
+    mode: 'serve',
+    myHand: 'right',
+    hand: 'right',
+    rubbers: { me: { fh: 'inverted', bh: 'inverted' }, opponent: { fh: 'inverted', bh: 'longOx' } },
+    family: 'pendulum',
+    tutorial: false,
+    previewIndex: 999,
+    serveKey: 'pendulumuf',
+    replies: [{ tech: 'bhPushControl', zone: 'bh-long' }],
+  })
+  assert.ok(tamperedLongPips)
+  assert.equal(tamperedLongPips.state.step, 0, '对手长胶下篡改侧旋开局必须安全回退，不得绕过 8 球限制')
+  assert.ok(tamperedLongPips.state.family === 'plain' || tamperedLongPips.state.family === 'topspin')
+  assert.equal(tamperedLongPips.partial, true)
+
+  const badReply = restoreLibraryState({
+    v: 1,
+    viewMode: 'library',
+    mode: 'serve',
+    family: 'plain',
+    serveKey: 'plainnf',
+    replies: [{ tech: 'nonExistentTech', zone: 'nowhere' }],
+  })
+  assert.equal(badReply.state.step, 1, '损坏的后续板安全停留在最后合法板次')
+  assert.equal(badReply.partial, true)
+})
+
+test('继续自编冲突检测保护未保存草稿及编辑已有笔记的上下文（含尚未改字）', () => {
+  // 1. Blank editor draft -> no conflict
+  const blank = createDraft('serve')
+  assert.deepEqual(classifyLibraryHandoffConflict(blank), { conflict: false, kind: 'none', title: '' })
+
+  // 2. Unsaved new draft (only family picked or steps filled or pendingFinal) -> unsaved-draft conflict
+  const dirtyNew = updateServe(blank, { family: 'hook', spin: 'sideUnder' })
+  assert.deepEqual(classifyLibraryHandoffConflict(dirtyNew), { conflict: true, kind: 'unsaved-draft', title: '' })
+  assert.deepEqual(classifyLibraryHandoffConflict(blank, { hasPendingFinal: true }), {
+    conflict: true,
+    kind: 'unsaved-draft',
+    title: '',
+  })
+
+  // 3. Opened saved routine WITHOUT any edits -> MUST still be protected as editing-clean!
+  let lib = createLibraryState({ mode: 'serve' })
+  for (let i = 0; i < 3; i++) lib = confirmLibraryCard(lib, getLibraryStepView(lib).cards[0])
+  const savedRecord = {
+    ...toLibrarySaveDraft(lib),
+    id: 'routine-existing-1',
+    revision: 2,
+    title: '我常用的发球抢攻',
+    status: 'using',
+    category: '比赛',
+    note: '',
+  }
+  const untouchedEditing = fromRoutine(savedRecord)
+  assert.deepEqual(classifyLibraryHandoffConflict(untouchedEditing), {
+    conflict: true,
+    kind: 'editing-clean',
+    title: '我常用的发球抢攻',
+  })
+
+  // 4. Opened saved routine WITH unsaved modification -> editing-dirty!
+  const dirtyEditing = updateServe(untouchedEditing, { pace: 'fast' })
+  assert.deepEqual(classifyLibraryHandoffConflict(dirtyEditing), {
+    conflict: true,
+    kind: 'editing-dirty',
+    title: '我常用的发球抢攻',
+  })
+  assert.deepEqual(classifyLibraryHandoffConflict(untouchedEditing, { hasPendingFinal: true }), {
+    conflict: true,
+    kind: 'editing-dirty',
+    title: '我常用的发球抢攻',
+  })
+})
+
+test('源码回归：套路库保存成功不出现再次保存诱导，SaveRoutineDialog 具备同步并发与卸载旧响应保护', () => {
+  const libJsx = fs.readFileSync(new URL('./beginner-library.jsx', import.meta.url), 'utf8')
+  const managerJsx = fs.readFileSync(new URL('./routine-manager.jsx', import.meta.url), 'utf8')
+  const wbJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(libJsx, /再次保存到我的笔记/)
+  assert.match(libJsx, /blib-saved-status/)
+  assert.match(libJsx, /blib-next-route-btn/)
+  assert.match(managerJsx, /inFlightRef/)
+  assert.match(managerJsx, /completedRef/)
+  assert.match(managerJsx, /requestSeqRef/)
+  assert.match(wbJsx, /blib-toast/)
+  assert.match(wbJsx, /librarySaveTokenRef/)
 })

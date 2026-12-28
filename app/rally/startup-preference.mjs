@@ -1,6 +1,7 @@
 export const DEFAULT_NOTEBOOK_KEY_PREFIX = 'tt-tactics:default-notebook:v1'
 export const VIEW_MODE_KEY_PREFIX = 'tt-tactics:view-mode:v1'
 export const TOUR_SEEN_KEY_PREFIX = 'tt-tactics:tour-seen:v1'
+export const LIBRARY_SESSION_KEY_PREFIX = 'tt-tactics:library-session:v1'
 
 const PRIORITY_QUERY_PARAMS = new Set([
   'resetToken',
@@ -80,6 +81,11 @@ export function tourSeenStorageKey(scope, channel) {
   const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
   const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim() : 'default'
   return `${TOUR_SEEN_KEY_PREFIX}:${normalized}:${cleanChannel}`
+}
+
+export function librarySessionStorageKey(scope) {
+  const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
+  return `${LIBRARY_SESSION_KEY_PREFIX}:${normalized}`
 }
 
 function resolveStorage(getStorage) {
@@ -219,12 +225,77 @@ export function createTourSeenPreference(getStorage, getScope, channel) {
   return { key, read, write }
 }
 
+export function clearLibrarySession(getStorage, scope) {
+  try {
+    const storage = resolveStorage(getStorage)
+    if (!storage || typeof storage.removeItem !== 'function') return false
+    storage.removeItem(librarySessionStorageKey(resolveScopeValue(scope)))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Tab-local temporary UI session store for 套路库 refresh recovery and active view tracking.
+ * Stores only minimal pure-ID UI state (never business payloads, notes, or cross-user secrets),
+ * strictly isolated by entry/path/guest/account scope, and fails safely when storage is blocked.
+ */
+export function createLibrarySessionStore(getStorage, getScope) {
+  function key() {
+    return librarySessionStorageKey(resolveScopeValue(getScope))
+  }
+
+  function read() {
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.getItem !== 'function') return null
+      const raw = storage.getItem(key())
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null
+      if (parsed.viewMode !== 'library' && parsed.viewMode !== 'editor') return null
+      return parsed
+    } catch {
+      return null
+    }
+  }
+
+  function write(payload) {
+    if (!payload || typeof payload !== 'object' || payload.v !== 1) {
+      return { ok: false }
+    }
+    if (payload.viewMode !== 'library' && payload.viewMode !== 'editor') {
+      return { ok: false }
+    }
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.setItem !== 'function') return { ok: false }
+      storage.setItem(key(), JSON.stringify(payload))
+      return { ok: true }
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  function clear() {
+    return clearLibrarySession(getStorage, getScope)
+  }
+
+  return { key, read, write, clear }
+}
+
 export function resolveInitialViewMode({
   storedViewMode = null,
   hasUnsavedEditorDraft = false,
   hasPendingSignInDraft = false,
+  sessionViewMode = null,
+  hasRestoredLibrarySession = false,
 } = {}) {
-  if (hasPendingSignInDraft || hasUnsavedEditorDraft) return 'editor'
+  if (hasPendingSignInDraft) return 'editor'
+  if (sessionViewMode === 'library' || hasRestoredLibrarySession) return 'library'
+  if (sessionViewMode === 'editor') return 'editor'
+  if (hasUnsavedEditorDraft) return 'editor'
   if (storedViewMode === 'editor' || storedViewMode === 'library') return storedViewMode
   return 'library'
 }

@@ -94,8 +94,8 @@ function Paddle() {
   )
 }
 
-function Primary({ testId, onClick, children, icon = <ArrowRight/> }) {
-  return <button type="button" className="blib-primary" data-testid={testId} onClick={onClick}>
+function Primary({ testId, onClick, disabled = false, children, icon = <ArrowRight/> }) {
+  return <button type="button" className="blib-primary" data-testid={testId} disabled={disabled} onClick={onClick}>
     {children}<span aria-hidden="true">{icon}</span>
   </button>
 }
@@ -114,11 +114,22 @@ function History({ state, onRewind }) {
   </ol>
 }
 
-function CompletionView({ view, onRewind, onSave, onDiscard, onEditInWorkbench, isSaved }) {
+function CompletionView({
+  view,
+  onRewind,
+  onSave,
+  onDiscard,
+  onEditInWorkbench,
+  savedRecord = null,
+  onOpenSaved,
+  saveBusy = false,
+}) {
   const { state, previewDraft, previewResults, tutorialInfo } = view
   const [frame, replay] = useReplay(previewResults, true)
+  const isSaved = Boolean(savedRecord?.id)
+  const savedLabel = savedRecord?.title ? `已保存「${savedRecord.title}」` : '已保存到我的笔记'
   return (
-    <section className="blib-complete" aria-label="完整套路卡" data-testid="blib-complete">
+    <section className="blib-complete" aria-label="完整套路卡" data-testid="blib-complete" data-saved={isSaved || undefined}>
       <div className="blib-complete-head">
         <h1>完整套路</h1>
         <button type="button" className="blib-replay-btn" onClick={replay}><Play size={17}/>回放球路</button>
@@ -127,15 +138,35 @@ function CompletionView({ view, onRewind, onSave, onDiscard, onEditInWorkbench, 
         <LibraryCardCourt draft={previewDraft} results={previewResults} playback={frame} overview/>
       </div>
       <History state={state} onRewind={onRewind}/>
-      <div className="blib-secondary-actions">
-        <button type="button" data-testid="blib-discard-btn" onClick={onDiscard}>
-          {tutorialInfo ? '放弃并结束教程' : isSaved ? '再选一套' : '放弃重选'}
-        </button>
-        <button type="button" data-testid="blib-edit-btn" onClick={() => onEditInWorkbench(null)}>继续自编</button>
-      </div>
-      <Primary testId="blib-save-btn" onClick={onSave} icon={isSaved ? <Check/> : <Bookmark/>}>
-        {isSaved ? '再次保存到我的笔记' : '保存到我的笔记'}
-      </Primary>
+      {isSaved && (
+        <div className="blib-saved-banner" role="status" aria-live="polite" data-testid="blib-saved-status">
+          <span className="blib-saved-badge" aria-hidden="true"><Check size={14}/></span>
+          <span className="blib-saved-text" title={savedLabel}>{savedLabel}</span>
+        </div>
+      )}
+      {isSaved ? (
+        <div className="blib-secondary-actions is-saved">
+          <button type="button" data-testid="blib-view-saved-btn" onClick={() => onOpenSaved?.(savedRecord.id, 'route')}>查看套路</button>
+          <button type="button" data-testid="blib-practice-saved-btn" onClick={() => onOpenSaved?.(savedRecord.id, 'round')}>记一次实战</button>
+          <button type="button" data-testid="blib-edit-btn" onClick={() => onEditInWorkbench(null)}>继续自编</button>
+        </div>
+      ) : (
+        <div className="blib-secondary-actions">
+          <button type="button" data-testid="blib-discard-btn" onClick={onDiscard}>
+            {tutorialInfo ? '放弃并结束教程' : '放弃重选'}
+          </button>
+          <button type="button" data-testid="blib-edit-btn" onClick={() => onEditInWorkbench(null)}>继续自编</button>
+        </div>
+      )}
+      {isSaved ? (
+        <Primary testId="blib-next-route-btn" onClick={onDiscard} icon={<ArrowRight/>}>
+          再选一套
+        </Primary>
+      ) : (
+        <Primary testId="blib-save-btn" onClick={onSave} disabled={saveBusy} icon={<Bookmark/>}>
+          保存到我的笔记
+        </Primary>
+      )}
     </section>
   )
 }
@@ -280,7 +311,7 @@ function Deck({ view, onPreviewIndex, onConfirmCard }) {
 export default function BeginnerLibrary({
   state, preferences, onSelectMode, onSelectFamily, onPreviewIndex, onConfirmCard,
   onRewindStep, onOpenSettings, onRestorePreferences, onSaveRoutine,
-  onDiscardRoutine, onEditInWorkbench, isSaved = false,
+  onDiscardRoutine, onEditInWorkbench, savedRecord = null, onOpenSaved, saveBusy = false,
 }) {
   const view = useMemo(() => getLibraryStepView(state, preferences), [state, preferences])
   const { state: safe, isDone, families, longPipsRestricted, tutorialInfo, activeCard, emptyKind, emptyReason } = view
@@ -293,7 +324,8 @@ export default function BeginnerLibrary({
     <div className="blib-shell" data-testid="beginner-library">
       {isDone ? (
         <CompletionView view={view} onRewind={onRewindStep} onSave={onSaveRoutine}
-          onDiscard={onDiscardRoutine} onEditInWorkbench={onEditInWorkbench} isSaved={isSaved}/>
+          onDiscard={onDiscardRoutine} onEditInWorkbench={onEditInWorkbench}
+          savedRecord={savedRecord} onOpenSaved={onOpenSaved} saveBusy={saveBusy}/>
       ) : (
         <section className="blib-step-section" aria-label={view.heading.title}>
           <header className="blib-intro">

@@ -2,13 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   DEFAULT_NOTEBOOK_KEY_PREFIX,
+  LIBRARY_SESSION_KEY_PREFIX,
   TOUR_SEEN_KEY_PREFIX,
   VIEW_MODE_KEY_PREFIX,
+  clearLibrarySession,
   createDefaultNotebookPreference,
+  createLibrarySessionStore,
   createTourSeenPreference,
   createViewModePreference,
   defaultNotebookStorageKey,
   hasStartupPriorityUrl,
+  librarySessionStorageKey,
   resolveInitialViewMode,
   resolvePagesStartupScope,
   resolveSiteStartupScope,
@@ -220,4 +224,83 @@ test('视图模式（套路库/自己编）与双通道教程记忆按三端与�
   assert.equal(brokenView.write('editor').ok, false)
   assert.equal(brokenTour.read(), false)
   assert.equal(brokenTour.write(true).ok, false)
+})
+
+test('套路库刷新临时会话按三端/游客/账号严格隔离，异常存储安全回退，刷新优先留在当前套路库但不抢占登录回跳', () => {
+  const session = createMemoryStorage()
+  const pagesStore = createLibrarySessionStore(() => session, () => 'pages:/tt-tactics/:guest')
+  const siteGuestStore = createLibrarySessionStore(() => session, () => resolveSiteStartupScope('guest', false))
+  const siteUserAStore = createLibrarySessionStore(() => session, () => resolveSiteStartupScope('hash-a', true))
+  const webGuestStore = createLibrarySessionStore(() => session, () => resolveWebStartupScope(null))
+  const webUserAStore = createLibrarySessionStore(() => session, () => resolveWebStartupScope('acct-a'))
+  const webUserBStore = createLibrarySessionStore(() => session, () => resolveWebStartupScope('acct-b'))
+
+  assert.ok(pagesStore.key().startsWith(`${LIBRARY_SESSION_KEY_PREFIX}:`))
+  assert.equal(pagesStore.key(), librarySessionStorageKey('pages:/tt-tactics/:guest'))
+  assert.equal(webUserAStore.key(), librarySessionStorageKey('web:user:acct-a'))
+  assert.notEqual(webUserAStore.key(), webUserBStore.key())
+  assert.notEqual(webUserAStore.key(), webGuestStore.key())
+  assert.notEqual(siteUserAStore.key(), siteGuestStore.key())
+
+  // Write User A session -> strictly isolated from Guest, User B, Pages, Site
+  const sample = { v: 1, viewMode: 'library', mode: 'receive', family: 'hook', serveKey: 'hookuf', replies: [] }
+  assert.deepEqual(webUserAStore.write(sample), { ok: true })
+  assert.deepEqual(webUserAStore.read(), sample)
+  assert.equal(webUserBStore.read(), null)
+  assert.equal(webGuestStore.read(), null)
+  assert.equal(pagesStore.read(), null)
+  assert.equal(siteUserAStore.read(), null)
+
+  // clearLibrarySession only deletes target scope
+  assert.equal(clearLibrarySession(() => session, 'web:user:acct-a'), true)
+  assert.equal(webUserAStore.read(), null)
+
+  // Rejects invalid version, invalid viewMode, and corrupted JSON safely
+  assert.deepEqual(webGuestStore.write({ v: 2, viewMode: 'library' }), { ok: false })
+  assert.deepEqual(webGuestStore.write({ v: 1, viewMode: 'bogus' }), { ok: false })
+  session.setItem(webGuestStore.key(), '{broken json')
+  assert.equal(webGuestStore.read(), null)
+  session.setItem(webGuestStore.key(), JSON.stringify({ v: 99, viewMode: 'library' }))
+  assert.equal(webGuestStore.read(), null)
+
+  // Storage failure degrades gracefully without throwing
+  const broken = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('quota') }, removeItem() { throw new Error('blocked') } }
+  const brokenSession = createLibrarySessionStore(() => broken, () => 'web:guest')
+  assert.equal(brokenSession.read(), null)
+  assert.deepEqual(brokenSession.write(sample), { ok: false })
+  assert.equal(brokenSession.clear(), false)
+
+  // Initial view mode precedence with refresh session:
+  // 1. User has unsaved editor draft, switched to library in this tab, refreshes -> stays in library!
+  assert.equal(resolveInitialViewMode({
+    storedViewMode: 'library',
+    hasUnsavedEditorDraft: true,
+    sessionViewMode: 'library',
+    hasRestoredLibrarySession: true,
+  }), 'library')
+  assert.equal(resolveInitialViewMode({
+    storedViewMode: 'editor',
+    hasUnsavedEditorDraft: true,
+    sessionViewMode: 'library',
+    hasRestoredLibrarySession: false,
+  }), 'library')
+  // 2. Contextual handoff to editor (storedViewMode still 'library') refreshes -> stays in editor!
+  assert.equal(resolveInitialViewMode({
+    storedViewMode: 'library',
+    hasUnsavedEditorDraft: true,
+    sessionViewMode: 'editor',
+    hasRestoredLibrarySession: false,
+  }), 'editor')
+  // 3. Pending sign-in draft (ChatGPT Site login return) ALWAYS wins!
+  assert.equal(resolveInitialViewMode({
+    storedViewMode: 'library',
+    hasUnsavedEditorDraft: true,
+    hasPendingSignInDraft: true,
+    sessionViewMode: 'library',
+    hasRestoredLibrarySession: true,
+  }), 'editor')
+  // 4. Fresh tab with no sessionStorage keeps original unsaved-draft protection & stored preference
+  assert.equal(resolveInitialViewMode({ storedViewMode: 'library', hasUnsavedEditorDraft: true }), 'editor')
+  assert.equal(resolveInitialViewMode({ storedViewMode: 'editor', hasUnsavedEditorDraft: false }), 'editor')
+  assert.equal(resolveInitialViewMode({ storedViewMode: null, hasUnsavedEditorDraft: false }), 'library')
 })
