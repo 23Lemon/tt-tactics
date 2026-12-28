@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { MAX_ROUTINE_TITLE_LENGTH, playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
+import { shotDisplayName } from "../../lib/table-tennis/serve-display.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
 import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
 import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
@@ -22,7 +23,12 @@ const statuses = { practice: "想练", using: "在用" }
 const searchTextByRecord = new WeakMap()
 function routineSearchText(item) {
   if (searchTextByRecord.has(item)) return searchTextByRecord.get(item)
-  const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => `${shotName(step, shotActor(item.mode, index), item)} ${zoneName(step.zone)}`))
+  const shots = routineRoutes(item.steps).flatMap(route => route.map((step, index) => {
+    const actor = shotActor(item.mode, index)
+    const display = shotDisplayName(step, actor, item)
+    const raw = shotName(step, actor, item)
+    return `${display} ${raw === display ? "" : raw} ${zoneName(step.zone)}`
+  }))
   const text = [item.title, item.note, item.category, ...shots].join(" ").toLocaleLowerCase()
   searchTextByRecord.set(item, text)
   return text
@@ -101,7 +107,7 @@ function RouteSummary({ item, onRoute }) {
   return <><ol className="routine-route-summary" aria-label="套路线路">{steps.map((step, index) => {
     const actor = shotActor(item.mode, index)
     return <li key={index} className={actor === "me" ? "routine-my-shot" : "routine-opponent-shot"}>
-      <span className="routine-step-number">{index + 1}</span><span><strong>{shotName(step, actor, item)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"} · {zoneName(step.zone)}</small></span>
+      <span className="routine-step-number">{index + 1}</span><span><strong>{shotDisplayName(step, actor, item)}</strong><small>{actor === "me" ? "我方 → 对手" : "对手 → 我方"} · {zoneName(step.zone)}</small></span>
     </li>
   })}</ol>{routes.length > 1 && <div className="routine-branch-section">
     <p className="routine-muted">{countInfo.label}</p>
@@ -130,31 +136,63 @@ export function titleSuggestion(item) {
   return suggestRoutineTitle(item)
 }
 
-export function SaveRoutineDialog({ item, categories, records = [], accountSync = false, storageCopy, close, onSaved }) {
+export function SaveRoutineDialog({
+  item,
+  categories,
+  records = [],
+  accountSync = false,
+  storageCopy,
+  defaultNewId = null,
+  close,
+  onSaved,
+}) {
   const { saveRoutine } = useRoutineStorage()
   const suggestedTitle = useMemo(() => suggestRoutineTitle(item), [item])
   const [form, setForm] = useState(() => ({ title: item.title || suggestedTitle, category: item.category || "", status: item.status || "practice", note: item.note || "" }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   function set(key, value) { setForm(previous => ({ ...previous, [key]: value })) }
-  const newId = useRef(null)
+  const newId = useRef(defaultNewId || null)
+  const inFlightRef = useRef(false)
+  const completedRef = useRef(false)
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
+  }, [])
+
   async function save(asNew) {
     const trimmedTitle = form.title.trim()
-    if (busy || !trimmedTitle) return
+    if (inFlightRef.current || completedRef.current || busy || !trimmedTitle) return
     if (trimmedTitle.length > MAX_ROUTINE_TITLE_LENGTH) { setError(`套路名称最多 ${MAX_ROUTINE_TITLE_LENGTH} 个字。`); return }
     const catCheck = validateCategoryName(form.category, { allowEmpty: true })
     if (!catCheck.ok) { setError(catCheck.error); return }
+    inFlightRef.current = true
+    const seq = ++requestSeqRef.current
     setBusy(true); setError("")
     try {
       if (asNew) newId.current ??= createRoutineId()
       const saved = await saveRoutine({ ...item, ...form, title: trimmedTitle, category: catCheck.value }, { newId: asNew ? newId.current : undefined })
+      if (!mountedRef.current || seq !== requestSeqRef.current || completedRef.current) return
+      completedRef.current = true
+      inFlightRef.current = false
       onSaved(saved)
     }
-    catch (problem) { setError(problem.message); setBusy(false) }
+    catch (problem) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      inFlightRef.current = false
+      setError(problem?.message || "保存失败，请重试。")
+      setBusy(false)
+    }
   }
   return <Modal title="保存套路" close={close} busy={busy}>
     <RouteSummary item={item}/>
-    <form className="routine-form" onSubmit={event => { event.preventDefault(); save(!item.id) }}>
+    <form className="routine-form" aria-busy={busy || undefined} onSubmit={event => { event.preventDefault(); save(!item.id) }}>
       <label className="routine-field">
         <span className="routine-field-head">
           <span>套路名称 <small>用于识别整个套路，不随线路切换变化</small></span>
@@ -326,9 +364,12 @@ function RoutineLibrary({
   onOpen,
   onNew,
   draftToSave,
+  defaultNewId = null,
+  saveSessionKey = null,
   savedRoute,
   savedStep,
   onSaved,
+  onDeleted,
 }) {
   const { listRoutines, setRoutineCategories, subscribeRoutines } = useRoutineStorage()
   const view = open === true ? "library" : open
@@ -485,7 +526,7 @@ function RoutineLibrary({
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()
@@ -621,6 +662,6 @@ function RoutineLibrary({
     {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)}>
       <CategoryManageContent records={records} activeFilter={category} onMutated={async nextFilter => { setCategory(nextFilter); await reload() }}/>
     </Modal>}
-    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { setOverlay(null); setCursor(null); setFeedback("套路已删除。"); reload() }}/>}
+    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { const deletedItem = overlay.item; setOverlay(null); setCursor(null); setFeedback("套路已删除。"); onDeleted?.(deletedItem); reload() }}/>}
   </>
 }

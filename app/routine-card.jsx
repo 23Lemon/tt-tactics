@@ -34,7 +34,7 @@ export default function RoutineCardPreview({ item, initialRoute = 0 }) {
   const model = useMemo(() => notebookRoute(item, safeRouteIndex), [item, safeRouteIndex])
   const active = cardState.focusStep >= 0 ? Math.min(cardState.focusStep, model.shots.length - 1) : -1
   const showRates = cardState.includeRates && model.showRates
-  const title = routineCardTitle(item.mode, routes[safeRouteIndex][0], item.title)
+  const title = routineCardTitle(item.mode, routes[safeRouteIndex][0], item.title, item)
   const label = active >= 0
     ? `第${active + 1}板（${resolveShotActor(model.shots[active], active, item.mode) === "me" ? "我方" : "对手"}）· ${model.shots[active].name} · ${zoneName(model.shots[active].zone)}`
     : `共 ${model.shots.length} 板全览 · ${item.mode === "serve" ? "我发球" : "我接发"}`

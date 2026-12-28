@@ -262,6 +262,7 @@ export function RallyCourt({
   labelSides = true,
   playback,
   flightMargin = false,
+  fitTracks = false,
   bounce,
   spread,
   target,
@@ -316,7 +317,7 @@ export function RallyCourt({
   }
   const space = flightMargin && full
   const box = space
-    ? flightInsets(editing ? [] : [...(tracks || []), fullRebound, spread], portrait)
+    ? flightInsets(editing ? (fitTracks && tracks ? tracks : []) : [...(tracks || []), fullRebound, spread], portrait)
     : { left: 0, top: 0, right: 0, bottom: 0 }
   const { points: rebound, clipped } = editing && space ? clipRebound(fullRebound, box) : { points: fullRebound }
   const second = rebound?.at(-1)
@@ -472,6 +473,11 @@ export function RallyCourt({
                 {space && first === 0 && origin && (
                   <circle cx={origin[0]} cy={origin[1]} r="2.7" fill={active === 0 ? 'var(--tt-active)' : 'var(--tt-line)'} stroke="var(--tt-ink)">
                     <title>发球触球点</title>
+                  </circle>
+                )}
+                {fitTracks && active > 0 && tracks?.[active]?.[0] && (
+                  <circle cx={tracks[active][0][0]} cy={tracks[active][0][1]} r="3.8" fill="var(--tt-ball)" stroke="var(--tt-ink)">
+                    <title>当前板触球点</title>
                   </circle>
                 )}
                 {bounce && (

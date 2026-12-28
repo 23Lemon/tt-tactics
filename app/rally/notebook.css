@@ -1266,12 +1266,16 @@
 .cat-input-wrap input {
   width: 100%;
   min-height: 44px;
-  padding: 8px 36px 8px 10px;
+  padding: 8px 10px;
   border: 1px solid var(--rally-control-border, var(--book-rule));
   border-radius: 7px;
   background: var(--book-paper);
   color: var(--book-ink);
   font-size: 15px;
+  text-overflow: ellipsis;
+}
+.cat-input-wrap:has(.cat-input-clear) input {
+  padding-right: 36px;
 }
 .cat-input-clear {
   position: absolute;

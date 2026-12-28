@@ -17,7 +17,7 @@ export function CategoryPicker({
   categories: fallbackCategories = [],
   disabled = false,
   label = "分类",
-  placeholder = "输入对手、比赛或训练日期，或点选已有分类",
+  placeholder = "对手、比赛或日期（选填）",
 }) {
   const inputId = useId()
   const [expanded, setExpanded] = useState(false)

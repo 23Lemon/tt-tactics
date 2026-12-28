@@ -2,8 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createDraftStorage } from "../../app/rally/draft-storage.mjs"
 import { applySteps, createDraft, getIdeas, updateServe } from "../../app/rally/rally-domain.mjs"
+import { createLibrarySessionStore, resolveWebStartupScope } from "../../app/rally/startup-preference.mjs"
 import { GUEST_PREFS_KEY, createGuestStore, createMemoryGuestBackend } from "../src/guest-store.mjs"
-import { createWebDraftStorage, resolveWebDraftScope } from "../src/scoped-drafts.mjs"
+import { clearWebDrafts, createWebDraftStorage, resolveWebDraftScope } from "../src/scoped-drafts.mjs"
 
 function memoryStorage() {
   const map = new Map()
@@ -91,4 +92,31 @@ test("guest preferences use isolated web guest key and never collide with Pages/
   assert.equal(local.getItem(GUEST_PREFS_KEY), JSON.stringify(["push", "flip"]))
   // Legacy key untouched
   assert.equal(local.getItem("tt-receive-preferences"), JSON.stringify(["short"]))
+})
+
+test("temporary library session state stays isolated across guest/accounts and clears on logout cleanup", () => {
+  const local = memoryStorage()
+  const session = memoryStorage()
+  const guestSession = createLibrarySessionStore(() => session, () => resolveWebStartupScope(null))
+  const userASession = createLibrarySessionStore(() => session, () => resolveWebStartupScope("user-alpha"))
+  const userBSession = createLibrarySessionStore(() => session, () => resolveWebStartupScope("user-beta"))
+
+  const guestPayload = { v: 1, viewMode: "library", mode: "serve", family: "plain", serveKey: "plainnf", replies: [] }
+  const userAPayload = { v: 1, viewMode: "library", mode: "receive", family: "hook", serveKey: "hookuf", replies: [] }
+  const userBPayload = { v: 1, viewMode: "editor", mode: "serve", family: "pendulum", serveKey: null, replies: [] }
+
+  guestSession.write(guestPayload)
+  userASession.write(userAPayload)
+  userBSession.write(userBPayload)
+
+  const userADrafts = createWebDraftStorage("user-alpha", () => local)
+  userADrafts.store("serve", createDraft("serve"), makeDraft("serve", 0.35))
+
+  // Logout cleanup for user-alpha clears BOTH its local drafts AND its temporary library session,
+  // while leaving guest and user-beta completely intact!
+  const removedDrafts = clearWebDrafts("user-alpha", local, session)
+  assert.equal(removedDrafts, 1)
+  assert.equal(userASession.read(), null)
+  assert.deepEqual(guestSession.read(), guestPayload)
+  assert.deepEqual(userBSession.read(), userBPayload)
 })

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Play, Route } from 'lucide-react'
-import { shotName, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import {
   COURT,
   clearanceDescription,
@@ -26,7 +27,7 @@ export function draftShots(draft) {
       point: view.point,
       zone: view.zone,
       approx: Boolean(view.point && !view.precise),
-      name: shot ? shotName(shot, actor, draft) : '',
+      name: shot ? shotDisplayName(shot, actor, draft) : '',
     }
   })
 }
@@ -159,7 +160,7 @@ export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
   return <>
     {draft.steps.length > 1 && <nav className="rally-review-steps" aria-label="逐板查看球路">
       {draft.steps.map((shot, i) => <button key={i} type="button"
-        aria-label={`查看第${i + 1}板：${shotName(shot, actorAt(draft, i), draft)}`}
+        aria-label={`查看第${i + 1}板：${shotDisplayName(shot, actorAt(draft, i), draft)}`}
         aria-current={focus === i ? 'step' : undefined}
         onClick={() => { setAdjustment('read'); setFocus(i) }}>
           {i + 1}{draft.steps.length <= 4 && <span>{['发球', '接发', '第三板', '第四板'][i]}</span>}
