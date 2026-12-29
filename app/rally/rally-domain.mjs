@@ -281,27 +281,21 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const face = own(value, 'face') ? value.face : sameTechnique ? previous.face : undefined
   const twiddledFace = face && face !== strokeFace(value.tech) ? face : undefined
   const results = getAnalysis(draft)
-  const assessment = assessChoice(draft, index, value.tech, results, twiddledFace)
-  if (!assessment.allowed) throw new TypeError(assessment.reason)
   const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
+  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : undefined)
+  if (rawContactT != null && (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT))) {
+    throw new TypeError('指定的触球时刻无效。')
+  }
+  const assessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
+  if (!assessment.allowed) throw new TypeError(assessment.reason)
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
   const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
     optionsFor(results[index - 1], draft, [], { expanded: true, previousOrigin: results[index - 2]?.origin, previousShot: results[index - 2] })
       .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
-  const defaultContactT = assessment.contactTime
-  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : undefined)
-  let explicitContactT
-  if (rawContactT != null) {
-    if (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT)) {
-      throw new TypeError('指定的触球时刻无效。')
-    }
-    const explicitAssessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
-    if (!explicitAssessment.allowed) throw new TypeError(explicitAssessment.reason)
-    if (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4) {
-      explicitContactT = normalizeContactTime(rawContactT)
-    }
-  }
+  const defaultContactT = assessment.defaultContactTime
+  const explicitContactT = rawContactT != null && (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4)
+    ? normalizeContactTime(rawContactT) : undefined
   const shot = {
     tech: value.tech, zone: target,
     ...(twiddledFace ? { face: twiddledFace } : {}),
