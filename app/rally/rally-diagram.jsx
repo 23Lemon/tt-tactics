@@ -14,7 +14,7 @@ import {
 } from '../../lib/table-tennis/physics.mjs'
 import { comparePlacement } from '../../lib/table-tennis/tactics.mjs'
 import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
-import { actorAt, focusedStep, fromRoutine, getAnalysis, getFlightReview, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { actorAt, focusedStep, fromRoutine, getAnalysis, getFlightReview, getLandingView, getStatus, pointToHalf, routeWarning } from './rally-domain.mjs'
 import { projectedTracks, rallyTimeline, replayPosition } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 
@@ -45,7 +45,9 @@ export function notebookRoute(item, route) {
     ...shot,
     estimatedRate: rated?.shots[index]?.estimatedRate,
   }))
-  return { draft, shots, origin: draftOrigin(draft), showRates: Boolean(rated), rated }
+  const status = getStatus(draft)
+  return { draft, shots, origin: draftOrigin(draft), showRates: Boolean(rated), rated,
+    warning: routeWarning(status), invalidIndex: status.invalidIndex }
 }
 
 const pathOf = (states) => states?.map((state) => projectWorld(state.p))
@@ -97,7 +99,7 @@ export function StartingCourt({ draft, onPick, header }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview, hasError = false }) {
+export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview, hasError = false, invalidKind }) {
   const shots = draftShots(draft).slice(0, index + 1)
   const shot = shots[index]
   const actor = actorAt(draft, index)
@@ -108,11 +110,11 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, p
   const needsLanding = Boolean(canAim && !shot.zone)
   const aimHint = needsLanding
     ? { tone: 'aim', text: index === 0 ? '点击此处选择发球落点' : '点击此处选择落点' }
-    : canAim && hasError
+    : canAim && hasError && invalidKind !== 'technique'
       ? { tone: 'adjust' }
       : null
   const label = hasError && canAim
-    ? `当前落点不可行，点${halfName}重新选点`
+    ? invalidKind === 'technique' ? '当前接法不合适，请在下方改选技术' : `当前落点不可行，点${halfName}重新选点`
     : shot.zone
       ? [preview ? '预览' : shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
       : !draft.setup.family
@@ -157,7 +159,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, p
 export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
   const [focus, setFocus] = useState(initialFocus)
   const [adjustment, setAdjustment] = useState('read')
-  const { review, original, fixed, shiftCm } = useMemo(() => getFlightReview(draft, focus), [draft, focus])
+  const { review, original, fixed, shiftCm, warning } = useMemo(() => getFlightReview(draft, focus), [draft, focus])
   const results = adjustment === 'fixed' && fixed ? fixed : original
   // A counterfactual trajectory has no subsequent stroke. Only the actual
   // route can supply its selected receiving time.
@@ -171,6 +173,7 @@ export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
           {i + 1}{draft.steps.length <= 4 && <span>{['发球', '接发', '第三板', '第四板'][i]}</span>}
         </button>)}
     </nav>}
+    {warning && <p className="rally-error" role="status">{warning}</p>}
     <FlightDetails key={focus} draft={review} focus={focus} results={results}
       nextContactTime={reply?.valid ? reply.contactTime : undefined}
       canCompare={Boolean(fixed)} shiftCm={shiftCm} adjustment={adjustment} setAdjustment={setAdjustment}/>

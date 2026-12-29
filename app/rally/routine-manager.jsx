@@ -3,7 +3,7 @@ import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshC
 import { MAX_ROUTINE_TITLE_LENGTH, playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { shotDisplayName } from "../../lib/table-tennis/serve-display.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
-import { groupRoutineRoutes, routeCountSummary, suggestRoutineTitle } from "./rally-domain.mjs"
+import { checkRoutes, fromRoutine, groupRoutineRoutes, routeCountSummary, routeWarning, suggestRoutineTitle } from "./rally-domain.mjs"
 import { resolveLibraryCursor, updateLibraryCursor } from "./practice-slots.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
@@ -241,6 +241,14 @@ export function ShareRoutineDialog({ item, close }) {
   </div></Modal>
 }
 
+function ImportRouteWarning({ item }) {
+  const issues = useMemo(() => checkRoutes(fromRoutine(item)).map(routeWarning).filter(Boolean), [item])
+  if (!issues.length) return null
+  return <p className="routine-error" role="status">
+    {issues.length > 1 && `${issues.length} 条线路需检查。第一处在`}{issues[0]} 导入会保留原线路。
+  </p>
+}
+
 export function ImportRoutineDialog({ close, onImported }) {
   const { saveRoutine, restoreRoutineLibrary } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
@@ -250,6 +258,7 @@ export function ImportRoutineDialog({ close, onImported }) {
       previewRoutine={item => <div className="routine-import-preview">
         <strong>{item.title}</strong>
         <p className="routine-muted">{modeNames[item.mode]} · 我方 {playerEquipment(item, "me")} · 对手 {playerEquipment(item, "opponent")}</p>
+        <ImportRouteWarning item={item}/>
         <RouteSummary item={item}/>
         {item.note && <p className="routine-note">{item.note}</p>}
       </div>}/>

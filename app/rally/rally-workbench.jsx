@@ -1955,6 +1955,7 @@ export default function RallyWorkbench({
     onPoint={point}
     preview={Boolean(aiming)}
     hasError={editingStatus.invalidIndex === courtIndex}
+    invalidKind={editingStatus.invalidKind}
     onReview={editingDraft.steps.length ? openFlight : undefined}
     showStance={Boolean(stancePreview && draft.active === 0)}
   />

@@ -830,7 +830,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
     ? (normalizedSlots.orphans ?? []).find(entry => entry.slotId === normalizedSlots.activeSlotId) ?? null
     : null
   const route = trackedSlotIndex >= 0 ? trackedSlotIndex : rawRoute
-  const { draft, shots: planned, origin, showRates, rated } = useMemo(() => notebookRoute(item, route), [item, route])
+  const { draft, shots: planned, origin, showRates, rated, warning } = useMemo(() => notebookRoute(item, route), [item, route])
   const step = Math.min(cursor.step, planned.length - 1)
   const missingRoute = match && (Boolean(orphanEntry) || (cursor.route >= routes.length && trackedSlotIndex < 0))
   const practiceRoute = missingRoute ? cursor.route : route
@@ -970,6 +970,7 @@ export default function NotebookDetail({ item, onMetadataSaved, cursor, setCurso
           <strong>{currentRoute.summaryText}</strong>
         </div>
       )}
+      {!match && warning && <p className="routine-error" role="status">{warning} 可在「编辑套路」里调整。</p>}
       {!match && <div className="notebook-plan">
         <SimulatorCourt key={`${item.id}:${route}`} draft={draft} resetKey={`${item.id}:${route}`} replayRef={replayRef}>
           <RallyCourt

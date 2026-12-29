@@ -3,7 +3,7 @@ import {
   defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, strokeMeta, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
-import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { COURT, analyze, spinDescription, spinStages, targetPoint } from '../../lib/table-tennis/physics.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
 import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
@@ -149,6 +149,8 @@ export function getFlightReview(draft, focus) {
   const review = { ...draft, active: focus, steps: draft.steps.slice(0, focus + 1) }
   const original = getAnalysis(review)
   const baseline = original[focus]
+  const warning = routeWarning(getStatus(review, original))
+  if (warning) return { review, original, warning }
   if (!focus || !baseline?.valid) return { review, original }
   const fixed = getAnalysis(review, 'fixed')
   const trial = fixed[focus]
@@ -448,12 +450,14 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   const assessment = draft.active > 0 && draft.steps[draft.active]
     ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face, undefined, draft.steps[draft.active].contactTime) : null
   let invalidIndex = -1
+  let invalidKind = null
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
     const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face, undefined, draft.steps[i].contactTime) : null
     const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
     if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
+      invalidKind = checked && !checked.allowed ? 'technique' : placementError ? 'placement' : 'flight'
       error = checked && !checked.allowed ? checked.reason : placementError || results[i]?.issue || '当前线路预计下网或出界，请调整落点或接法。'
       break
     }
@@ -461,7 +465,19 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
     results[draft.active]?.valid && (!assessment || assessment.allowed) && invalidIndex !== draft.active)
   const complete = draft.steps.length >= routeMinimum(draft) && !draft.pendingStep && invalidIndex === -1
-  return { ready, complete, results, assessment, error, invalidIndex }
+  return { ready, complete, results, assessment, error, invalidIndex, invalidKind }
+}
+
+// A stored plan and a current simulation have different lifetimes. Preserve
+// the original steps, and surface the first conflict wherever the plan is read.
+export function routeWarning(status) {
+  if (!status || status.invalidIndex < 0) return ''
+  const { invalidIndex: i, invalidKind, results, error } = status
+  const time = results[i]?.contactTime
+  const incoming = invalidKind === 'technique' && time != null
+    ? spinStages(results[i - 1], time)?.reception : null
+  const cue = incoming ? `来球${spinDescription(incoming)}，` : ''
+  return `第 ${i + 1} 板需调整。${cue}${error}${/[。！？]$/.test(error) ? '' : '。'}`
 }
 
 export function appendStep(draft) {

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, fromRoutine,
-  getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
+  getAnalysis, getFlightReview, getIdeas, getLandingView, getStatus, routeWarning, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
   moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
 import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../../lib/table-tennis/catalog.mjs'
@@ -653,4 +653,25 @@ test('F-5：toRoutinePayload 分类名称统一按 MAX_CATEGORY_LENGTH(60) 校�
     () => toRoutinePayload(draft, { ...form, category: `  ${'分'.repeat(61)}  ` }),
     /分类/,
   )
+})
+
+test('原线路能模拟上台但技术已不合适，提示改技术并保留原板次、胶皮与连续落点', () => {
+  const item = { ...form, mode: 'serve', myHand: 'right', hand: 'left', steps: [
+    { family: 'plain', spin: 'dead', zone: 'fh-short', strength: 'medium', position: -1, distance: 30,
+      pace: 'normal', rubbers: { me: { bh: 'longOx' } } },
+    { tech: 'fhBlock', label: '正手碰', zone: 'mid-long', point: { lateral: -.18, depth: .65 } },
+    { tech: 'bhKnock', zone: 'fh-long' },
+  ] }
+  const before = JSON.stringify(item)
+  const draft = fromRoutine(item)
+  const status = getStatus(draft)
+  assert.equal(status.invalidIndex, 2)
+  assert.equal(status.results[2].valid, true)
+  assert.equal(status.invalidKind, 'technique')
+  assert.match(routeWarning(status), /第 3 板.*来球近似不转.*上旋/)
+  assert.equal(getFlightReview(draft, 2).warning, routeWarning(status))
+  assert.equal(getFlightReview(draft, 2).fixed, undefined)
+  assert.equal(routeWarning(getStatus(finish(opening()))), '')
+  assert.equal(JSON.stringify(item), before)
+  assert.equal(hasUnsavedWork(draft), false)
 })
