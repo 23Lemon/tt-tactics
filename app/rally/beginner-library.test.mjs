@@ -414,7 +414,15 @@ test('生胶搓回弱下旋的反手拉简名贯穿保存、标题、分享和�
   assert.equal(buildRoutineCard(imported).rows[2].technique, '反手拉')
   const restored = fromRoutine(imported)
   assert.equal(restored.steps[2].label, '反手拉')
-  assert.equal(restored.steps[2].tech, 'bhHighUnder')
+  const selected = toEditorHandoffDraft(state).steps[2].tech
+  assert.ok(['bhHighUnder', 'bhRushUnder'].includes(selected))
+  assert.equal(restored.steps[2].tech, selected)
+  // The previous default remains a valid round trip after changing the
+  // preference between the two arcs.
+  const legacy = { ...record, steps: record.steps.map((s, i) => i === 2 ? { ...s, tech: 'bhHighUnder' } : s) }
+  const reopened = fromRoutine(importRoutine(exportRoutine(legacy)))
+  assert.equal(reopened.steps[2].tech, 'bhHighUnder')
+  assert.equal(getStatus(reopened).complete, true)
   assert.equal(getStatus(restored).complete, true)
   assert.equal(toEditorHandoffDraft(state).steps[2].label, undefined)
 })
@@ -453,7 +461,8 @@ test('长胶拱刮和借力挡提示匹配当前动作', async () => {
     const incoming = { tech: 'bhBlock', top: 32, rubber: 'raw', pace: 4 }
     const tip = buildCoachTip({ tech, condition: '来球较慢' }, { incoming })
     assert.doesNotMatch(tip, /摩擦/)
-    assert.match(tip, /拍形/)
+    assert.match(tip, tech.endsWith('SoftBlock') ? /轻挡减力/ : /拍形/)
+    assert.equal(tip, buildCoachTip({ tech, condition: '和判断无关的任意说明' }, { incoming }))
   }
 })
 
