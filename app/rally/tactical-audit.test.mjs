@@ -82,3 +82,67 @@ test("反手发球可以选直拍正面，旧套路默认按反手胶面", () =>
   const reloaded = importRoutine(exportRoutine({ ...hands, mode: "serve", status: "practice", title: "正面发球", steps }))
   assert.equal(reloaded.steps[0].face, "fh")
 })
+
+test("预案不推测使用频率，我方保留比赛取舍；未观察到的组合不能借用优先预判", () => {
+  const start = serveShot("hook", "sideUnder", "fh-short")
+  const draft = goTo(updateServe(createDraft(), start), 1)
+  const opp = getSuggestions(draft)
+  assert.ok(opp.length > 1 && opp.every(o => !o.priority && !o.tied))
+  const back = chooseStroke(draft, 1, opp[0])
+  assert.ok(getSuggestions(back, 2).some(o => o.priority || o.tied))
+  const plan = [draft.steps[0], { tech: "fhPushControl", zone: "bh-long" }, { tech: "bhHighUnder", zone: "bh-long" }]
+  const counted = validateRoundReview({
+    id: "1583a709-fe5b-4e93-87b5-1f1763ae3308", recordedAt: 3,
+    entries: [{ kind: "receive", board: 2, tech: "fhPushControl", zone: "bh-long", count: 4 }],
+    rally: { mode: "serve", ...hands, route: 0, plan, shots: [] },
+  })
+  const filtered = getSuggestions(draft, 1, ["touch"], getAnalysis(draft), [{ reviews: [counted] }])
+  assert.ok(filtered.length && filtered.every(o => !o.observedCount && !o.priority && !o.tied))
+})
+
+test("用户手改线路、倒板或时刻，不能继续显示原线路的优先标签和实战次数", async () => {
+  const { matchesSuggestedRoute } = await import("./rally-domain.mjs")
+  const base = { tech: "bhBlock", zone: "mid-long", contactTime: 0.125, defaultContactTime: 0.125 }
+  const shot = { tech: "bhBlock", zone: "mid-long" }
+  assert.ok(matchesSuggestedRoute(shot, base))
+  for (const change of [{ zone: "fh-long" }, { face: "fh" }, { point: { lateral: 0.1, depth: 0.8 } }, { contactTime: 0.09 }]) {
+    assert.equal(matchesSuggestedRoute({ ...shot, ...change }, base), false)
+  }
+  assert.ok(matchesSuggestedRoute({ ...shot, contactTime: 0.09 }, { ...base, contactTime: 0.09 }))
+})
+
+test("胶面与线路驱动说明，对手只说观察和我方准备，移动目标要重算覆盖方向", async () => {
+  const { getShotExplanation } = await import("./rally-domain.mjs")
+  for (const hand of ["left", "right"]) {
+    let d = updateServe(createDraft("serve", "right", hand, { opponent: { bh: "longOx" } }),
+      serveShot("topspin", "top", "bh-long", "heavy", -1, undefined, "fast"))
+    d = chooseStroke(d, 1, "bhKnock", "bh-long")
+    const reply = getShotExplanation(d, 1)
+    assert.match(reply.whenAndWhat, /对手.*磕.*长胶/)
+    assert.match(reply.why, /我方送出上旋.*回球是下旋/)
+    assert.match(reply.nextBoardWatch, /我方.*摩擦/)
+    assert.doesNotMatch(reply.summary, /防我方|对手回到|一定会|最常/)
+    const opening = chooseStroke(d, 2, "bhHighUnder", "bh-long")
+    const backhand = getShotExplanation(opening, 2)
+    assert.match(backhand.nextBoardWatch, /长胶.*磕/)
+    const changed = chooseStroke(opening, 2, "bhHighUnder", "fh-long")
+    const forehand = getShotExplanation(changed, 2)
+    assert.match(forehand.where, /对手正手长/)
+    assert.doesNotMatch(forehand.nextBoardWatch, /长胶/)
+    assert.match(forehand.nextBoardWatch, hand === "right" ? /斜线到正手/ : /斜线到反手/)
+    assert.notEqual(backhand.why, forehand.why)
+  }
+})
+
+test("同技术取消倒板时使用建议实际胶面，原记录不随之改写", async () => {
+  const start = updateServe(createDraft("receive", "right", "right", { me: { fh: "raw" } }),
+    serveShot("topspin", "top", "bh-long"))
+  const flipped = chooseStroke(start, 1, { tech: "bhBlock", zone: "bh-long", face: "fh" })
+  const block = getSuggestions(flipped, 1).find(c => c.tech === "bhBlock")
+  assert.ok(block)
+  const reset = chooseStroke(flipped, 1, block)
+  assert.equal(getAnalysis(flipped)[1].rubber, "raw")
+  assert.equal(getAnalysis(reset)[1].rubber, "inverted")
+  assert.equal(reset.steps[1].face, undefined)
+  assert.equal(flipped.steps[1].face, "fh")
+})

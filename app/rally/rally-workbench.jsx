@@ -13,7 +13,7 @@ import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, matchesSuggestedRoute, moveLanding, previewFinalShot, receiverAt, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ONBOARDING_EXAMPLES, buildVerifiedExampleDraft } from './onboarding-examples.mjs'
 import { ExamplesModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
@@ -434,6 +434,7 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
   [more, expandReceive, incoming, draft, preferences, options])
   const observations = suggestions[0]?.observationSummary
   const selected = suggestions.find(option => option.tech === shot?.tech)
+  const exactRoute = matchesSuggestedRoute(shot, selected)
   const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const candidates = finalRoutes
     ? suggestions.filter(option => !finalRoutes.some(item => item.shot.tech === option.tech))
@@ -453,7 +454,8 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
         const picking = aiming && shot?.tech === option.tech
         const chosen = !finalRoutes && shot?.tech === option.tech ? shot : null
         const display = picking ? shot : chosen || option
-        const title = display.label || STROKES[option.tech].name
+        const edited = (picking || chosen) && !exactRoute
+        const title = edited ? shotName(display, actor, draft) : display.label || STROKES[option.tech].name
         const target = zoneName(display.zone)
         return <div key={option.tech} className="rally-option-row" data-current={Boolean(chosen)} data-preview={picking || undefined}>
           <button type="button" className="rally-option" aria-pressed={Boolean(chosen || picking)}
@@ -465,10 +467,10 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
               <span className="rally-option-meta">
                 <span>{target}</span>
                 {option.effort && <span className="rally-tag">{option.effort}</span>}
-                {option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
-                {!option.priority && option.tied && <span className="rally-tag">并列可选</span>}
-                {option.conditional && <span className="rally-tag rally-conditional">有条件</span>}
-                {option.observedCount > 0 && <span className="rally-tag">实战 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
+                {!edited && option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
+                {!edited && !option.priority && option.tied && <span className="rally-tag">{actor === 'me' ? '并列可选' : '实战次数并列'}</span>}
+                {(edited ? syncedExplanation?.conditional : option.conditional) && <span className="rally-tag rally-conditional">有条件</span>}
+                {!edited && option.observedCount > 0 && <span className="rally-tag">实战 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
               </span>
             </span>
             {finalRoutes
@@ -502,14 +504,14 @@ function DecisionEditor({ draft, results, options, onChoose, onCustom, onRestore
       const delta = Math.min(bounds.top - top - 8, bounds.bottom - bottom + 12)
       if (delta > 0) window.scrollBy({ top: delta, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
     }}>
-      <summary>{selected ? '为什么推荐' : '打法说明'}</summary>
+      <summary>{actor === 'opponent' ? '观察与准备' : exactRoute ? '为什么推荐' : '打法说明'}</summary>
       {syncedExplanation ? <dl className="rally-explanation-grid">
-        <div><dt>这板怎么打</dt><dd>{syncedExplanation.whenAndWhat}</dd></div>
+        <div><dt>{actor === 'opponent' ? '看对手出手' : '这板怎么打'}</dt><dd>{syncedExplanation.whenAndWhat}</dd></div>
         <div><dt>落到哪里</dt><dd>{syncedExplanation.where}</dd></div>
-        <div><dt>这样打的理由</dt><dd>{syncedExplanation.why}</dd></div>
-        <div><dt>下一板防什么</dt><dd>{syncedExplanation.nextBoardWatch}</dd></div>
+        <div><dt>{actor === 'opponent' ? '来球特点' : '这样打的理由'}</dt><dd>{syncedExplanation.why}</dd></div>
+        <div><dt>{actor === 'opponent' ? '我方怎么接' : '下一板防什么'}</dt><dd>{syncedExplanation.nextBoardWatch}</dd></div>
       </dl> : <p>{selected?.reason || techniqueDescription(shot.tech)}</p>}
-      {selected?.condition && <p className="rally-explanation-condition">{selected.condition}</p>}
+      {syncedExplanation?.condition && <p className="rally-explanation-condition">{syncedExplanation.condition}</p>}
       {syncedExplanation?.provisionalNote && <p className="rally-explanation-note">{syncedExplanation.provisionalNote}</p>}
     </details>}
   </>

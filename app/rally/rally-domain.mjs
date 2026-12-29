@@ -5,7 +5,7 @@ import {
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
-import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
 import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
 
 export const TRACKS = {
@@ -174,7 +174,7 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   const previousOrigin = previousShot?.origin
   const observations = index === 1 ? openingObservations(records, draft.mode, draft, draft.steps[0]) : null
   const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
-  const options = optionsFor(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
+  const options = boardOptions(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
   if (!observations) return options
   const techTotals = new Map(observations.byTechnique.map(item => [item.tech, item.count]))
   const zoneTotals = new Map(observations.byZone.map(item => [item.zone, item.count]))
@@ -212,11 +212,13 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   }
   const ranked = [...best.values()].sort((a, b) =>
     (b.observedTechCount - a.observedTechCount) || (b.observedCount - a.observedCount))
-  if (ranked.length) {
-    const topTied = ranked.length >= 2 && ranked[0].observedTechCount > 0 && ranked[0].observedTechCount === ranked[1].observedTechCount
+  // A filter can exclude every observed reply. Never transfer its count
+  // or label to a surviving option, a different zone, or a conditional shot.
+  if (ranked[0]?.observedCount > 0) {
+    const topTied = ranked.length >= 2 && ranked[0].observedTechCount === ranked[1].observedTechCount
     if (topTied) {
       for (const item of ranked) {
-        if (item.observedTechCount === ranked[0].observedTechCount) item.tied = true
+        if (item.observedCount && !item.conditional && item.observedTechCount === ranked[0].observedTechCount) item.tied = true
       }
     } else {
       ranked[0].priority = !ranked[0].conditional
@@ -257,6 +259,17 @@ export function assessChoice(draft, index, tech, results = getAnalysis(draft), f
 
 // Synchronized explanation for any selected or manually re-targeted shot on the workbench
 // (uses the exact same engine judgment as suggestions and continuation boards).
+// An edited landing in the same zone may still have a different margin or
+// bounce. Treat a custom coordinate as its own route, even with the same ID.
+export function matchesSuggestedRoute(shot, option) {
+  if (!shot || !option || shot.tech !== option.tech || shot.zone !== option.zone) return false
+  if (effectiveStrokeFace(shot.tech, shot.face) !== effectiveStrokeFace(option.tech, option.face)) return false
+  if (!samePoint(shot.point, option.point)) return false
+  const t = shot.contactTime ?? option.defaultContactTime
+  const expected = option.contactTime ?? option.defaultContactTime
+  return t === expected || (t != null && expected != null && Math.abs(t - expected) <= 1e-4)
+}
+
 export function getShotExplanation(draft, index, results = getAnalysis(draft), { mode = 'match', playerContext } = {}) {
   if (!Number.isInteger(index) || index < 1 || !draft.steps[index]) return null
   const shot = draft.steps[index]
@@ -267,6 +280,7 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   return explainShotChoice(incoming, shot, result, draft, {
     assessment,
     positioning: assessment?.positioning,
+    nextContactTime: results[index + 1]?.valid ? results[index + 1].contactTime : undefined,
     mode,
   })
 }
