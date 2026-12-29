@@ -185,3 +185,33 @@ test("同来球同技术换胶面，可留作不同的末板方案并分别重�
   const reopened = fromRoutine(importRoutine(exportRoutine(item)))
   assert.deepEqual(finalShotRoutes(reopened, 2).map(x => x.shot.face), [undefined, "fh"])
 })
+
+test("已编好的下一板以所选方案为准，倒板反胶拨与原面长胶磕不能互相借用提示", async () => {
+  const { fromRoutine, getShotExplanation } = await import("./rally-domain.mjs")
+  const knock = { tech: "bhKnock", zone: "bh-long" }
+  const loop = { tech: "bhHighUnder", zone: "bh-long" }
+  const flipped = { tech: "bhDrive", zone: "mid-long", face: "fh", point: { lateral: 0, depth: .865 } }
+  const first = { ...serveShot("topspin", "top", "bh-long", "medium", -1, undefined, "fast"),
+    rubbers: { me: { bh: "longOx" } }, alternatives: [[knock, loop, flipped]] }
+  const item = { mode: "receive", hand: "right", myHand: "right", steps: [first, knock, loop, knock] }
+  const primary = fromRoutine(item)
+  const secondary = fromRoutine(item, 1)
+  assert.match(getShotExplanation(primary, 2).nextBoardWatch, /长胶.*反手磕/)
+  const text = getShotExplanation(secondary, 2).nextBoardWatch
+  assert.match(text, /我方.*倒板.*反胶.*反手拨/)
+  assert.doesNotMatch(text, /长胶|磕/)
+  assert.match(getShotExplanation(secondary, 1).nextBoardWatch, /对手.*高吊.*我方反手长.*上旋/)
+})
+
+test("下旋发反手长，长胶拱回，第三板改打生胶正手后不再预教反手拨弹", async () => {
+  const { getShotExplanation } = await import("./rally-domain.mjs")
+  let d = updateServe(createDraft("serve", "right", "right", { opponent: { bh: "longOx", fh: "raw" } }),
+    serveShot("plain", "under", "bh-long"))
+  d = chooseStroke(d, 1, "bhPipPush", "bh-long")
+  d = chooseStroke(d, 2, "bhLoopTop", "bh-long")
+  assert.match(getShotExplanation(d, 2).nextBoardWatch, /长胶/)
+  d = chooseStroke(d, 2, "bhLoopTop", "fh-long")
+  const changed = getShotExplanation(d, 2).nextBoardWatch
+  assert.match(changed, /快带|快攻/)
+  assert.doesNotMatch(changed, /长胶|拨|反手弹/)
+})

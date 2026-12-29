@@ -283,10 +283,18 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   const result = results[index]
   if (!incoming?.valid) return null
   const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext, shot.contactTime)
+  const next = draft.steps[index + 1]
+  const reply = results[index + 1]
+  const checked = next && reply?.valid && result?.valid && assessment.allowed
+    ? assessChoice(draft, index + 1, next.tech, results, next.face, playerContext, next.contactTime) : null
+  const plannedReply = checked?.allowed && !placementIssue(draft, index + 1, results)
+    ? { step: next, result: reply, assessment: checked,
+      followingTime: results[index + 2]?.valid ? results[index + 2].contactTime : undefined } : null
   return explainShotChoice(incoming, shot, result, draft, {
     assessment,
     positioning: assessment?.positioning,
-    nextContactTime: results[index + 1]?.valid ? results[index + 1].contactTime : undefined,
+    nextContactTime: plannedReply?.result.contactTime,
+    plannedReply,
     mode,
   })
 }
