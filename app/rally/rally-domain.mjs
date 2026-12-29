@@ -1,11 +1,11 @@
 import {
   DEFAULT_POSITION, MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, strokeMeta, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
 import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
-import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
 
 export const TRACKS = {
@@ -261,9 +261,13 @@ export function assessChoice(draft, index, tech, results = getAnalysis(draft), f
 // (uses the exact same engine judgment as suggestions and continuation boards).
 // An edited landing in the same zone may still have a different margin or
 // bounce. Treat a custom coordinate as its own route, even with the same ID.
+export function sameStrokeFace(shot, option) {
+  return Boolean(shot && option && shot.tech === option.tech &&
+    effectiveStrokeFace(shot.tech, shot.face) === effectiveStrokeFace(option.tech, option.face))
+}
+
 export function matchesSuggestedRoute(shot, option) {
-  if (!shot || !option || shot.tech !== option.tech || shot.zone !== option.zone) return false
-  if (effectiveStrokeFace(shot.tech, shot.face) !== effectiveStrokeFace(option.tech, option.face)) return false
+  if (!sameStrokeFace(shot, option) || shot.zone !== option.zone) return false
   if (!samePoint(shot.point, option.point)) return false
   const t = shot.contactTime ?? option.defaultContactTime
   const expected = option.contactTime ?? option.defaultContactTime
@@ -285,6 +289,36 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   })
 }
 
+// Ask the same placement and window search as recommendations, even when
+// using the opposite surface. A user can still try a continuous point when
+// none of the six representative targets worked.
+function manualOptions(draft, index, results, twiddle) {
+  const previousShot = results[index - 2]
+  return optionsFor(results[index - 1], draft, [], {
+    mode: 'feasibleOnly', expanded: true, twiddle, previousOrigin: previousShot?.origin, previousShot,
+  })
+}
+
+function manualHint(tech, choice) {
+  if (!choice.allowed || choice.reason) return choice.reason
+  const meta = strokeMeta(tech)
+  const location = { inTable: '台内', edge: '台边', offTable: '台外' }[choice.contactRegime]
+  const timing = { rising: '上升期', apex: '高点期', falling: '下降期' }[choice.contactState?.verticalPhase]
+  const steps = ['pivot', 'retreat'].includes(meta.footwork) && meta.footworkLabel
+  const cues = [steps, location, timing || meta.timingLabel, meta.contactLabel].filter(Boolean).join(' · ')
+  return (cues ? cues + '。' : '') + techniqueDescription(tech)
+}
+
+export function manualChoices(draft, index, results = getAnalysis(draft), twiddle = false) {
+  const plans = new Map(manualOptions(draft, index, results, twiddle).map(o => [o.tech, o]))
+  return Object.fromEntries(Object.keys(STROKES).map(tech => {
+    const face = twiddle ? (strokeFace(tech) === 'fh' ? 'bh' : 'fh') : undefined
+    const plan = plans.get(tech)
+    const choice = plan ? { ...plan, reason: plan.condition } : assessChoice(draft, index, tech, results, face)
+    return [tech, { ...choice, hint: manualHint(tech, choice) }]
+  }))
+}
+
 export function chooseStroke(draft, index, techOrOption, zone) {
   if (!Number.isInteger(index) || index < 1 || index >= boardCount(draft)) return draft
   if (!canVisit(draft, index)) return draft
@@ -295,17 +329,18 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const face = own(value, 'face') ? value.face : sameTechnique ? previous.face : undefined
   const twiddledFace = face && face !== strokeFace(value.tech) ? face : undefined
   const results = getAnalysis(draft)
-  const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
-  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : undefined)
+  const keepPlacement = sameTechnique && previous.face === twiddledFace && zone == null && value.zone == null && value.point == null
+  const plan = !keepPlacement && zone == null && value.zone == null && !value.point && value.contactTime == null
+    ? manualOptions(draft, index, results, Boolean(twiddledFace)).find(option => option.tech === value.tech)
+    : null
+  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : plan?.contactTime)
   if (rawContactT != null && (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT))) {
     throw new TypeError('指定的触球时刻无效。')
   }
   const assessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
   if (!assessment.allowed) throw new TypeError(assessment.reason)
   const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
-  const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    optionsFor(results[index - 1], draft, [], { expanded: true, previousOrigin: results[index - 2]?.origin, previousShot: results[index - 2] })
-      .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
+  const target = zone ?? value.zone ?? (keepPlacement ? previous.zone : plan?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
   if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
   const defaultContactT = assessment.defaultContactTime
   const explicitContactT = rawContactT != null && (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4)
@@ -557,8 +592,8 @@ export function finalShotRoutes(draft, index = draft.active) {
 export function previewFinalShot(draft, option, preferredRoute = draft.routeIndex) {
   const index = draft.active
   const routes = finalShotRoutes(draft, index)
-  const existing = routes.find(({ route, shot }) => route === preferredRoute && shot.tech === option.tech)
-    ?? routes.find(({ shot }) => shot.tech === option.tech)
+  const existing = routes.find(({ route, shot }) => route === preferredRoute && sameStrokeFace(shot, option))
+    ?? routes.find(({ shot }) => sameStrokeFace(shot, option))
   if (existing) {
     const next = selectTail(draft, routeTails(draft), existing.route, index)
     return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, ...option }) : next

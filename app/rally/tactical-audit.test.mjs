@@ -146,3 +146,42 @@ test("同技术取消倒板时使用建议实际胶面，原记录不随之改�
   assert.equal(reset.steps[1].face, undefined)
   assert.equal(flipped.steps[1].face, "fh")
 })
+
+test("自选保留建议的备用触球时刻，倒板摆短用本板胶面找能回短的落点", async () => {
+  const { manualChoices } = await import("./rally-domain.mjs")
+  const { beginnerServesFor } = await import("../../lib/table-tennis/beginner-serves.mjs")
+  const setup = (key, rubber) => {
+    const draft = createDraft("receive", "right", "right", { me: { fh: rubber } })
+    return updateServe(draft, beginnerServesFor("receive", draft).find(c => c.key === key).shot)
+  }
+  const a = setup("plainnb", "raw")
+  const choices = manualChoices(a, 1)
+  assert.ok(choices.bhDrive.allowed)
+  const drive = chooseStroke(a, 1, { tech: "bhDrive" })
+  assert.ok(getAnalysis(drive)[1].valid)
+  assert.equal(getAnalysis(drive)[1].contactTime, choices.bhDrive.contactTime)
+  const short = setup("plaindc", "short")
+  const drop = chooseStroke(short, 1, { tech: "bhTouch", face: "fh" })
+  const b = getAnalysis(drop)[1]
+  assert.equal(b.rubber, "short")
+  assert.ok(b.valid && b.short)
+  const long = setup("pendulumub", "short")
+  const flipped = manualChoices(long, 1, getAnalysis(long), true)
+  assert.equal(flipped.bhPushControl.contactRegime, "offTable")
+  assert.doesNotMatch(flipped.bhPushControl.hint, /上步进台/)
+})
+
+test("同来球同技术换胶面，可留作不同的末板方案并分别重开", async () => {
+  const { previewFinalShot, addFinalShot, finalShotRoutes, buildRoutineSteps, fromRoutine } = await import("./rally-domain.mjs")
+  const start = updateServe(createDraft("serve", "right", "right", { me: { fh: "raw" } }),
+    serveShot("plain", "dead", "bh-long"))
+  const receive = chooseStroke(start, 1, "bhLoopTop", "bh-long")
+  const normal = chooseStroke(receive, 2, { tech: "bhBlock", zone: "bh-long" })
+  const trial = previewFinalShot(normal, { tech: "bhBlock", face: "fh" })
+  const both = addFinalShot(normal, trial)
+  assert.equal(getAnalysis(trial)[2].rubber, "raw")
+  assert.deepEqual(finalShotRoutes(both, 2).map(x => x.shot.face), [undefined, "fh"])
+  const item = { ...hands, title: "两面挡", status: "practice", mode: "serve", steps: buildRoutineSteps(both) }
+  const reopened = fromRoutine(importRoutine(exportRoutine(item)))
+  assert.deepEqual(finalShotRoutes(reopened, 2).map(x => x.shot.face), [undefined, "fh"])
+})
