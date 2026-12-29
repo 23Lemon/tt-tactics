@@ -332,6 +332,7 @@
   margin-top: 4px;
   text-wrap: balance;
 }
+.blib-card-top h2[data-long] { font-size: clamp(16px, 7cqw, 26px); }
 .blib-paddle { width: 25%; position: absolute; right: 7%; top: 22%; filter: drop-shadow(0 3px 0 #16332b20); }
 .blib-middle { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
 .blib-middle[data-oriented] { padding-top: 16px; }

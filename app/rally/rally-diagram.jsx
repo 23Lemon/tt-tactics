@@ -9,11 +9,13 @@ import {
   secondLanding,
   serveOrigin,
   spinDescription,
+  spinStages,
   targetPoint,
 } from '../../lib/table-tennis/physics.mjs'
 import { comparePlacement } from '../../lib/table-tennis/tactics.mjs'
 import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
-import { actorAt, focusedStep, fromRoutine, getFlightReview, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { actorAt, focusedStep, fromRoutine, getAnalysis, getFlightReview, getLandingView, pointToHalf } from './rally-domain.mjs'
+import { projectedTracks, rallyTimeline, replayPosition } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 
 export function draftShots(draft) {
@@ -131,7 +133,7 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, p
         shots={shots}
         active={index}
         origin={draftOrigin(draft)}
-        tracks={results.slice(0, index + 1).map(ball => pathOf(ball?.points))}
+        tracks={projectedTracks(results.slice(0, index + 1))}
         rebound={pathOf(results[index]?.follow?.states)}
         bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
         presentation="editor"
@@ -157,6 +159,9 @@ export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
   const [adjustment, setAdjustment] = useState('read')
   const { review, original, fixed, shiftCm } = useMemo(() => getFlightReview(draft, focus), [draft, focus])
   const results = adjustment === 'fixed' && fixed ? fixed : original
+  // A counterfactual trajectory has no subsequent stroke. Only the actual
+  // route can supply its selected receiving time.
+  const reply = results === original && draft.steps[focus + 1] ? getAnalysis(draft)[focus + 1] : null
   return <>
     {draft.steps.length > 1 && <nav className="rally-review-steps" aria-label="逐板查看球路">
       {draft.steps.map((shot, i) => <button key={i} type="button"
@@ -167,16 +172,18 @@ export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
         </button>)}
     </nav>}
     <FlightDetails key={focus} draft={review} focus={focus} results={results}
+      nextContactTime={reply?.valid ? reply.contactTime : undefined}
       canCompare={Boolean(fixed)} shiftCm={shiftCm} adjustment={adjustment} setAdjustment={setAdjustment}/>
   </>
 }
 
-function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment, setAdjustment }) {
+function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shiftCm, adjustment, setAdjustment }) {
   const [frame, setFrame] = useState(null)
   const animation = useRef(null)
   useEffect(() => () => cancelAnimationFrame(animation.current), [])
   const selected = results[focus]
   const next = useMemo(() => secondLanding(selected), [selected])
+  const stages = useMemo(() => spinStages(selected, nextContactTime), [selected, nextContactTime])
   const shots = draftShots(draft)
     .slice(0, focus + 1)
     .map((shot, i) => {
@@ -188,7 +195,7 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
         approx: false,
       }
     })
-  const tracks = results.map((r) => pathOf(r?.points))
+  const tracks = useMemo(() => projectedTracks(results), [results])
   const rebound = pathOf(next?.states)
   const serveBounce = results[0]?.serviceBounce
   const chosen = draft.steps[focus]
@@ -208,13 +215,14 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
     setAdjustment(value)
   }
   function replay() {
-    const points = [...tracks.flatMap((t) => t || []), ...(rebound || [])]
-    if (!points.length || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return
+    const frames = rallyTimeline(results, next?.states ?? [])
+    if (!frames.length || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return
     const start = performance.now(),
-      duration = Math.max(1100, points.length * 9)
+      flightSeconds = frames.at(-1).t,
+      duration = Math.max(1100, flightSeconds * 1800)
     function tick(now) {
       const f = Math.min(1, (now - start) / duration)
-      setFrame(f < 1 ? points[Math.floor(f * points.length)] : null)
+      setFrame(f < 1 ? replayPosition(frames, f * flightSeconds) : null)
       if (f < 1) animation.current = requestAnimationFrame(tick)
     }
     cancelAnimationFrame(animation.current)
@@ -253,6 +261,16 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
           {selected.net.blocked ? '未过网' : `${(clearance * 100).toFixed(1)} cm · ${clearanceDescription(selected)}`}
         </dd></div>}
       </dl>}
+      {stages && <>
+        <dl className="rally-flight-facts rally-flight-spin" aria-label="模拟旋转变化">
+          <div><dt>离拍</dt><dd>{spinDescription(stages.launch)}</dd></div>
+          {stages.serviceBounce && <div><dt>发方弹后</dt><dd>{spinDescription(stages.serviceBounce)}</dd></div>}
+          <div><dt>接方弹后</dt><dd>{spinDescription(stages.receivingBounce)}</dd></div>
+          <div><dt>{stages.referenceOnly ? '接球参考点' : '下板触球时'}</dt>
+            <dd>{stages.reception ? spinDescription(stages.reception) : '时刻待核对'}</dd></div>
+        </dl>
+        {selected.isServe && <p className="rally-flight-distance">离拍旋转由发球预设反推，实际球质还要看触球和胶面。</p>}
+      </>}
       {next?.floor && (
         <p className="rally-flight-distance">
           空心点为落地点，距台边约 {Math.round(100 * Math.hypot(
@@ -263,7 +281,7 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
       )}
       {canCompare && (
         <section className="rally-comparison">
-          <h3>拍形没调对，会怎样？</h3>
+          <h3>看错来球旋转会怎样？</h3>
           <div className="rally-segments" role="group" aria-label="拍形对比">
             <button type="button" aria-pressed={adjustment === 'read'} onClick={() => compare('read')}>
               按来球调整拍形
@@ -277,6 +295,7 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
               adjustment === 'fixed' && shiftCm > 0 && `与调整拍形相比，落点相差约 ${shiftCm} cm`,
             ].filter(Boolean).join(' · ') : miss}
           </p>
+          <p className="rally-flight-distance">同一落点意图下，对比两种预判对应的拍形和挥拍。只演示这一次误判，不代表失误率。</p>
         </section>
       )}
     </section>

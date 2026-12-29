@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BookOpen, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, PlayCircle, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
-import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
+import { secondBounceDescription, spinDescription, spinStages } from '../../lib/table-tennis/physics.mjs'
 import { describeServeDisplay, serveDisplayName, shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
@@ -343,8 +343,13 @@ function BallContextLines({ draft, results, preview, branchAction }) {
   const incoming = results[prevIndex]
   const curShot = draft.steps[index]
   const curResult = results[index]
-  const previousName = prevShot ? shotDisplayName(prevShot, actorAt(draft, prevIndex), draft, { outcome: incoming }) : ''
-  const spin = incoming?.valid ? spinDescription(incoming) : ''
+  const received = curResult?.valid ? spinStages(incoming, curResult.contactTime)?.reception : null
+  const previousName = prevShot ? shotDisplayName(prevShot, actorAt(draft, prevIndex), draft, {
+    outcome: received && prevShot.family ? { ...incoming, ...received } : incoming,
+  }) : ''
+  const spin = incoming?.valid ? spinDescription(received ?? incoming) : ''
+  const next = results[index + 1]
+  const delivered = next?.valid ? spinStages(curResult, next.contactTime)?.reception : null
   const incomingBounce = incoming?.valid ? secondBounceDescription(incoming) : ''
   const curBounce = curResult?.valid ? secondBounceDescription(curResult) : ''
   return <div className="rally-ball-context">
@@ -352,7 +357,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
       <p className="rally-ball-line is-incoming">
         <span className="rally-ball-tag">来球</span>
         {incoming?.valid ? <span>
-          {roleName(actorAt(draft, prevIndex))}{previousName}到{zoneName(incoming.zone)}{!previousName.includes(spin) && <span className="rally-spin"> · {spin}</span>}{incomingBounce && <span className="rally-bounce"> · {incomingBounce}</span>}
+          {roleName(actorAt(draft, prevIndex))}{previousName}到{zoneName(incoming.zone)}{!prevShot?.family && <span className="rally-spin"> · {spin}</span>}{incomingBounce && <span className="rally-bounce"> · {incomingBounce}</span>}
         </span> : <span>上一板待调整</span>}
       </p>
       {branchAction}
@@ -361,7 +366,7 @@ function BallContextLines({ draft, results, preview, branchAction }) {
       <span className="rally-ball-tag">{preview ? '预览' : '本板'}</span>
       <span>
         {roleName(actorAt(draft, index))}{shotName(curShot, actorAt(draft, index), draft)} → {roleName(receiverAt(draft, index))}{zoneName(curShot.zone)}{curResult?.valid && <>
-          <span className="rally-spin"> · {spinDescription(curResult)}</span>
+          <span className="rally-spin"> · {spinDescription(delivered ?? curResult)}</span>
           {curBounce && <span className="rally-bounce"> · {curBounce}</span>}
         </>}
       </span>

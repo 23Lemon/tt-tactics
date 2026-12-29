@@ -64,3 +64,39 @@ test('重叠编号优先保留当前板位置，老编号向台内避让', () =>
   assert.deepEqual(offsets.get(1), [0, 24])
   assert.equal(pinOffsets([points[0], { index: 5, x: 120, y: 100 }], 150, 270).size, 0)
 })
+
+test("连续回放包含两次弹起至触球的状态，下一板从选定时刻连续出发", async () => {
+  const { analyze } = await import("../../lib/table-tennis/physics.mjs")
+  const { serveShot } = await import("../../lib/table-tennis/catalog.mjs")
+  const { rallyTimeline, projectedTracks, replayPosition } = await import("./court-projection.mjs")
+  for (const time of [0.18, 0.225]) {
+    const results = analyze("serve", { myHand: "right", hand: "right" }, [
+      serveShot("hook", "sideUnder", "fh-short"),
+      { tech: "fhPush", zone: "bh-long" },
+      { tech: "bhHighUnder", zone: "bh-long", contactTime: time },
+    ])
+    assert.ok(results.every(b => b.valid))
+    const frames = rallyTimeline(results)
+    const paths = projectedTracks(results)
+    let t = 0
+    for (const [i, ball] of results.entries()) {
+      t += ball.flightTime
+      assert.deepEqual(replayPosition(frames, t), projectWorld(ball.landing))
+      if (i === 2) break
+      const next = results[i + 1]
+      const sample = ball.reboundStates[8]
+      assert.ok(sample.t < next.contactTime)
+      assert.deepEqual(replayPosition(frames, t + sample.t), projectWorld(sample.p))
+      t += next.contactTime
+      assert.deepEqual(replayPosition(frames, t), projectWorld(next.origin))
+      assert.deepEqual(paths[i].at(-1), paths[i + 1][0])
+    }
+    assert.ok(Math.abs(frames.at(-1).t - t) < 1e-9)
+    assert.ok(frames.every((f, i) => !i || f.t > frames[i - 1].t))
+    const states = results[2].follow.states
+    const tail = clipRebound(states.map(s => projectWorld(s.p)), flightInsets(paths)).points
+    const clipped = rallyTimeline(results, states, tail)
+    assert.ok(clipped.at(-1).t > t && clipped.at(-1).t <= t + states.at(-1).t)
+    assert.deepEqual(clipped.at(-1).point, tail.at(-1))
+  }
+})
