@@ -22,7 +22,7 @@ export const EDITOR_TOUR_STEPS = Object.freeze([
     id: 'serve',
     target: '[data-tour="editor-serve"]',
     title: '选择发球手法与旋转',
-    body: '依次点选发球手法和旋转；需要调站位、触球距离或球速时可展开「发球设置」。',
+    body: '依次点选发球手法和旋转；需要调站位、触球距离或球速时可展开标题右侧的「发球设置」。',
     interactive: true,
     isSatisfied: ctx => !ctx.atEntry && Boolean(ctx.setupFamily && ctx.setupSpin),
   },

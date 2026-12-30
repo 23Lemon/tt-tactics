@@ -697,6 +697,15 @@ export default function RallyWorkbench({
     ),
     [resolvedStartupPref],
   )
+  const settingsHint = useMemo(
+    () => createTourSeenPreference(
+      resolvedStartupPref.getStorage ?? (() => window.localStorage),
+      resolvedStartupPref.scope ?? (() => 'default'),
+      'serve-settings',
+    ),
+    [resolvedStartupPref],
+  )
+  const settingsButton = useRef(null)
   const librarySessionStore = useMemo(
     () => createLibrarySessionStore(
       () => window.sessionStorage,
@@ -1377,6 +1386,22 @@ export default function RallyWorkbench({
     }
   }
 
+  function changeServe(patch) {
+    reviseStep(updateServe(draft, patch), 'position' in patch || 'distance' in patch)
+    if (!patch.family || serveSettingsOpen || settingsHint.read()) return
+    requestAnimationFrame(() => {
+      const button = settingsButton.current
+      if (!button || settingsHint.read()) return
+      settingsHint.write(true)
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      button.animate?.([
+        { backgroundColor: 'transparent' },
+        { backgroundColor: '#a5f0bf' },
+        { backgroundColor: 'transparent' },
+      ], { duration: 680, iterations: 2, easing: 'ease-in-out' })
+    })
+  }
+
   function confirmPreview() {
     if (!aiming || !editingStatus.complete) return
     update(() => pendingFinal.replacing ? aiming : addFinalShot(draft, aiming))
@@ -2051,9 +2076,9 @@ export default function RallyWorkbench({
       type="button"
       aria-expanded={serveSettingsOpen}
       className="editor-settings-btn"
+      ref={settingsButton}
       onClick={() => setServeSettingsOpen(!serveSettingsOpen)}
     >
-      {!serveSettingsOpen && <span className="editor-pace">球速 {PACES[draft.setup.pace ?? 'normal']}</span>}
       <Settings2 size={17} aria-hidden="true"/>{serveSettingsOpen ? '返回手法' : '发球设置'}
     </button>}
     {draft.active === 1 && draft.mode === 'serve' && <button
@@ -2288,7 +2313,7 @@ export default function RallyWorkbench({
                   <ServeEditor
                     draft={draft}
                     outcome={results[0]}
-                    onChange={patch => reviseStep(updateServe(draft, patch), 'position' in patch || 'distance' in patch)}
+                    onChange={changeServe}
                     part={servePart}
                     setPart={setServePart}
                     setPreview={setStancePreview}

@@ -12,7 +12,9 @@ function measureSelector(selector, vw, vh) {
   const box = el.getBoundingClientRect()
   if (box.width === 0 && box.height === 0) return null
   const panel = el.closest('.rally-panel')?.getBoundingClientRect()
-  const top = Math.max(4, box.top - PAD, panel ? panel.top - PAD : 0)
+  // The serve settings button sits in the panel heading, above the choices.
+  const start = el.dataset.tour === 'editor-serve' && panel ? panel.top : box.top
+  const top = Math.max(4, start - PAD, panel ? panel.top - PAD : 0)
   const left = Math.max(4, box.left - PAD)
   const right = Math.min(vw - 4, box.right + PAD)
   const bottom = Math.min(vh - 4, box.bottom + PAD, panel ? panel.bottom + PAD : vh)
@@ -172,7 +174,7 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
   const hints = {
     landing: ['谁先发球？', '点左半台练我发球，点右半台练我接发。'],
     players: ['先看双方球拍', '点球员名能改持拍手和胶皮。换手后，正反手位置和侧旋会跟着变。'],
-    serve: ['选手法和旋转', '先点发球手法，再选旋转。站位、触球距离和球速在「发球设置」里。'],
+    serve: ['选手法和旋转', '先点发球手法，再选旋转。站位、触球距离和球速在标题右侧的「发球设置」里。'],
     court: ['定下第一个落点', '点亮起的半台，球台会画出第一跳和后面的走向。'],
     next: ['接着编第二板', '点底部按钮，换到接球方。'],
     decisions: ['挑一种接法', '点建议直接选用。「对比」能试两种接法，「自选技术」能查完整目录。'],
