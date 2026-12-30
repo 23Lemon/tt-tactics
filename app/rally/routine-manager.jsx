@@ -11,10 +11,12 @@ import { CategoryFilterMenu, CategoryManageContent, CategoryPicker } from "./cat
 import { validateCategoryName } from "./category-utils.mjs"
 import RoutineCardPreview from "../routine-card.jsx"
 import NotebookDetail, { NotebookDirectoryRow, NotebookMenu, NotebookSummary } from "./notebook-detail.jsx"
+import { RoutineCourtThumb } from "./notebook-thumb.jsx"
 import RoutineImportForm from "../routine-import.jsx"
 import { DefaultNotebookSwitch } from "./default-notebook-switch.jsx"
 import "./routines.css"
 import "./notebook.css"
+import "./notebook-studio.css"
 
 const modeNames = { serve: "我发球", receive: "我接发" }
 const statuses = { practice: "想练", using: "在用" }
@@ -45,7 +47,22 @@ function downloadJson(json, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function Modal({ title, close, busy = false, wide = false, className = "", onBack, children }) {
+function EmptyCourtMark() {
+  return (
+    <svg className="nb-empty-court" viewBox="0 0 180 104" width="124" height="72" aria-hidden="true" focusable="false">
+      <rect x="6" y="8" width="168" height="88" rx="10" fill="#11594f" />
+      <rect x="11" y="13" width="158" height="78" rx="6" fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth="2" />
+      <line x1="12" y1="52" x2="168" y2="52" stroke="rgba(255,255,255,0.28)" strokeWidth="1.2" />
+      <line x1="90" y1="6" x2="90" y2="98" stroke="rgba(232,247,239,0.85)" strokeWidth="2.4" />
+      <path d="M24 72 Q60 44 108 32" fill="none" stroke="#f6c86e" strokeWidth="2.6" strokeLinecap="round" strokeDasharray="5 4" />
+      <path d="M108 32 Q74 52 44 30" fill="none" stroke="#7cc8f8" strokeWidth="2.4" strokeLinecap="round" strokeDasharray="5 4" opacity="0.85" />
+      <circle cx="108" cy="32" r="4.5" fill="#ffe28a" stroke="#102f29" strokeWidth="1.6" />
+      <rect x="40" y="26" width="8" height="8" rx="2.2" fill="#7cc8f8" stroke="#102f29" strokeWidth="1.6" />
+    </svg>
+  )
+}
+
+function Modal({ title, badge, close, busy = false, wide = false, className = "", onBack, children }) {
   const element = useRef(null)
   const titleId = useId()
   useEffect(() => {
@@ -71,7 +88,7 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
         const field = focused.getBoundingClientRect()
         const bounds = dialog.getBoundingClientRect()
         if (field.top < bounds.top + 8 || field.bottom > bounds.bottom - 8) {
-          focused.scrollIntoView({ block: "center" })
+          focused.scrollIntoView({ block: "nearest" })
         }
       })
     }
@@ -93,7 +110,9 @@ function Modal({ title, close, busy = false, wide = false, className = "", onBac
     <div className="routine-modal-content">
       <header className="routine-modal-header"><div className="notebook-header-start">
         {onBack && <button className="routine-text-button notebook-return" type="button" onClick={onBack}><ArrowLeft size={16}/>目录</button>}
-        <h2 id={titleId}>{title}</h2></div><button type="button" className="routine-icon-button" aria-label="关闭" disabled={busy} onClick={close}><X size={20}/></button></header>
+        <h2 id={titleId}>{title}</h2>
+        {badge != null && <span className="nb-header-badge">{badge}</span>}
+      </div><button type="button" className="routine-icon-button" aria-label="关闭" disabled={busy} onClick={close}><X size={20}/></button></header>
       {children}
     </div>
   </dialog>
@@ -192,7 +211,7 @@ export function SaveRoutineDialog({
     }
   }
   const routes = editorSave ? routineRoutes(item.steps) : null
-  return <Modal title="保存套路" close={close} busy={busy} className={editorSave ? "editor-save" : ""}>
+  return <Modal title="保存套路" close={close} busy={busy} className={editorSave ? "editor-save notebook-submodal" : "notebook-submodal"}>
     {editorSave ? (
       <details className="editor-ticket">
         <summary>
@@ -239,7 +258,7 @@ export function ShareRoutineDialog({ item, close }) {
     downloadJson(json, filename)
     setFeedback("已下载套路文件。")
   }
-  return <Modal title="分享套路" close={close}><div className="routine-form">
+  return <Modal title="分享套路" close={close} className="notebook-submodal"><div className="routine-form">
     <strong className="routine-share-title">{item.title}</strong>
     {item.note && <label className="routine-check"><input type="checkbox" checked={includeNote} onChange={event => setIncludeNote(event.target.checked)}/>附上套路笔记</label>}
     <textarea ref={output} className="routine-json" aria-label="套路 JSON" readOnly value={json} rows={7} spellCheck={false}/>
@@ -255,7 +274,7 @@ export function ShareRoutineDialog({ item, close }) {
 export function ImportRoutineDialog({ close, onImported }) {
   const { saveRoutine, restoreRoutineLibrary } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
-  return <Modal title="导入套路" close={close} busy={busy}>
+  return <Modal title="导入套路" close={close} busy={busy} className="notebook-submodal">
     <RoutineImportForm busy={busy} setBusy={setBusy} onImported={onImported}
       saveSingle={(item, newId) => saveRoutine(item, { newId })} restoreBackup={restoreRoutineLibrary} createImportId={createRoutineId}
       previewRoutine={item => <div className="routine-import-preview">
@@ -280,7 +299,7 @@ function CategoryDialog({ item, categories, records = [], close, onSaved }) {
     try { const record = await saveRoutine({ ...item, category: catCheck.value }); onSaved(record) }
     catch (problem) { setError(problem.message); setBusy(false) }
   }
-  return <Modal title="调整分类" close={close} busy={busy}><form className="routine-form" onSubmit={submit}><strong>{item.title}</strong><CategoryPicker value={category} onChange={setCategory} records={records} categories={categories} disabled={busy}/>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存分类"}</button></div></form></Modal>
+  return <Modal title="调整分类" close={close} busy={busy} className="notebook-submodal"><form className="routine-form" onSubmit={submit}><strong>{item.title}</strong><CategoryPicker value={category} onChange={setCategory} records={records} categories={categories} disabled={busy}/>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存分类"}</button></div></form></Modal>
 }
 
 function DeleteDialog({ item, close, onDeleted }) {
@@ -292,7 +311,7 @@ function DeleteDialog({ item, close, onDeleted }) {
     try { await deleteRoutine(item); onDeleted() }
     catch (problem) { setError(problem.message); setBusy(false) }
   }
-  return <Modal title="删除这条套路？" close={close} busy={busy}><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
+  return <Modal title="删除这条套路？" close={close} busy={busy} className="notebook-submodal"><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
 }
 
 function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn, defaultNotebook, defaultNotebookError, onToggleDefaultNotebook }) {
@@ -306,7 +325,7 @@ function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn, defa
     }
   }
   return (
-    <Modal title={saving ? "保存套路" : "套路笔记本"} close={onClose}>
+    <Modal title={saving ? "保存套路" : "套路笔记本"} close={onClose} className="notebook-submodal">
       <div className="routine-empty">
         <Bookmark size={27}/>
         <p>草稿暂存在当前浏览器。登录 ChatGPT 后，就能保存套路并在其他设备上打开。</p>
@@ -391,11 +410,13 @@ function RoutineLibrary({
   const [overlay, setOverlay] = useState(null)
   const [cursorRecord, setCursorRecord] = useState({ cursor: null, consumedNonce: null })
   const cursor = resolveLibraryCursor(cursorRecord, view, initialTarget)
-  function setCursor(next) {
+  const setCursor = useCallback((next) => {
     setCursorRecord(previous => updateLibraryCursor(previous, view, initialTarget, next))
-  }
+  }, [view, initialTarget])
   const [swipedId, setSwipedId] = useState(null)
+  const spreadRef = useRef(null)
   const directory = useRef(null)
+  const detailWrapRef = useRef(null)
   const listPosition = useRef(null)
   const [search, setSearch] = useState("")
   const [mode, setMode] = useState("all")
@@ -408,8 +429,11 @@ function RoutineLibrary({
   const organizeButton = useRef(null)
   const [backupError, setBackupError] = useState("")
   const [unsavedNote, setUnsavedNote] = useState(false)
+  const [unsavedPractice, setUnsavedPractice] = useState(false)
   const [pendingNav, setPendingNav] = useState(null)
   const sequence = useRef(0)
+  const hasUnsaved = unsavedNote || unsavedPractice
+
   const reload = useCallback(async () => {
     const current = ++sequence.current
     setPending(true); setError("")
@@ -426,16 +450,17 @@ function RoutineLibrary({
     return () => { watching = false; unsubscribe() }
   }, [view, reload, subscribeRoutines])
   useEffect(() => {
-    if (!view || !unsavedNote) return
+    if (!view || !hasUnsaved) return
     function onBeforeUnload(event) {
       event.preventDefault()
       event.returnValue = ""
     }
     window.addEventListener("beforeunload", onBeforeUnload)
     return () => window.removeEventListener("beforeunload", onBeforeUnload)
-  }, [view, unsavedNote])
-  function guardNoteExit(label, run) {
-    if (!unsavedNote) {
+  }, [view, hasUnsaved])
+
+  function guardUnsavedExit(label, run) {
+    if (!hasUnsaved) {
       setPendingNav(null)
       run()
       return
@@ -445,12 +470,14 @@ function RoutineLibrary({
   function doCloseLibrary() {
     setPendingNav(null)
     setUnsavedNote(false)
+    setUnsavedPractice(false)
+    setCursor(null)
     setSwipedId(null)
     setSelection(null); setNewCategory("")
     setOverlay(null); setFeedback(""); setBackupError(""); onClose()
   }
   function closeLibrary() {
-    guardNoteExit("关闭套路笔记本", doCloseLibrary)
+    guardUnsavedExit("关闭套路笔记本", doCloseLibrary)
   }
   const categories = useMemo(() => [...new Set(records.map(item => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh")), [records])
   const filtered = useMemo(() => {
@@ -460,6 +487,7 @@ function RoutineLibrary({
       return !query || routineSearchText(item).includes(query)
     })
   }, [records, search, mode, category])
+  const hasFilters = Boolean(search.trim() || mode !== "all" || category !== "*")
   const selectedItems = selection ? filtered.filter(item => selection.has(item.id)) : []
   function toggleSelected(id) {
     setSelection(previous => {
@@ -477,7 +505,7 @@ function RoutineLibrary({
       setNewCategory("")
       setSelection(previous => previous ? null : new Set())
     }
-    if (selected) guardNoteExit("整理套路", run)
+    if (selected) guardUnsavedExit("整理套路", run)
     else run()
   }
   async function applyCategory(value) {
@@ -503,18 +531,27 @@ function RoutineLibrary({
       reload()
     } finally { setOrganizing(false) }
   }
-  const selected = cursor && records.find(item=>item.id===cursor.id)
+  const selected = cursor && records.find(item => item.id === cursor.id)
   function doSelectItem(item) {
     setSwipedId(null)
     const dialog = directory.current?.closest("dialog")
-    const scroller = directory.current?.closest(".notebook-spread") ?? dialog
-    listPosition.current = { id: item.id, top: scroller?.scrollTop || 0 }
+    listPosition.current = {
+      id: item.id,
+      dirTop: directory.current?.scrollTop || 0,
+      spreadTop: spreadRef.current?.scrollTop || 0,
+    }
     setCursor({ id: item.id, route: 0, step: 0, tab: "route" })
-    requestAnimationFrame(() => { if (scroller) scroller.scrollTop = 0; dialog?.querySelector(".notebook-return")?.focus({ preventScroll: true }) })
+    requestAnimationFrame(() => {
+      if (detailWrapRef.current) detailWrapRef.current.scrollTop = 0
+      if (window.innerWidth < 900) {
+        if (spreadRef.current) spreadRef.current.scrollTop = 0
+        dialog?.querySelector(".notebook-return")?.focus({ preventScroll: true })
+      }
+    })
   }
   function selectItem(item) {
     if (selected && selected.id !== item.id) {
-      guardNoteExit("切换到其他套路", () => doSelectItem(item))
+      guardUnsavedExit("切换到其他套路", () => doSelectItem(item))
     } else {
       doSelectItem(item)
     }
@@ -522,26 +559,29 @@ function RoutineLibrary({
   function doBackToDirectory() {
     setCursor(null)
     requestAnimationFrame(() => {
-      const row = [...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n => n.dataset.routineId === listPosition.current?.id)
-      row?.focus({ preventScroll: true })
-      const dialog = directory.current?.closest("dialog")
-      const scroller = directory.current?.closest(".notebook-spread") ?? dialog
-      if (scroller) scroller.scrollTop = listPosition.current?.top || 0
+      const pos = listPosition.current
+      if (spreadRef.current && pos) spreadRef.current.scrollTop = pos.spreadTop || 0
+      if (directory.current && pos) directory.current.scrollTop = pos.dirTop || 0
+      const row = [...(directory.current?.querySelectorAll("[data-routine-id]") || [])].find(n => n.dataset.routineId === pos?.id)
+      if (row) {
+        row.focus({ preventScroll: true })
+        row.scrollIntoView({ block: "nearest" })
+      }
     })
   }
   function backToDirectory() {
-    guardNoteExit("返回套路目录", doBackToDirectory)
+    guardUnsavedExit("返回套路目录", doBackToDirectory)
   }
   if (!view) return null
   function saved(item) {
-    setRecords(previous=>[item,...previous.filter(r=>r.id!==item.id)])
-    setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
+    setRecords(previous => [item, ...previous.filter(r => r.id !== item.id)])
+    setCursor({ id: item.id, route: savedRoute, step: savedStep, tab: "route" })
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} editorSave={editorSave} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} editorSave={editorSave} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose} className="notebook-submodal"><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
-    if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
-    else if(type==="export")exportAll()
+    if (type === "import") { setFeedback(""); setBackupError(""); setOverlay({ type }) }
+    else if (type === "export") exportAll()
     else reload()
   }
   function imported(message) {
@@ -557,51 +597,105 @@ function RoutineLibrary({
     } catch (problem) { setBackupError(problem.message) }
     finally { setExporting(false) }
   }
+
+  const guardPrompt = unsavedNote && unsavedPractice
+    ? `套路笔记和实战记录尚未保存，确定放弃并${pendingNav?.label}？`
+    : unsavedNote
+      ? `套路笔记尚未保存，确定放弃修改并${pendingNav?.label}？`
+      : `局后实战记录尚未保存，确定放弃输入并${pendingNav?.label}？`
+
+  const storageHintText = storageCopy?.libraryHint ?? (accountSync
+    ? "套路和实战记录随当前 ChatGPT 账号同步。"
+    : "套路保存在当前浏览器本地，可在「更多 → 导出备份」保存 JSON。")
+
   return <>
-    <Modal title="套路笔记本" close={closeLibrary} busy={exporting || organizing} wide className="notebook-dialog" onBack={selected ? backToDirectory : undefined}>
+    <Modal
+      title="套路笔记本"
+      badge={records.length > 0 ? records.length : null}
+      close={closeLibrary}
+      busy={exporting || organizing}
+      wide
+      className="notebook-dialog"
+      onBack={selected ? backToDirectory : undefined}
+    >
       {pendingNav && (
         <div className="notebook-nav-guard" role="alert">
-          <span>套路笔记尚未保存，确定放弃修改并{pendingNav.label}？</span>
+          <span>{guardPrompt}</span>
           <div className="routine-actions">
             <button type="button" className="routine-button" onClick={() => {
               setPendingNav(null)
-              if (cursor?.tab === "round") setCursor({ ...cursor, tab: "route" })
-            }}>继续编辑笔记</button>
+              if (unsavedNote && !unsavedPractice && cursor?.tab === "round") setCursor({ ...cursor, tab: "route" })
+              else if (unsavedPractice && !unsavedNote && cursor?.tab === "route") setCursor({ ...cursor, tab: "round" })
+            }}>{unsavedNote && !unsavedPractice ? "继续编辑笔记" : "继续填写"}</button>
             <button type="button" className="routine-button routine-danger" onClick={() => {
               const action = pendingNav.run
               setPendingNav(null)
               setUnsavedNote(false)
+              setUnsavedPractice(false)
               action()
-            }}>放弃修改并继续</button>
+            }}>放弃并继续</button>
           </div>
         </div>
       )}
-      <div className="notebook-spread" data-detail={Boolean(selected)}>
+      <div
+        ref={spreadRef}
+        className="notebook-spread"
+        data-detail={Boolean(selected)}
+        data-has-items={records.length > 0}
+      >
         <section ref={directory} className="notebook-directory" aria-label="套路目录">
-          <p className="routine-muted">{storageCopy?.libraryHint ?? (accountSync ? "套路和实战记录随当前 ChatGPT 账号同步。" : "套路保存在当前浏览器本地，可在「导入/导出」随时导出备份。")}</p>
-          <div className="notebook-directory-tools">
-            <label className="routine-search"><Search size={16}/><input aria-label="搜索套路" value={search} onChange={e=>{ setSearch(e.target.value); if (selection) setSelection(new Set()) }} placeholder="搜索套路、技术或落点"/></label>
-            <button ref={organizeButton} type="button" className="routine-button routine-primary notebook-organize"
-              aria-pressed={Boolean(selection)} disabled={!records.length || organizing} onClick={toggleOrganizer}>
-              <ListChecks size={16} aria-hidden="true"/>{selection ? "完成整理" : "整理"}
-            </button>
-            <NotebookMenu label="更多">
-              <button type="button" disabled={!records.length} onClick={()=>{ setFeedback(""); setBackupError(""); setOverlay({type:"manage-categories"}) }}><Folder size={15}/>管理分类</button>
-              <button type="button" disabled={exporting} onClick={()=>libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
-              <button type="button" disabled={exporting||!records.length} onClick={()=>libraryAction("export")}><Download size={15}/>导出备份</button>
-              <button type="button" disabled={pending} onClick={()=>libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
-            </NotebookMenu>
-          </div>
-          <div className="notebook-filters">
-            <div className="notebook-tabs" role="group" aria-label="筛选套路模式">{[["all","全部"],["serve","我发球"],["receive","我接发"]].map(([value,name])=>
-              <button type="button" key={value} aria-pressed={mode===value} onClick={()=>{ setMode(value); if (selection) setSelection(new Set()) }}>{name}</button>)}</div>
-            <CategoryFilterMenu
-              value={category}
-              records={records}
-              onChange={next => { setCategory(next); if (selection) setSelection(new Set()) }}
-              onManage={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "manage-categories" }) }}
-            />
-          </div>
+          {records.length > 0 && (
+            <>
+              <div className="notebook-directory-tools">
+                <label className="routine-search">
+                  <Search size={16} aria-hidden="true"/>
+                  <input
+                    aria-label="搜索套路"
+                    value={search}
+                    onChange={e => { setSearch(e.target.value); if (selection) setSelection(new Set()) }}
+                    placeholder="搜索套路、技术或落点"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      className="nb-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => { setSearch(""); if (selection) setSelection(new Set()) }}
+                    >
+                      <X size={14} aria-hidden="true"/>
+                    </button>
+                  )}
+                </label>
+                <button
+                  ref={organizeButton}
+                  type="button"
+                  className={`routine-button notebook-organize${selection ? " routine-primary" : ""}`}
+                  aria-pressed={Boolean(selection)}
+                  disabled={!records.length || organizing}
+                  onClick={toggleOrganizer}
+                >
+                  <ListChecks size={15} aria-hidden="true"/>{selection ? "完成整理" : "整理"}
+                </button>
+                <NotebookMenu label="更多">
+                  <button type="button" disabled={!records.length} onClick={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "manage-categories" }) }}><Folder size={15}/>管理分类</button>
+                  <button type="button" disabled={exporting} onClick={() => libraryAction("import")}><Upload size={15}/>导入套路或备份</button>
+                  <button type="button" disabled={exporting || !records.length} onClick={() => libraryAction("export")}><Download size={15}/>导出备份</button>
+                  <button type="button" disabled={pending} onClick={() => libraryAction("refresh")}><RefreshCw size={15}/>刷新</button>
+                </NotebookMenu>
+              </div>
+              <div className="notebook-filters">
+                <div className="notebook-tabs" role="group" aria-label="筛选套路模式">{[["all", "全部"], ["serve", "我发球"], ["receive", "我接发"]].map(([value, name]) =>
+                  <button type="button" key={value} aria-pressed={mode === value} onClick={() => { setMode(value); if (selection) setSelection(new Set()) }}>{name}</button>)}</div>
+                <CategoryFilterMenu
+                  value={category}
+                  records={records}
+                  onChange={next => { setCategory(next); if (selection) setSelection(new Set()) }}
+                  onManage={() => { setFeedback(""); setBackupError(""); setOverlay({ type: "manage-categories" }) }}
+                />
+              </div>
+            </>
+          )}
+
           {selection && <form className="notebook-organizer" onSubmit={event => { event.preventDefault(); const check = validateCategoryName(newCategory, { allowEmpty: false }); if (check.ok) applyCategory(check.value); else setBackupError(check.error) }}>
             <div className="notebook-selection-tools">
               <strong aria-live="polite">已选 {selectedItems.length} 条</strong>
@@ -627,51 +721,129 @@ function RoutineLibrary({
               </button>
             </div>
           </form>}
+
           {error && <p className="routine-error" role="alert">{error} <button type="button" className="routine-text-button" onClick={reload}>重新读取</button></p>}
           {backupError && <p className="routine-error" role="alert">{backupError}</p>}
           {feedback && <p role="status" className="routine-feedback">{feedback}</p>}
-          {pending && !records.length && <p role="status">正在读取套路…</p>}
-          {!pending && !filtered.length && !error && <p className="routine-empty">{records.length ? "没有符合条件的套路" : "还没有保存的套路"}</p>}
-          {["using","practice"].map(status=>{
-            const group=filtered.filter(r=>r.status===status)
-            if(!group.length)return null
-            return <section className="notebook-directory-group" key={status}><h3>{statuses[status]} <small>{group.length}</small></h3>
-              {group.map(item=>selection ? <label className="notebook-item notebook-select-item" key={item.id}>
-                <input type="checkbox" checked={selection.has(item.id)} disabled={organizing} onChange={() => toggleSelected(item.id)}/>
-                <NotebookSummary item={item} metadata windowed/>
-              </label> : <NotebookDirectoryRow key={item.id} item={item} selected={selected?.id === item.id}
-                revealed={swipedId === item.id} onReveal={open => setSwipedId(open ? item.id : null)}
-                onOpen={() => selectItem(item)} onDelete={() => { setSwipedId(null); setOverlay({type:"delete",item}) }}/>)}</section>
-          })}
-          <button type="button" className="routine-button routine-primary notebook-new" hidden={Boolean(selection)} onClick={()=>guardNoteExit("新建套路", ()=>onNew(mode))}><Plus size={17}/>新建套路</button>
-          {onToggleDefaultNotebook && !selection && (
-            <div className="notebook-startup-pref">
-              <DefaultNotebookSwitch
-                checked={defaultNotebook}
-                error={defaultNotebookError}
-                onToggle={onToggleDefaultNotebook}
-              />
+          {pending && !records.length && <p role="status" className="nb-loading">正在读取套路…</p>}
+
+          {!pending && !records.length && !error && (
+            <div className="nb-empty-state">
+              <EmptyCourtMark/>
+              <h3>还没有保存的套路</h3>
+              <p>从「套路库」挑一套，或去「自己编」画出你的发接发线路，存进来随时对照球台和做局后快记。</p>
+              <div className="nb-empty-actions">
+                <button type="button" className="routine-button routine-primary" onClick={() => guardUnsavedExit("新建套路", () => onNew(mode))}>
+                  <Plus size={17} aria-hidden="true"/>新建套路
+                </button>
+                <button type="button" className="routine-button" onClick={() => libraryAction("import")}>
+                  <Upload size={15} aria-hidden="true"/>导入套路或备份
+                </button>
+              </div>
             </div>
           )}
+
+          {!pending && records.length > 0 && !filtered.length && !error && (
+            <div className="nb-filtered-empty">
+              <p>没有符合条件的套路</p>
+              {hasFilters && (
+                <button
+                  type="button"
+                  className="routine-text-button"
+                  onClick={() => { setSearch(""); setMode("all"); setCategory("*") }}
+                >
+                  清空筛选条件
+                </button>
+              )}
+            </div>
+          )}
+
+          {["using", "practice"].map(status => {
+            const group = filtered.filter(r => r.status === status)
+            if (!group.length) return null
+            return <section className="notebook-directory-group" key={status}>
+              <h3><span>{statuses[status]}</span><small>{group.length}</small></h3>
+              <div className="nb-directory-list">
+                {group.map(item => selection ? (
+                  <label className="notebook-item notebook-select-item" key={item.id}>
+                    <input type="checkbox" checked={selection.has(item.id)} disabled={organizing} onChange={() => toggleSelected(item.id)}/>
+                    <RoutineCourtThumb item={item} active={selection.has(item.id)}/>
+                    <NotebookSummary item={item} metadata/>
+                  </label>
+                ) : (
+                  <NotebookDirectoryRow
+                    key={item.id}
+                    item={item}
+                    selected={selected?.id === item.id}
+                    revealed={swipedId === item.id}
+                    onReveal={isOpen => setSwipedId(isOpen ? item.id : null)}
+                    onOpen={() => selectItem(item)}
+                    onDelete={() => { setSwipedId(null); setOverlay({ type: "delete", item }) }}
+                  />
+                ))}
+              </div>
+            </section>
+          })}
+
+          {records.length > 0 && (
+            <button
+              type="button"
+              className="routine-button routine-primary notebook-new"
+              hidden={Boolean(selection)}
+              onClick={() => guardUnsavedExit("新建套路", () => onNew(mode))}
+            >
+              <Plus size={17} aria-hidden="true"/>新建套路
+            </button>
+          )}
+
+          <div className="nb-directory-footer">
+            {onToggleDefaultNotebook && !selection && (
+              <div className="notebook-startup-pref">
+                <DefaultNotebookSwitch
+                  checked={defaultNotebook}
+                  error={defaultNotebookError}
+                  onToggle={onToggleDefaultNotebook}
+                />
+              </div>
+            )}
+            <p className="routine-muted nb-storage-hint">{storageHintText}</p>
+          </div>
         </section>
-        {selected && <NotebookDetail key={selected.id} item={selected} cursor={cursor} setCursor={setCursor}
-          onUnsavedNoteChange={setUnsavedNote}
-          onMetadataSaved={record => setRecords(previous => previous.map(r => r.id === record.id ? { ...r, ...record, reviews: r.reviews } : r))}
-          onEdit={(route,step)=>guardNoteExit("进入编辑套路", ()=>onOpen(selected,route,step))}
-          onAction={(type,routeIndex,step)=>{
-            if (type === "delete") guardNoteExit("删除套路", ()=>setOverlay({type,item:selected,routeIndex,step}))
-            else setOverlay({type,item:selected,routeIndex,step})
-          }}
-          onSaved={reviews=>setRecords(previous=>previous.map(r=>r.id===selected.id?{...r,reviews}:r))}/>}
+
+        <div ref={detailWrapRef} className="nb-detail-pane">
+          {selected ? (
+            <NotebookDetail
+              key={selected.id}
+              item={selected}
+              cursor={cursor}
+              setCursor={setCursor}
+              onUnsavedNoteChange={setUnsavedNote}
+              onUnsavedPracticeChange={setUnsavedPractice}
+              onMetadataSaved={record => setRecords(previous => previous.map(r => r.id === record.id ? { ...r, ...record, reviews: r.reviews } : r))}
+              onEdit={(route, step) => guardUnsavedExit("进入编辑套路", () => onOpen(selected, route, step))}
+              onAction={(type, routeIndex, step) => {
+                if (type === "delete") guardUnsavedExit("删除套路", () => setOverlay({ type, item: selected, routeIndex, step }))
+                else setOverlay({ type, item: selected, routeIndex, step })
+              }}
+              onSaved={reviews => setRecords(previous => previous.map(r => r.id === selected.id ? { ...r, reviews } : r))}
+            />
+          ) : records.length > 0 ? (
+            <div className="nb-desktop-placeholder" aria-hidden="true">
+              <EmptyCourtMark/>
+              <strong>从左侧选一条套路</strong>
+              <p>查看整台球路与逐板动作，或直接切到「实战」记一句局后感受。</p>
+            </div>
+          ) : null}
+        </div>
       </div>
     </Modal>
-    {overlay?.type === "card" && <Modal title="套路卡片" close={() => setOverlay(null)}>
+    {overlay?.type === "card" && <Modal title="套路卡片" close={() => setOverlay(null)} className="notebook-submodal">
       <RoutineCardPreview item={overlay.item} initialRoute={overlay.routeIndex} initialStep={overlay.step}/>
     </Modal>}
     {overlay?.type === "share" && <ShareRoutineDialog item={overlay.item} close={() => setOverlay(null)}/>}
     {overlay?.type === "import" && <ImportRoutineDialog close={() => setOverlay(null)} onImported={imported}/>}
     {overlay?.type === "category" && <CategoryDialog item={overlay.item} categories={categories} records={records} close={() => setOverlay(null)} onSaved={() => { setOverlay(null); setFeedback("分类已更新。"); reload() }}/>}
-    {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)}>
+    {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)} className="notebook-submodal">
       <CategoryManageContent records={records} activeFilter={category} onMutated={async nextFilter => { setCategory(nextFilter); await reload() }}/>
     </Modal>}
     {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { const deletedItem = overlay.item; setOverlay(null); setCursor(null); setFeedback("套路已删除。"); onDeleted?.(deletedItem); reload() }}/>}

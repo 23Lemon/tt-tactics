@@ -1,19 +1,14 @@
-import { useId, useMemo, useRef, useState } from "react"
-import { STROKES, STROKE_GROUPS, ZONES, shotActor, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
+import { RotateCw } from "lucide-react"
+import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviewHistory } from "../../lib/table-tennis/round-review.mjs"
+import { QUICK_RATING_LABELS, buildQuickLogPayload, canSubmitQuickLog, describeQuickLogAction, describeQuickLogFeedback, isQuickLogDirty, resolveQuickLogTargets } from "./quick-log.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 
 const blank = { format: "rating", rating: "", count: "", attempts: "", successes: "" }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" })
 const percentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
-const QUICK_RATING_LABELS = {
-  高: "稳",
-  中: "一般",
-  低: "不稳",
-  常见: "常见",
-  偶尔: "偶尔",
-}
 
 export function ReviewDate({ recordedAt }) {
   return <time dateTime={new Date(recordedAt).toISOString()}>{dateFormat.format(recordedAt)}</time>
@@ -86,32 +81,38 @@ function OtherShot({ item, kind, value, onChange }) {
 
 /**
  * Zero-scroll quick log at the top of the 实战 tab:
- * 1) 记一句: one-line note -> save immediately (no prefilled unconfirmed entries)
- * 2) 免键盘点选: prefilled current-branch action (editable), tap qualitative tag -> save immediately.
- *    Saved strictly with `rating` (never `count`/`attempts`), so it NEVER inflates opponent prediction counts or actual denominators.
+ * - Supports one-line note only, qualitative feeling only (prefilled board/stroke, editable), or BOTH atomically.
+ * - Unconfirmed prefill and qualitative ratings NEVER count as actual attempts/counts, landings, estimates, or prediction evidence.
+ * - Synchronous in-flight guard + idempotent pendingRoundRef prevent duplicate saves and preserve input on slow-network failure/retry.
  */
-export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
+export function QuickLogPanel({ item, draft, hidden = false, busy, setBusy, onBusyChange, onEdit, onDirtyChange, onSaved }) {
   const { saveRoundReview } = useRoutineStorage()
   const [note, setNote] = useState("")
   const [rating, setRating] = useState("")
   const [customTech, setCustomTech] = useState("")
+  const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [error, setError] = useState("")
+  const inFlightRef = useRef(false)
+  const pendingRoundRef = useRef(null)
+  const requestSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  const reportBusy = onBusyChange ?? setBusy
 
-  const branchTargets = useMemo(() => {
-    const steps = draft?.steps ?? item.steps ?? []
-    return steps.slice(1).map((step, offset) => {
-      const board = offset + 2
-      const kind = shotActor(item.mode, offset + 1) === "opponent" ? "receive" : "response"
-      return { board, kind, tech: step.tech, zone: step.zone }
-    })
-  }, [draft, item.mode, item.steps])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+      inFlightRef.current = false
+      reportBusy?.(false)
+    }
+  }, [reportBusy])
 
-  // Prefer the last `me` shot on this branch as the default quick-tap target.
-  const defaultIndex = useMemo(() => {
-    const idx = branchTargets.findLastIndex(t => t.kind === "response")
-    return idx >= 0 ? idx : 0
-  }, [branchTargets])
+  const { targets: branchTargets, defaultIndex } = useMemo(
+    () => resolveQuickLogTargets(item, draft),
+    [item, draft],
+  )
 
   const [targetIdx, setTargetIdx] = useState(defaultIndex)
   const effectiveIdx = targetIdx < branchTargets.length ? targetIdx : defaultIndex
@@ -121,68 +122,96 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
     tech: customTech || selectedTarget.tech,
   } : null
 
-  async function saveNoteOnly(event) {
-    event.preventDefault()
-    const trimmed = note.trim()
-    if (busy || !trimmed) return
-    setBusy(true); setError(""); setFeedback("")
-    try {
-      const id = createRoutineId()
-      const reviews = await saveRoundReview(item.id, {
-        id, recordedAt: Date.now(), entries: [], summary: trimmed,
-      })
-      setNote("")
-      setFeedback("已记下这句话。")
-      onSaved(reviews, id)
-    } catch (problem) {
-      setError(problem.message)
-    } finally {
-      setBusy(false)
+  const dirty = isQuickLogDirty({ note, rating })
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+    return () => onDirtyChange?.(false)
+  }, [dirty, onDirtyChange])
+
+  const hasNote = Boolean(note.trim())
+  const hasRating = Boolean(rating && activeTarget)
+  const canSubmit = canSubmitQuickLog({ note, rating, target: activeTarget })
+
+  function clearPendingIfClean(nextNote, nextRating) {
+    if (!isQuickLogDirty({ note: nextNote, rating: nextRating })) {
+      pendingRoundRef.current = null
     }
   }
 
-  async function saveQuickTag() {
-    if (busy || !activeTarget || !rating) return
-    const entry = readReviewEntry({
-      kind: activeTarget.kind,
-      tech: activeTarget.tech,
-      zone: activeTarget.zone,
+  async function submitQuickLog(event) {
+    event?.preventDefault()
+    if (hidden || inFlightRef.current || busy || !canSubmit) return
+    const base = pendingRoundRef.current ?? { id: createRoutineId(), recordedAt: Date.now() }
+    const built = buildQuickLogPayload({
+      ...base,
+      note,
+      target: selectedTarget,
+      customTech,
       rating,
     })
-    if (!entry) return
-    setBusy(true); setError(""); setFeedback("")
+    if (!built) {
+      setError("请检查输入内容，小结最多 1000 字。")
+      return
+    }
+    pendingRoundRef.current = base
+
+    inFlightRef.current = true
+    const seq = ++requestSeqRef.current
+    setSaving(true)
+    reportBusy?.(true)
+    setError("")
+    setFeedback("")
     try {
-      const id = createRoutineId()
-      const reviews = await saveRoundReview(item.id, {
-        id,
-        recordedAt: Date.now(),
-        entries: [entry],
-        ...(note.trim() ? { summary: note.trim() } : {}),
-      })
+      const reviews = await saveRoundReview(item.id, built.round)
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      pendingRoundRef.current = null
       setRating("")
       setNote("")
-      setFeedback(`已快记：${STROKES[entry.tech].name} · ${QUICK_RATING_LABELS[entry.rating] ?? entry.rating}`)
-      onSaved(reviews, id)
+      setFeedback(describeQuickLogFeedback(built))
+      onSaved(reviews, built.round.id)
     } catch (problem) {
-      setError(problem.message)
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      setError(problem?.message || "保存失败，你的输入已保留，可重试。")
     } finally {
-      setBusy(false)
+      inFlightRef.current = false
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setSaving(false)
+        reportBusy?.(false)
+      }
     }
   }
 
-  return <section className="notebook-quicklog" aria-label="局后极简快记">
-    <form className="notebook-quicklog-note" onSubmit={saveNoteOnly}>
+  const primaryLabel = describeQuickLogAction({ note, rating: hasRating ? rating : "", busy: saving })
+
+  return <section className="notebook-quicklog" aria-label="局后极简快记" aria-busy={saving || undefined}>
+    <div className="notebook-quicklog-head">
+      <h3>局后快记</h3>
+      <span>记一句或点感受，不必先估成功率</span>
+    </div>
+
+    <form className="notebook-quicklog-note" onSubmit={submitQuickLog}>
       <input
         type="text"
         aria-label="记一句实战小结"
         value={note}
         maxLength={maxSummaryLength}
         disabled={busy}
-        placeholder="记一句：哪一板打出来了？哪里卡壳？"
-        onChange={event => { onEdit?.(); setNote(event.target.value); setFeedback(""); setError("") }}
+        placeholder="记一句：这局哪板顺？哪板卡？"
+        onChange={event => {
+          const next = event.target.value
+          onEdit?.()
+          setNote(next)
+          clearPendingIfClean(next, rating)
+          setFeedback("")
+          setError("")
+        }}
       />
-      <button type="submit" className="routine-button routine-primary" disabled={busy || !note.trim()}>
-        保存
+      <button
+        type="submit"
+        className={`routine-button ${hasNote && !hasRating ? "routine-primary" : "nb-quick-inline-btn"}`}
+        disabled={busy || !canSubmit}
+      >
+        {saving ? "保存中…" : hasNote && hasRating ? "一起存" : "保存"}
       </button>
     </form>
 
@@ -194,10 +223,13 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
             value={effectiveIdx}
             disabled={busy}
             onChange={event => {
+              onEdit?.()
               setTargetIdx(Number(event.target.value))
               setCustomTech("")
               setRating("")
+              clearPendingIfClean(note, "")
               setFeedback("")
+              setError("")
             }}
           >
             {branchTargets.map((target, idx) => (
@@ -210,7 +242,7 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
             aria-label="改选实际动作（选填）"
             value={customTech}
             disabled={busy}
-            onChange={event => { setCustomTech(event.target.value); setFeedback("") }}
+            onChange={event => { onEdit?.(); setCustomTech(event.target.value); setFeedback(""); setError("") }}
           >
             <option value="">沿用：{STROKES[selectedTarget.tech].name}</option>
             {STROKE_GROUPS.map(group => {
@@ -233,26 +265,45 @@ export function QuickLogPanel({ item, draft, busy, setBusy, onEdit, onSaved }) {
                 type="button"
                 disabled={busy}
                 aria-pressed={rating === value}
-                onClick={() => { setRating(current => current === value ? "" : value); setFeedback(""); setError("") }}
+                onClick={() => {
+                  const next = rating === value ? "" : value
+                  if (next) onEdit?.()
+                  setRating(next)
+                  clearPendingIfClean(note, next)
+                  setFeedback("")
+                  setError("")
+                }}
               >
                 {QUICK_RATING_LABELS[value] ?? value}
               </button>
             ))}
           </div>
-          <button type="button" className="routine-button routine-primary" disabled={busy || !rating} onClick={saveQuickTag}>
-            保存快记
+          <button
+            type="button"
+            className="routine-button routine-primary"
+            disabled={busy || !canSubmit}
+            onClick={() => submitQuickLog()}
+          >
+            {primaryLabel}
           </button>
         </div>
-        <small className="notebook-quicklog-hint">快记标签只记录感受，不计入实战次数，也不影响对手接法的推荐顺序。要统计次数，请在详细记录里填写并保存。</small>
+        <small className="notebook-quicklog-hint">预填和感受标签不计入实际次数、落点或对手预判，需统计次数请在下方详细记录保存。</small>
       </div>
     )}
 
-    {error && <p role="alert" className="routine-error">{error}</p>}
-    {feedback && <p role="status" className="routine-feedback">{feedback}</p>}
+    {error && (
+      <div role="alert" className="routine-error nb-inline-retry">
+        <span>{error}</span>
+        <button type="button" className="routine-text-button" disabled={busy || !canSubmit} onClick={() => submitQuickLog()}>
+          <RotateCw size={14} aria-hidden="true"/>重试保存
+        </button>
+      </div>
+    )}
+    {feedback && <p role="status" className="routine-feedback nb-quick-feedback">{feedback}</p>}
   </section>
 }
 
-export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy, setBusy, onEdit, onSaved, children }) {
+export function ReviewEditor({ item, hidden = false, rally, rallyPlan, countTargets, step, busy, setBusy, onBusyChange, onEdit, onDirtyChange, onSaved, children }) {
   const { saveRoundReview } = useRoutineStorage()
   const [summary, setSummary] = useState("")
   const [games, setGames] = useState("")
@@ -262,9 +313,26 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
   const [other, setOther] = useState({ tech: "", zone: "" })
   const [draft, setDraft] = useState({})
   const [boardCounts, setBoardCounts] = useState({})
+  const [saving, setSaving] = useState(false)
+  const [canRetry, setCanRetry] = useState(false)
   const [error, setError] = useState("")
   const round = useRef(null)
+  const inFlightRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const mountedRef = useRef(true)
   const panelId = useId()
+  const reportBusy = onBusyChange ?? setBusy
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+      inFlightRef.current = false
+      reportBusy?.(false)
+    }
+  }, [reportBusy])
+
   const options = reviewOptions(item)
   const countTarget = countTargets[step]
   const quick = boardCounts[step]
@@ -277,6 +345,12 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
   const values = draft[key]?.values ?? blank
 
   const hasContent = Boolean(summary.trim() || draftRows.length || boardRows.length || games || opportunity || rally)
+
+  useEffect(() => {
+    onDirtyChange?.(hasContent)
+    return () => onDirtyChange?.(false)
+  }, [hasContent, onDirtyChange])
+
   function changeQuick(field, value) {
     onEdit()
     setBoardCounts(previous => ({ ...previous, [step]: {
@@ -302,9 +376,9 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
   }
 
   async function submit(event) {
-    event.preventDefault()
-    if (busy || !hasContent) return
-    const invalid = event.currentTarget.querySelector("input:invalid, textarea:invalid")
+    event?.preventDefault()
+    if (hidden || inFlightRef.current || busy || !hasContent) return
+    const invalid = event?.currentTarget?.querySelector?.("input:invalid, textarea:invalid")
     if (invalid) {
       invalid.closest("details")?.setAttribute("open", "")
       invalid.reportValidity()
@@ -315,9 +389,9 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
       setError(`请为第 ${Number(unresolved[0]) + 1} 板选择实际动作，或清除该板的次数。`)
       return
     }
-    const counted = boardRows.map(([index, values]) => ({ shot: countTargets[index], values }))
-    const entries = [...draftRows, ...counted].filter(({ shot, values }) => !(shot.kind === "response" && values.format === "number" &&
-      values.attempts === "0" && values.successes === "0" && (games || rally || summary.trim()))).map(entryFrom)
+    const counted = boardRows.map(([index, rowValues]) => ({ shot: countTargets[index], values: rowValues }))
+    const entries = [...draftRows, ...counted].filter(({ shot: rowShot, values: rowValues }) => !(rowShot.kind === "response" && rowValues.format === "number" &&
+      rowValues.attempts === "0" && rowValues.successes === "0" && (games || rally || summary.trim()))).map(entryFrom)
     if (entries.some(entry => !entry)) {
       setError("请填写完整次数。次数须为整数，尝试次数至少为 1，成功次数不能超过尝试次数。")
       return
@@ -332,7 +406,10 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
     }
     const observedRally = rally ?? (rallyPlan && entries.some(entry => entry.board !== undefined) ? rallyPlan : undefined)
     round.current ??= { id: createRoutineId(), recordedAt: Date.now() }
-    setBusy(true)
+    inFlightRef.current = true
+    const seq = ++requestSeqRef.current
+    setSaving(true)
+    reportBusy?.(true)
     setError("")
     try {
       const reviews = await saveRoundReview(item.id, {
@@ -340,16 +417,26 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
         ...(observedRally ? { rally: observedRally } : {}), ...(gameCount !== undefined ? { games: gameCount } : {}),
         ...(chances !== undefined ? { opportunityGames: chances } : {}),
       })
-      onSaved(reviews, round.current.id)
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      const savedId = round.current.id
+      round.current = null
+      setCanRetry(false)
+      onSaved(reviews, savedId)
     } catch (problem) {
-      setError(problem.message)
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      setCanRetry(true)
+      setError(problem?.message || "保存失败，已保留填写内容，可重试。")
     } finally {
-      setBusy(false)
+      inFlightRef.current = false
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setSaving(false)
+        reportBusy?.(false)
+      }
     }
   }
 
-  return <form className="routine-form" onSubmit={submit} onChangeCapture={onEdit} noValidate>
-    <label className="routine-field notebook-summary"><strong>补充详细小结 <small>选填</small></strong>
+  return <form className="routine-form" aria-busy={saving || undefined} onSubmit={submit} onChangeCapture={onEdit} noValidate>
+    <label className="routine-field notebook-summary"><strong>补充本次局后小结 <small>选填</small></strong>
       <textarea value={summary} onChange={event => setSummary(event.target.value)} rows={2} maxLength={maxSummaryLength}
         disabled={busy} placeholder="哪一板打得顺？哪个落点还想调整？"/>
     </label>
@@ -387,11 +474,18 @@ export function ReviewEditor({ item, rally, rallyPlan, countTargets, step, busy,
         </div>
       </div>)}
     </fieldset></details>
-    {error && <p role="alert" className="routine-error">{error}</p>}
+    {error && (
+      <div role="alert" className="routine-error nb-inline-retry">
+        <span>{error}</span>
+        {canRetry && <button type="button" className="routine-text-button" disabled={busy || !hasContent} onClick={() => submit()}>
+          <RotateCw size={14} aria-hidden="true"/>重试保存
+        </button>}
+      </div>
+    )}
     {children}
     <div className="routine-actions">
       <button type="submit" className="routine-button routine-primary" disabled={busy || !hasContent}>
-        {busy ? "正在保存…" : "保存详细实战"}
+        {saving ? "正在保存…" : "保存详细实战"}
       </button>
     </div>
   </form>
@@ -528,7 +622,11 @@ function SavedRound({ item, itemId, round, recent, onSaved, onReplay, selected, 
           ? " · 旧版记录（未锁定线路）"
           : " · 原线路"
   const session = <><ReviewDate recordedAt={round.recordedAt}/>{routeTag}{round.games ? ` · ${round.games} 局` : ""}</>
-  const excerpt = round.summary && <small className="notebook-summary-excerpt">{round.summary.split("\n")[0]}</small>
+  const ratingPreview = round.entries?.length > 0 && round.entries.every(e => e.rating !== undefined)
+    ? round.entries.map(e => `${STROKES[e.tech].name}·${QUICK_RATING_LABELS[e.rating] ?? e.rating}`).join("，")
+    : ""
+  const excerptText = [ratingPreview, round.summary?.split("\n")[0]].filter(Boolean).join(" · ")
+  const excerpt = excerptText && <small className="notebook-summary-excerpt">{excerptText}</small>
   const details = <>
     {round.entries.length > 0 && <ReviewEntries entries={round.entries}/>}
     <SavedSummary itemId={itemId} round={round} onSaved={onSaved}/>
@@ -562,7 +660,7 @@ export function ReviewHistory({ item, activeRoute = 0, routeDetached = false, re
     totals, branchRounds, branchTotals, rounds, measured, games, chances, showRouteBadge,
   } = summarizeReviewHistory(item, { activeRoute, routeDetached })
   return <section className="routine-review-history" aria-label="实战记录" tabIndex={-1} ref={listRef}>
-    <h3>全套路实战记录 · {rounds.length} 条{showBranchStats ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
+    <h3>单次局后实战记录 · {rounds.length} 条{showBranchStats ? `（本线路 ${branchRounds.length} 条）` : ""}</h3>
     {detachedNotice && <p role="status" className="routine-muted">{detachedNotice}</p>}
     {games > 0 && <p className="routine-muted">全套路覆盖 {games} 局{measured.every(r => r.opportunityGames !== undefined) ? ` · 有机会 ${chances} 局` : ""}</p>}
     {showBranchStats && branchTotals.length > 0 && <details className="routine-review-totals">
