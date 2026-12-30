@@ -1523,9 +1523,18 @@
   margin: 6px 0;
 }
 
-.rally-app[data-editor] .editor-rotation span {
-  color: var(--quiet);
-  font-size: 13px;
+.rally-app[data-editor] .editor-settings-btn {
+  background: var(--mint-quiet);
+  border: 1px solid #b8dace;
+  padding-inline: 10px;
+  border-radius: 14px;
+}
+
+.rally-app[data-editor] .editor-pace {
+  border-right: 1px solid #afcec1;
+  padding-right: 8px;
+  margin-right: 2px;
+  color: var(--text);
 }
 
 .rally-app[data-editor] .rally-serve-settings {
@@ -2819,11 +2828,17 @@
 
 .rally-app[data-editor] .rally-full-court .notebook-flight .tt-board {
   width: 100%;
+  margin-top: 0;
   padding: 8px 10px 0;
   background: var(--field);
   border-radius: 16px 16px 0 0;
   --tt-cloth: var(--pine-800);
   --tt-active: var(--sun);
+}
+
+/* Zoom keeps the receiving half at the same aspect ratio, with room for edge pins. */
+.rally-app[data-editor] .rally-full-court .tt-board:not([data-side='full']) .tt-frame {
+  padding: max(27px, 7%) 7% 7%;
 }
 
 .rally-app[data-editor] .rally-full-court .notebook-flight .tt-plane {
@@ -3604,6 +3619,11 @@
 }
 
 @media (max-width: 359px) {
+  .rally-app[data-editor] .editor-settings-btn {
+    gap: 4px;
+    font-size: 13px;
+    padding-inline: 6px;
+  }
   .rally-app[data-editor] .rally-topbar-inner:has(.editor-short-exit) .rally-brand-icon {
     display: none;
   }
@@ -3672,6 +3692,33 @@
   }
 }
 
+@media (max-height: 830px) and (max-width: 899px) {
+  .rally-app[data-editor] .rally-panel .rally-serve-picker {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-serve-picker button {
+    min-height: 55px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 0;
+    font-size: 14px;
+    border-radius: 12px;
+  }
+  .rally-app[data-editor] .editor-stroke-icon {
+    width: 26px;
+    height: 26px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-pick-list:not(.rally-serve-picker) button {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .editor-rotation {
+    margin: 4px 0;
+    min-height: 23px;
+    font-size: 14px;
+  }
+}
+
 @media (max-height: 760px) and (max-width: 899px) {
   .rally-app[data-editor] .rally-topbar-inner {
     height: 48px;
@@ -3700,25 +3747,6 @@
   .rally-app[data-editor] .rally-panel-heading h1 {
     font-size: 19px;
   }
-  .rally-app[data-editor] .rally-panel .rally-serve-picker {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 4px;
-  }
-  .rally-app[data-editor] .rally-panel .rally-serve-picker button {
-    min-height: 55px;
-    flex-direction: column;
-    gap: 2px;
-    padding: 2px 0;
-    font-size: 14px;
-    border-radius: 12px;
-  }
-  .rally-app[data-editor] .editor-stroke-icon {
-    width: 22px;
-    height: 22px;
-  }
-  .rally-app[data-editor] .rally-panel .rally-pick-list:not(.rally-serve-picker) button {
-    min-height: 44px;
-  }
   .rally-app[data-editor] .rally-pick-list {
     gap: 6px;
   }
@@ -3727,11 +3755,6 @@
   }
   .rally-app[data-editor] .rally-field {
     margin-bottom: 5px;
-  }
-  .rally-app[data-editor] .editor-rotation {
-    margin: 4px 0;
-    min-height: 23px;
-    font-size: 14px;
   }
   .rally-app[data-editor] .rally-advanced-fields {
     gap: 6px;
@@ -3880,9 +3903,6 @@
   .rally-app[data-editor] .rally-panel .rally-serve-picker button {
     min-height: 44px;
   }
-  .rally-app[data-editor] .rally-serve-picker .editor-stroke-icon {
-    display: none;
-  }
   .rally-app[data-editor] .editor-rotation {
     margin: 0 0 4px;
   }
@@ -3934,6 +3954,53 @@
     min-height: 44px;
   }
   .rally-app[data-editor] .rally-overview-list button {
+    min-height: 44px;
+  }
+}
+
+.rally-app[data-editor] .editor-court-fold {
+  display: none;
+}
+
+/* Leave space for the scrolling choices when the portrait editor locks to the viewport.
+   Size the table in both dimensions together and reserve gutters for out-of-table paths. */
+@media (max-width: 899px) and (min-height: 540px) {
+  .rally-app[data-editor] .rally-court-stage .tt-foot:has(.editor-court-fold) {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    padding-right: 2px;
+    column-gap: 5px;
+  }
+  .rally-app[data-editor] .rally-court-stage .editor-court-fold {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    grid-column: 4;
+    grid-row: 1;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 6px;
+    color: var(--brand);
+    font-weight: 650;
+    font-size: 13px;
+    background: none;
+    border: none;
+    gap: 3px;
+  }
+  .rally-app[data-editor] .rally-destination:has(.editor-court-fold[aria-expanded='false']) :is(.tt-frame, .editor-play, .editor-fine) {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, max(255px, 39dvh));
+    padding: 20px 24px 13px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-court-players {
+    padding-top: 0;
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .editor-play {
+    top: 0;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot {
     min-height: 44px;
   }
 }

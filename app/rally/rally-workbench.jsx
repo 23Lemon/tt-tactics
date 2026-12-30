@@ -276,17 +276,17 @@ function IdeasDialog({ draft, ideas, close, onPick, onTechnique }) {
 function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, settingsOpen, onSettingsToggle, adjustUndo }) {
   const setup = draft.setup
   const expanded = part || (!setup.family ? 'family' : !setup.spin ? 'spin' : null)
+  const server = actorAt(draft, 0)
   const changedSettings = [
     setup.position !== DEFAULT_POSITION && servePositionName(setup.position),
     setup.distance !== SERVE_DISTANCE.default && `端线后 ${contactSetbackCm(setup.distance)} cm`,
-    setup.pace !== 'normal' && PACES[setup.pace],
     setup.face === 'fh' && '正面发球',
     setup.spin !== 'dead' && setup.strength !== 'medium' && `${STRENGTHS[setup.strength]}旋转`,
   ].filter(Boolean).join(' · ')
   const group = (key, title, options) => <div className="rally-field" key={key} data-field={key}>
     <button className="rally-field-toggle" type="button" aria-expanded={expanded === key} onClick={() => setPart(expanded === key ? null : key)}>
       <span>{title}</span>
-      <strong>{key === 'family' ? SERVES[setup.family]?.name || '请选择' : setup.spin ? serveSpinName(setup, actorAt(draft, 0), draft) : '请选择'}</strong>
+      <strong>{key === 'family' ? SERVES[setup.family]?.name || '请选择' : setup.spin ? serveSpinName(setup, server, draft) : '请选择'}</strong>
       {expanded === key ? <ChevronUp size={15} aria-hidden="true"/> : <ChevronDown size={15} aria-hidden="true"/>}
     </button>
     <div className={`rally-pick-list${key === 'family' ? ' rally-serve-picker' : ''}`}>{options.map(([value, label]) => (
@@ -300,22 +300,23 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, sett
           scope?.querySelector(target)?.focus({ preventScroll: key === 'spin' })
         })
       }}>
-        <EditorServeIcon type={key} name={value} label={label}/>
+        <EditorServeIcon type={key} name={value} label={label} hand={playerHand(server, draft)}/>
         <span>{label}</span>
         {setup[key] === value && <Check size={14} aria-hidden="true"/>}
       </button>
     ))}</div>
   </div>
   const serveInfo = setup.family && setup.spin && outcome?.valid
-    ? describeServeDisplay(setup, actorAt(draft, 0), draft, { outcome })
+    ? describeServeDisplay(setup, server, draft, { outcome })
     : null
   return <>
     {settingsOpen && <p className="editor-adjust-name">
-      {adjustUndo || <>{SERVES[setup.family]?.name} {setup.spin && serveSpinName(setup, actorAt(draft, 0), draft)}{changedSettings && ` · ${changedSettings}`}</>}
+      {adjustUndo || <>{SERVES[setup.family]?.name} {setup.spin && serveSpinName(setup, server, draft)}{changedSettings && ` · ${changedSettings}`}</>}
     </p>}
     {group('family', '发球手法', Object.entries(SERVES).map(([key, value]) => [key, value.name]))}
-    {setup.family && <div className="editor-rotation"><strong>旋转</strong>{changedSettings && <span>{changedSettings}</span>}</div>}
-    {setup.family && group('spin', '旋转', SERVES[setup.family].spins.map(spin => [spin, serveSpinName({ ...setup, spin }, actorAt(draft, 0), draft)]))}
+    {setup.family && <div className="editor-rotation"><strong>旋转</strong></div>}
+    {setup.family && group('spin', '旋转', SERVES[setup.family].spins.map(spin => [spin, serveSpinName({ ...setup, spin }, server, draft)]))}
+    {setup.family && !settingsOpen && changedSettings && <p className="rally-inline-message">{changedSettings}</p>}
     {serveInfo?.editorNote && <p className="rally-inline-message">{serveInfo.editorNote}</p>}
     {setup.family === 'topspin' && outcome?.valid && outcome.short &&
       <p className="rally-inline-message">当前发球二跳台内。练奔球可把落点移向端线，保持球速。</p>}
@@ -1917,6 +1918,7 @@ export default function RallyWorkbench({
     preview={Boolean(aiming)}
     hasError={editingStatus.invalidIndex === courtIndex}
     onReview={editingDraft.steps.length ? openFlight : undefined}
+    foldable={draft.active >= 0 && !serveSettingsOpen && !editorTour?.active}
     showStance={Boolean(stancePreview && draft.active === 0)}
   />
 
@@ -2051,6 +2053,7 @@ export default function RallyWorkbench({
       className="editor-settings-btn"
       onClick={() => setServeSettingsOpen(!serveSettingsOpen)}
     >
+      {!serveSettingsOpen && <span className="editor-pace">球速 {PACES[draft.setup.pace ?? 'normal']}</span>}
       <Settings2 size={17} aria-hidden="true"/>{serveSettingsOpen ? '返回手法' : '发球设置'}
     </button>}
     {draft.active === 1 && draft.mode === 'serve' && <button

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Play, Route, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronDown, ChevronUp, Play, Route, ZoomIn, ZoomOut } from 'lucide-react'
 import { zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import {
@@ -98,12 +98,22 @@ export function StartingCourt({ draft, onPick, header }) {
   </section>
 }
 
+// A new shot or preview remounts this control so the new path is always visible.
+function CourtFold() {
+  const [expanded, setExpanded] = useState(true)
+  return <button type="button" className="editor-court-fold" aria-expanded={expanded}
+    aria-label={expanded ? '收起球台' : '展开球台'} onClick={() => setExpanded(value => !value)}>
+    {expanded ? <ChevronUp size={19} aria-hidden="true"/> : <>展开球台<ChevronDown size={17} aria-hidden="true"/></>}
+  </button>
+}
+
 export function WorkbenchLanding({
   draft,
   index,
   onPoint,
   results,
   showStance,
+  foldable,
   preview,
   onReview,
   hasError = false,
@@ -167,6 +177,8 @@ export function WorkbenchLanding({
           {onReview && <button type="button" className="rally-flight-open" onClick={onReview}>
             <Route size={17} aria-hidden="true"/>球路详情
           </button>}
+          {foldable && !needsLanding && !hasError && <CourtFold
+            key={`${draft.mode}:${index}:${draft.routeIndex}:${draft.setup.family}:${draft.setup.spin}:${draft.steps[index]?.tech}:${preview}`}/>}
           {drag && <EditorDragNote sample={drag}/>}
         </>}
         stance={showStance}
@@ -244,6 +256,7 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
   function compare(value) {
     cancelAnimationFrame(animation.current)
     setFrame(null)
+    setNear(false)
     setAdjustment(value)
   }
   function replay() {
@@ -268,7 +281,25 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
   )
   return (
     <section className="notebook-flight" aria-label="球台和球路">
+      <div className="editor-court-tools">
+        <button
+          type="button"
+          className="editor-zoom"
+          aria-pressed={near}
+          disabled={!selected?.valid}
+          onClick={() => {
+            cancelAnimationFrame(animation.current)
+            setFrame(null)
+            setNear(value => !value)
+          }}
+        >
+          {near ? <ZoomOut size={17} aria-hidden="true"/> : <ZoomIn size={17} aria-hidden="true"/>}
+          {near ? '显示全程' : '放大台面'}
+        </button>
+        {replayButton}
+      </div>
       <RallyCourt
+        view={near ? 'half' : 'full'}
         presentation={near ? 'editor' : 'overview'}
         overview={near}
         hands={draft}
@@ -289,22 +320,6 @@ function FlightDetails({ draft, focus, results, canCompare, shiftCm, adjustment,
         <span className="is-opponent">对手</span>
         <span className="is-current">当前板（加粗）</span>
         {rebound && <span className="is-extension">弹起后</span>}
-      </div>
-      <div className="editor-court-tools">
-        <button
-          type="button"
-          className="editor-zoom"
-          aria-pressed={near}
-          onClick={() => {
-            cancelAnimationFrame(animation.current)
-            setFrame(null)
-            setNear(value => !value)
-          }}
-        >
-          {near ? <ZoomOut size={17} aria-hidden="true"/> : <ZoomIn size={17} aria-hidden="true"/>}
-          {near ? '显示全程' : '放大台面'}
-        </button>
-        {replayButton}
       </div>
       {(bounceLabel || clearance != null) && <dl className="rally-flight-facts">
         {bounceLabel && <div><dt>第二跳</dt><dd>{bounceLabel.replace(/^二跳/, '')}

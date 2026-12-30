@@ -60,7 +60,16 @@ export function EditorLandingHeading() {
   )
 }
 
-export function EditorServeIcon({ type, name, label }) {
+// Right-handed server looking down at contact. Mirror the whole gesture, including the ball.
+const serveGestures = {
+  pendulum: { x: 18, y: 19, angle: -148, ball: [6, 19], sweep: 'M13 5H3m4-3L3 5l4 3' },
+  reverse:  { x: 13, y: 19, angle: 148, ball: [25, 19], sweep: 'M19 5h10m-4-3 4 3-4 3' },
+  hook:     { x: 18, y: 11, angle: -10, tilt: .78, ball: [7, 11], sweep: 'M3 19q1 8 11 7m-4-3 4 3-4 3' },
+  backhand: { x: 11, y: 16, angle: -76, tilt: .79, ball: [21, 9], sweep: 'M5 26h14m-4-3 4 3-4 3' },
+  plain:    { x: 14, y: 14, angle: -62, tilt: .58, ball: [7, 6], sweep: 'M19 26H4m4-3-4 3 4 3' },
+}
+
+export function EditorServeIcon({ type, name, label, hand }) {
   if (type === 'spin') {
     const left = label.startsWith('左')
     const angle = name === 'side' ? 0 : name === 'sideTop' ? -40 : name === 'sideUnder' ? 40 : name === 'under' ? 90 : -90
@@ -77,25 +86,27 @@ export function EditorServeIcon({ type, name, label }) {
       </svg>
     )
   }
-  const reverse = name === 'reverse' || name === 'backhand'
+  const pose = serveGestures[name]
   return (
     <svg className="editor-stroke-icon" viewBox="0 0 32 32" aria-hidden="true" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" fill="none" strokeWidth="1.9">
-      {name === 'topspin' ? (
+      {pose ? (
+        <g transform={hand === 'left' ? 'translate(32 0) scale(-1 1)' : undefined}>
+          <g transform={`translate(${pose.x} ${pose.y}) rotate(${pose.angle})`}>
+            <rect x="-2.1" y="6" width="4.2" height="12" rx="1.2"/>
+            <g transform={`scale(${pose.tilt ?? 1} 1)`}>
+              <path d="M-8 0a8 8.5 0 1 1 16 0Q8 9 0 9T-8 0" fill="var(--bat)"/>
+              <path d="M-5 -1q0-3 3-4" stroke="#fff" strokeWidth="1.5"/>
+            </g>
+          </g>
+          <circle cx={pose.ball[0]} cy={pose.ball[1]} r="3" fill="#efc65b"/>
+          <path d={pose.sweep} strokeWidth="2.2"/>
+        </g>
+      ) : (
         <>
           <path d="M2 13h8M4 9h12M2 17h6"/>
           <circle cx="20" cy="16" r="8"/>
           <path d="M16 16q0-3 3-4"/>
         </>
-      ) : (
-        <g transform={reverse ? 'translate(32 0) scale(-1 1)' : undefined}>
-          <g transform={`rotate(${name === 'hook' ? -55 : name === 'plain' ? 0 : name === 'backhand' ? 60 : 30} 17 17)`}>
-            <rect x="15" y="16" width="4.5" height="13" rx="1.6"/>
-            <path d="M8 12a9.2 9.2 0 1 1 18.4 0q0 9-9.2 9T8 12" fill="var(--bat)"/>
-            <path d="M11.5 10q1-3 4-3.5" stroke="#fff"/>
-          </g>
-          <circle cx={name === 'hook' ? 25 : 5} cy="11" r="2.7" fill="#efc65b"/>
-          {name === 'plain' && <path d="M27 22v5m-2-2 2 2 2-2"/>}
-        </g>
       )}
     </svg>
   )
