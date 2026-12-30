@@ -956,6 +956,64 @@
   }
 }
 
+/* Preserve the frameless 「自己编」 topbar & viewport-locked chassis inside .web-shell
+ * (including when .web-sync-strip sits above .rally-app). */
+.web-shell .rally-app[data-editor] .rally-topbar-inner {
+  padding: 10px var(--gutter);
+  gap: 8px;
+}
+
+.web-shell .rally-app[data-editor] .rally-library-button {
+  font-size: 0;
+  gap: 0;
+  padding: 0;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.web-shell .rally-app[data-editor] .rally-library-button svg {
+  display: block;
+}
+
+.web-shell .rally-app[data-editor] .rally-brand-icon {
+  display: block;
+}
+
+.web-shell .rally-app[data-editor] .rally-view-switch button {
+  padding: 0;
+  font-size: 14px;
+}
+
+.web-shell .rally-app[data-editor] .rally-view-switch button[aria-pressed='true'] {
+  font-size: 18px;
+}
+
+@media (max-width: 359px) {
+  .web-shell .rally-app[data-editor] .rally-topbar-inner:has(.editor-short-exit) .rally-brand-icon {
+    display: none;
+  }
+}
+
+@media (min-height: 540px), (min-width: 600px) and (max-height: 539px) {
+  .web-shell:has(> .rally-app[data-editor]:not([data-home])) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .web-shell:has(> .rally-app[data-editor]:not([data-home])) > .web-sync-strip {
+    flex: none;
+  }
+
+  .web-shell:has(> .rally-app[data-editor]:not([data-home])) > .rally-app[data-editor]:not([data-home]) {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+}
+
 @media (prefers-contrast: more) {
   :root,
   .web-shell,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { ArrowLeft, Bookmark, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
+import { ArrowLeft, Bookmark, ChevronDown, Copy, Download, Folder, ListChecks, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react"
 import { MAX_ROUTINE_TITLE_LENGTH, playerEquipment, routineRoutes, shotActor, shotName, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { shotDisplayName } from "../../lib/table-tennis/serve-display.mjs"
 import { exportRoutine, exportRoutineLibrary } from "../../lib/table-tennis/sharing.mjs"
@@ -138,6 +138,7 @@ export function titleSuggestion(item) {
 
 export function SaveRoutineDialog({
   item,
+  editorSave = false,
   categories,
   records = [],
   accountSync = false,
@@ -190,8 +191,18 @@ export function SaveRoutineDialog({
       setBusy(false)
     }
   }
-  return <Modal title="保存套路" close={close} busy={busy}>
-    <RouteSummary item={item}/>
+  const routes = editorSave ? routineRoutes(item.steps) : null
+  return <Modal title="保存套路" close={close} busy={busy} className={editorSave ? "editor-save" : ""}>
+    {editorSave ? (
+      <details className="editor-ticket">
+        <summary>
+          <span>{modeNames[item.mode]} · {routes.length} 条线路</span>
+          <strong>{shotDisplayName(item.steps[0], shotActor(item.mode, 0), item)} → {zoneName(item.steps[0].zone)}</strong>
+          <ChevronDown size={20} aria-hidden="true"/>
+        </summary>
+        <RouteSummary item={item}/>
+      </details>
+    ) : <RouteSummary item={item}/>}
     <form className="routine-form" aria-busy={busy || undefined} onSubmit={event => { event.preventDefault(); save(!item.id) }}>
       <label className="routine-field">
         <span className="routine-field-head">
@@ -353,6 +364,7 @@ export default function RoutineManager({
 }
 
 function RoutineLibrary({
+  editorSave = false,
   open,
   initialTarget,
   accountSync,
@@ -526,7 +538,7 @@ function RoutineLibrary({
     setCursor({id:item.id,route:savedRoute,step:savedStep,tab:"route"})
     onSaved(item)
   }
-  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
+  if (view === "save") return draftToSave ? <SaveRoutineDialog key={saveSessionKey || undefined} editorSave={editorSave} item={draftToSave} categories={categories} records={records} accountSync={accountSync} storageCopy={storageCopy} defaultNewId={defaultNewId} close={onClose} onSaved={saved}/> : <Modal title="保存套路" close={onClose}><p className="routine-error" role="alert">请先完成这条套路的所有板次。</p></Modal>
   function libraryAction(type) {
     if(type==="import"){setFeedback("");setBackupError("");setOverlay({type})}
     else if(type==="export")exportAll()
