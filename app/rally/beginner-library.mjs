@@ -1034,6 +1034,12 @@ const BLOCKING_ANCESTOR_SELECTOR = [
   '[role="switch"]',
 ].join(', ')
 
+export const DECK_TOUCH_LOCK_PX = 9
+export const DECK_MOUSE_LOCK_PX = 6
+export const DECK_TOUCH_HORIZONTAL_RATIO = 1.4
+export const DECK_MOUSE_HORIZONTAL_RATIO = 1.25
+export const DECK_SWIPE_COMMIT_PX = 38
+
 export function stepLibraryCardIndex(currentIndex, delta, count) {
   if (!Number.isInteger(count) || count <= 1) return 0
   const cur = Math.max(0, Math.min(count - 1, Number.isInteger(currentIndex) ? currentIndex : 0))
@@ -1041,6 +1047,95 @@ export function stepLibraryCardIndex(currentIndex, delta, count) {
   const dir = delta > 0 ? 1 : -1
   if (count === 2) return Math.max(0, Math.min(1, cur + dir))
   return (cur + dir + count) % count
+}
+
+export function resolveLibraryTrackStep(currentVirtual, targetIndex, count, preferredDelta = null) {
+  if (!Number.isInteger(count) || count <= 1) return 0
+  const safeCur = Number.isInteger(currentVirtual) ? currentVirtual : 0
+  if (count === 2) {
+    return Number.isInteger(targetIndex) ? Math.max(0, Math.min(1, targetIndex)) : 0
+  }
+  const target = (((Number.isInteger(targetIndex) ? targetIndex : 0) % count) + count) % count
+  if (Number.isInteger(preferredDelta) && preferredDelta !== 0) {
+    const candidate = safeCur + preferredDelta
+    if (((candidate % count) + count) % count === target) return candidate
+  }
+  const currentMod = ((safeCur % count) + count) % count
+  let delta = target - currentMod
+  if (delta > count / 2) delta -= count
+  if (delta < -count / 2) delta += count
+  return safeCur + delta
+}
+
+export function buildLibraryDeckSlots(virtualIndex, count) {
+  if (!Number.isInteger(count) || count <= 0) return []
+  if (count === 1) {
+    return [{ slot: 0, cardIndex: 0, offset: 0, stage: 'active' }]
+  }
+  if (count === 2) {
+    const cur = virtualIndex === 1 ? 1 : 0
+    return [0, 1].map(slot => {
+      const offset = slot - cur
+      return {
+        slot,
+        cardIndex: slot,
+        offset,
+        stage: offset === 0 ? 'active' : 'side',
+      }
+    })
+  }
+  const cur = Number.isInteger(virtualIndex) ? virtualIndex : 0
+  const slots = []
+  for (let offset = -3; offset <= 3; offset++) {
+    const slot = cur + offset
+    const cardIndex = ((slot % count) + count) % count
+    const abs = Math.abs(offset)
+    slots.push({
+      slot,
+      cardIndex,
+      offset,
+      stage: abs === 0 ? 'active' : abs === 1 ? 'side' : 'outer',
+    })
+  }
+  return slots
+}
+
+export function decideDeckGestureAxis(
+  dx,
+  dy,
+  {
+    pointerType = 'touch',
+    scrolledY = false,
+    cancelable = true,
+    startedCancelable = true,
+  } = {},
+) {
+  if (pointerType === 'touch') {
+    if (scrolledY) return 'y'
+    if (!cancelable && startedCancelable) return 'y'
+  }
+  const adx = Math.abs(dx)
+  const ady = Math.abs(dy)
+  const lockDist = pointerType === 'mouse' ? DECK_MOUSE_LOCK_PX : DECK_TOUCH_LOCK_PX
+  if (Math.hypot(adx, ady) < lockDist) return null
+  const ratio = pointerType === 'mouse' ? DECK_MOUSE_HORIZONTAL_RATIO : DECK_TOUCH_HORIZONTAL_RATIO
+  if (adx >= ady * ratio) {
+    if (pointerType === 'touch' && !cancelable) return null
+    return 'x'
+  }
+  return 'y'
+}
+
+export function shouldCommitDeckSwipe(
+  dx,
+  {
+    locked = null,
+    atEdge = false,
+    threshold = DECK_SWIPE_COMMIT_PX,
+  } = {},
+) {
+  if (locked !== 'x' || atEdge) return false
+  return Math.abs(dx) >= threshold
 }
 
 export function shouldHandleLibraryArrowKey(
