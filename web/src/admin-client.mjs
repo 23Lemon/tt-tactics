@@ -177,10 +177,19 @@ export function createAdminClient({ fetchImpl = (...args) => globalThis.fetch(..
     return requestJson("/api/admin/overview", { method: "GET", expectedAccountId, signal }, "无法加载管理概览数据。")
   }
 
-  async function listUsers({ q = "", status = "all", limit = 20, offset = 0, expectedAccountId = "", signal } = {}) {
+  async function listUsers({
+    q = "",
+    status = "all",
+    emailStatus = "all",
+    limit = 20,
+    offset = 0,
+    expectedAccountId = "",
+    signal,
+  } = {}) {
     const params = new URLSearchParams()
     if (q.trim()) params.set("q", q.trim())
     if (status && status !== "all") params.set("status", status)
+    if (emailStatus && emailStatus !== "all") params.set("emailStatus", emailStatus)
     params.set("limit", String(limit))
     params.set("offset", String(offset))
     return requestJson(

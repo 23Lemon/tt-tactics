@@ -1,4 +1,4 @@
-import { and, eq, lte, sql } from "drizzle-orm"
+import { and, eq, gt, lte, ne, sql } from "drizzle-orm"
 import {
   DEFAULT_MAIL_BRAND_NAME,
   DEFAULT_MAIL_MAX_RETRIES,
@@ -81,6 +81,7 @@ export function createResendMailer({
   maxInlineRetryAfterMs = MAX_INLINE_RETRY_AFTER_MS,
   baseRetryBackoffMs = 300,
   alertDedupWindowMs = DEFAULT_ALERT_DEDUP_WINDOW_MS,
+  stalePendingWindowMs: customStalePendingWindowMs = null,
 } = {}) {
   if (!db) {
     throw new Error("Database instance is required for Resend mailer persistent quota & idempotency.")
@@ -101,6 +102,10 @@ export function createResendMailer({
   const maxRetries = mailConfig.maxRetries ?? DEFAULT_MAIL_MAX_RETRIES
   const brandName = mailConfig.brandName || DEFAULT_MAIL_BRAND_NAME
   const siteUrl = mailConfig.siteUrl || expectedOrigin || ""
+  const stalePendingWindowMs =
+    Number.isFinite(customStalePendingWindowMs) && customStalePendingWindowMs > 0
+      ? Math.trunc(customStalePendingWindowMs)
+      : timeoutMs * (maxRetries + 1) + maxRetries * maxInlineRetryAfterMs + 10_000
 
   let pacingChain = Promise.resolve()
   let nextAllowedAt = 0
@@ -150,14 +155,156 @@ export function createResendMailer({
       .get()
   }
 
+  function reconcileStalePendingTx(tx, currentTime) {
+    const staleCutoff = currentTime - stalePendingWindowMs
+    const pendingEvents = []
+    let reconciledCount = 0
+    let orphanedReconciledCount = 0
+
+    const staleRows = tx
+      .select({
+        idempotencyKey: mailDeliveryLog.idempotencyKey,
+        mailType: mailDeliveryLog.mailType,
+        recipientHash: mailDeliveryLog.recipientHash,
+        updatedAt: mailDeliveryLog.updatedAt,
+        expiresAt: mailDeliveryLog.expiresAt,
+      })
+      .from(mailDeliveryLog)
+      .where(and(eq(mailDeliveryLog.status, "pending"), lte(mailDeliveryLog.updatedAt, staleCutoff)))
+      .all()
+
+    for (const row of staleRows) {
+      const origDayKey = formatUtcDayKey(row.updatedAt)
+      const origMonthKey = formatUtcMonthKey(row.updatedAt)
+      const nextExpiresAt = Math.max(row.expiresAt ?? 0, currentTime + DEFAULT_DELIVERY_LOG_TTL_MS)
+
+      const updated = tx
+        .update(mailDeliveryLog)
+        .set({
+          status: "uncertain",
+          errorCode: "MAIL_PENDING_RECONCILED",
+          updatedAt: currentTime,
+          expiresAt: nextExpiresAt,
+        })
+        .where(
+          and(
+            eq(mailDeliveryLog.idempotencyKey, row.idempotencyKey),
+            eq(mailDeliveryLog.status, "pending"),
+            eq(mailDeliveryLog.updatedAt, row.updatedAt),
+          ),
+        )
+        .returning({ idempotencyKey: mailDeliveryLog.idempotencyKey })
+        .get()
+
+      if (!updated) continue
+
+      for (const [periodType, periodKey] of [
+        [DAY_PERIOD, origDayKey],
+        [MONTH_PERIOD, origMonthKey],
+      ]) {
+        ensureQuotaRowTx(tx, periodType, periodKey, currentTime)
+        tx.update(mailQuotaCounters)
+          .set({
+            reservedCount: sql`CASE WHEN ${mailQuotaCounters.reservedCount} > 0 THEN ${mailQuotaCounters.reservedCount} - 1 ELSE 0 END`,
+            sentCount: sql`${mailQuotaCounters.sentCount} + 1`,
+            updatedAt: currentTime,
+          })
+          .where(and(eq(mailQuotaCounters.periodType, periodType), eq(mailQuotaCounters.periodKey, periodKey)))
+          .run()
+      }
+
+      reconciledCount += 1
+      pendingEvents.push({
+        type: row.mailType,
+        recipientHash: row.recipientHash,
+        status: "stale_pending_reconciled",
+        provider: "resend",
+        origDayKey,
+        origMonthKey,
+        reconciledAt: currentTime,
+      })
+    }
+
+    // Reconcile any leftover orphaned reserved_count > actual active pending rows (e.g. from pre-fix leaks).
+    // Conservatively convert the excess delta from reserved_count -> sent_count so real limits are never weakened.
+    const activePendingRows = tx
+      .select({ updatedAt: mailDeliveryLog.updatedAt })
+      .from(mailDeliveryLog)
+      .where(eq(mailDeliveryLog.status, "pending"))
+      .all()
+
+    const activeByPeriod = new Map()
+    for (const row of activePendingRows) {
+      const dKey = `${DAY_PERIOD}:${formatUtcDayKey(row.updatedAt)}`
+      const mKey = `${MONTH_PERIOD}:${formatUtcMonthKey(row.updatedAt)}`
+      activeByPeriod.set(dKey, (activeByPeriod.get(dKey) ?? 0) + 1)
+      activeByPeriod.set(mKey, (activeByPeriod.get(mKey) ?? 0) + 1)
+    }
+
+    const reservedCounterRows = tx
+      .select()
+      .from(mailQuotaCounters)
+      .where(gt(mailQuotaCounters.reservedCount, 0))
+      .all()
+
+    for (const counter of reservedCounterRows) {
+      const activeCount = activeByPeriod.get(`${counter.periodType}:${counter.periodKey}`) ?? 0
+      if (counter.reservedCount > activeCount) {
+        const orphanDelta = counter.reservedCount - activeCount
+        tx.update(mailQuotaCounters)
+          .set({
+            reservedCount: activeCount,
+            sentCount: sql`${mailQuotaCounters.sentCount} + ${orphanDelta}`,
+            updatedAt: currentTime,
+          })
+          .where(
+            and(
+              eq(mailQuotaCounters.periodType, counter.periodType),
+              eq(mailQuotaCounters.periodKey, counter.periodKey),
+            ),
+          )
+          .run()
+        orphanedReconciledCount += orphanDelta
+        pendingEvents.push({
+          status: "orphaned_reservation_reconciled",
+          provider: "resend",
+          periodType: counter.periodType,
+          periodKey: counter.periodKey,
+          orphanDelta,
+          reconciledAt: currentTime,
+        })
+      }
+    }
+
+    return { reconciledCount, orphanedReconciledCount, pendingEvents }
+  }
+
+  function reconcileStalePending() {
+    const currentTime = now()
+    const outcome = db.transaction(
+      (tx) => reconcileStalePendingTx(tx, currentTime),
+      { behavior: "immediate" },
+    )
+    for (const evt of outcome.pendingEvents) {
+      emitSafeEvent(evt)
+    }
+    return {
+      reconciledCount: outcome.reconciledCount,
+      orphanedReconciledCount: outcome.orphanedReconciledCount,
+      reconciledAt: currentTime,
+    }
+  }
+
   function reserveQuotaAndIdempotency({ idempotencyKey, mailType, recipientHash, currentTime }) {
     const dayKey = formatUtcDayKey(currentTime)
     const monthKey = formatUtcMonthKey(currentTime)
-    const stalePendingWindowMs = timeoutMs * (maxRetries + 1) + 10_000
 
-    return db.transaction(
+    const outcome = db.transaction(
       (tx) => {
-        tx.delete(mailDeliveryLog).where(lte(mailDeliveryLog.expiresAt, currentTime)).run()
+        const reconciled = reconcileStalePendingTx(tx, currentTime)
+        tx.delete(mailDeliveryLog)
+          .where(and(lte(mailDeliveryLog.expiresAt, currentTime), ne(mailDeliveryLog.status, "pending")))
+          .run()
 
         const existing = tx
           .select()
@@ -172,14 +319,25 @@ export function createResendMailer({
               providerMessageId: existing.providerMessageId,
               dayKey,
               monthKey,
+              pendingEvents: reconciled.pendingEvents,
             }
           }
-          if (existing.status === "pending" && currentTime - existing.updatedAt < stalePendingWindowMs) {
+          if (existing.status === "pending") {
             return {
               action: "in_flight",
               providerMessageId: existing.providerMessageId,
               dayKey,
               monthKey,
+              pendingEvents: reconciled.pendingEvents,
+            }
+          }
+          if (existing.status === "uncertain") {
+            return {
+              action: "uncertain_previous",
+              providerMessageId: existing.providerMessageId,
+              dayKey,
+              monthKey,
+              pendingEvents: reconciled.pendingEvents,
             }
           }
         }
@@ -197,6 +355,7 @@ export function createResendMailer({
             dayKey,
             monthKey,
             retryAfterSeconds: secondsUntilNextUtcDay(currentTime),
+            pendingEvents: reconciled.pendingEvents,
           }
         }
         if (monthUsed >= monthlyLimit) {
@@ -206,6 +365,7 @@ export function createResendMailer({
             dayKey,
             monthKey,
             retryAfterSeconds: null,
+            pendingEvents: reconciled.pendingEvents,
           }
         }
 
@@ -253,16 +413,28 @@ export function createResendMailer({
           })
           .run()
 
-        return { action: "reserved", dayKey, monthKey }
+        return {
+          action: "reserved",
+          dayKey,
+          monthKey,
+          reservedAt: currentTime,
+          pendingEvents: reconciled.pendingEvents,
+        }
       },
       { behavior: "immediate" },
     )
+
+    for (const evt of outcome.pendingEvents ?? []) {
+      emitSafeEvent(evt)
+    }
+    return outcome
   }
 
   function finalizeDelivery({
     idempotencyKey,
     dayKey,
     monthKey,
+    reservedAt,
     status,
     consumeQuota,
     providerMessageId = "",
@@ -271,8 +443,55 @@ export function createResendMailer({
     errorCode = "",
   }) {
     const currentTime = now()
-    db.transaction(
+    return db.transaction(
       (tx) => {
+        // CAS guard: only touch quota counters if this exact pending reservation has NOT already
+        // been reconciled by another worker/restart! Prevents double-decrement & double-count.
+        const updated = tx
+          .update(mailDeliveryLog)
+          .set({
+            status,
+            providerMessageId: String(providerMessageId ?? "").slice(0, 128),
+            attemptCount: sql`${mailDeliveryLog.attemptCount} + ${Math.max(1, attemptCount)}`,
+            httpStatus: Number.isInteger(httpStatus) ? httpStatus : null,
+            errorCode: String(errorCode ?? "").slice(0, 64),
+            updatedAt: currentTime,
+          })
+          .where(
+            and(
+              eq(mailDeliveryLog.idempotencyKey, idempotencyKey),
+              eq(mailDeliveryLog.status, "pending"),
+              eq(mailDeliveryLog.updatedAt, reservedAt),
+            ),
+          )
+          .returning({ idempotencyKey: mailDeliveryLog.idempotencyKey })
+          .get()
+
+        if (!updated) {
+          // Reservation was already reconciled to "uncertain" (quota already conservatively counted).
+          // If the stalled request actually succeeded at Resend, record the final "sent" status
+          // without altering quota counters again.
+          if (status === "sent") {
+            tx.update(mailDeliveryLog)
+              .set({
+                status: "sent",
+                providerMessageId: String(providerMessageId ?? "").slice(0, 128),
+                attemptCount: sql`${mailDeliveryLog.attemptCount} + ${Math.max(1, attemptCount)}`,
+                httpStatus: Number.isInteger(httpStatus) ? httpStatus : null,
+                errorCode: "",
+                updatedAt: currentTime,
+              })
+              .where(
+                and(
+                  eq(mailDeliveryLog.idempotencyKey, idempotencyKey),
+                  eq(mailDeliveryLog.status, "uncertain"),
+                ),
+              )
+              .run()
+          }
+          return { finalized: false, alreadyReconciled: true }
+        }
+
         for (const [periodType, periodKey] of [
           [DAY_PERIOD, dayKey],
           [MONTH_PERIOD, monthKey],
@@ -287,17 +506,7 @@ export function createResendMailer({
             .run()
         }
 
-        tx.update(mailDeliveryLog)
-          .set({
-            status,
-            providerMessageId: String(providerMessageId ?? "").slice(0, 128),
-            attemptCount: sql`${mailDeliveryLog.attemptCount} + ${Math.max(1, attemptCount)}`,
-            httpStatus: Number.isInteger(httpStatus) ? httpStatus : null,
-            errorCode: String(errorCode ?? "").slice(0, 64),
-            updatedAt: currentTime,
-          })
-          .where(eq(mailDeliveryLog.idempotencyKey, idempotencyKey))
-          .run()
+        return { finalized: true, alreadyReconciled: false }
       },
       { behavior: "immediate" },
     )
@@ -385,10 +594,15 @@ export function createResendMailer({
     }
   }
 
+  // Reconcile any stale pending reservations left behind by an earlier process crash on startup.
+  reconcileStalePending()
+
   return {
     provider: "resend",
+    reconcileStalePending,
 
     getQuotaStatus() {
+      reconcileStalePending()
       const currentTime = now()
       const dayKey = formatUtcDayKey(currentTime)
       const monthKey = formatUtcMonthKey(currentTime)
@@ -401,6 +615,20 @@ export function createResendMailer({
         .select()
         .from(mailQuotaCounters)
         .where(and(eq(mailQuotaCounters.periodType, MONTH_PERIOD), eq(mailQuotaCounters.periodKey, monthKey)))
+        .get()
+
+      const pendingRow = db
+        .select({ cnt: sql`COUNT(*)` })
+        .from(mailDeliveryLog)
+        .where(eq(mailDeliveryLog.status, "pending"))
+        .get()
+      const uncertainRow = db
+        .select({
+          cnt: sql`COUNT(*)`,
+          lastReconciledAt: sql`MAX(${mailDeliveryLog.updatedAt})`,
+        })
+        .from(mailDeliveryLog)
+        .where(eq(mailDeliveryLog.status, "uncertain"))
         .get()
 
       const daySent = dayRow?.sentCount ?? 0
@@ -420,6 +648,11 @@ export function createResendMailer({
         monthReserved,
         monthUsed: monthSent + monthReserved,
         monthLimit: monthlyLimit,
+        activePendingCount: Number(pendingRow?.cnt) || 0,
+        uncertainCount: Number(uncertainRow?.cnt) || 0,
+        lastReconciledAt: Number.isFinite(Number(uncertainRow?.lastReconciledAt))
+          ? Number(uncertainRow.lastReconciledAt)
+          : null,
       }
     },
 
@@ -469,6 +702,24 @@ export function createResendMailer({
         })
       }
 
+      if (reservation.action === "uncertain_previous") {
+        emitSafeEvent({
+          type: mailType,
+          recipientHash,
+          status: "uncertain_blocked",
+          provider: "resend",
+          sentAt: currentTime,
+        })
+        throw new MailDeliveryError(
+          "MAIL_DELIVERY_UNCERTAIN",
+          "上次邮件发送结果未知，为避免重复发送请先检查收件箱，或稍后重新触发新邮件。",
+          {
+            httpStatus: 503,
+            retryable: false,
+          },
+        )
+      }
+
       if (reservation.action === "quota_exceeded") {
         emitSafeEvent({
           type: mailType,
@@ -503,129 +754,156 @@ export function createResendMailer({
       let lastResult = null
       let attempts = 0
       let hadUncertainNetworkOutcome = false
+      let finalized = false
 
-      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        attempts += 1
-        const result = await sendOnce({ payload, idempotencyKey })
-        lastResult = result
+      try {
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          attempts += 1
+          const result = await sendOnce({ payload, idempotencyKey })
+          lastResult = result
 
-        if (result.ok) {
-          finalizeDelivery({
-            idempotencyKey,
-            dayKey: reservation.dayKey,
-            monthKey: reservation.monthKey,
-            status: "sent",
-            consumeQuota: true,
-            providerMessageId: result.providerMessageId,
-            attemptCount: attempts,
-            httpStatus: result.status,
-          })
-          emitSafeEvent({
-            type: mailType,
-            recipientHash,
-            status: "sent",
-            provider: "resend",
-            attempts,
-            sentAt: now(),
-          })
-          return { ok: true, deduplicated: false, id: result.providerMessageId || null }
-        }
+          if (result.ok) {
+            const fin = finalizeDelivery({
+              idempotencyKey,
+              dayKey: reservation.dayKey,
+              monthKey: reservation.monthKey,
+              reservedAt: reservation.reservedAt,
+              status: "sent",
+              consumeQuota: true,
+              providerMessageId: result.providerMessageId,
+              attemptCount: attempts,
+              httpStatus: result.status,
+            })
+            finalized = true
+            emitSafeEvent({
+              type: mailType,
+              recipientHash,
+              status: fin.alreadyReconciled ? "late_sent_after_reconcile" : "sent",
+              provider: "resend",
+              attempts,
+              sentAt: now(),
+            })
+            return { ok: true, deduplicated: false, id: result.providerMessageId || null }
+          }
 
-        if (result.uncertainNetwork || result.status === null) {
-          hadUncertainNetworkOutcome = true
-        }
+          if (result.uncertainNetwork || result.status === null) {
+            hadUncertainNetworkOutcome = true
+          }
 
-        // Never follow redirects or retry 3xx responses.
-        if (result.redirected) {
-          break
-        }
-
-        const isRateLimit = result.status === 429
-        const isTransientHttp = result.status !== null && result.status >= 500
-        const isNetworkOrTimeout = result.status === null
-        const canRetry = attempt < maxRetries && (isRateLimit || isTransientHttp || isNetworkOrTimeout)
-
-        if (!canRetry) break
-
-        // Never truncate a long Retry-After to retry early! If Retry-After exceeds inline wait budget,
-        // stop retrying immediately and surface the full Retry-After to the caller.
-        if (isRateLimit && result.retryAfterSeconds !== null) {
-          const requestedWaitMs = result.retryAfterSeconds * 1000
-          if (requestedWaitMs > maxInlineRetryAfterMs) {
+          // Never follow redirects or retry 3xx responses.
+          if (result.redirected) {
             break
           }
-          await sleep(requestedWaitMs)
-          continue
+
+          const isRateLimit = result.status === 429
+          const isTransientHttp = result.status !== null && result.status >= 500
+          const isNetworkOrTimeout = result.status === null
+          const canRetry = attempt < maxRetries && (isRateLimit || isTransientHttp || isNetworkOrTimeout)
+
+          if (!canRetry) break
+
+          // Never truncate a long Retry-After to retry early! If Retry-After exceeds inline wait budget,
+          // stop retrying immediately and surface the full Retry-After to the caller.
+          if (isRateLimit && result.retryAfterSeconds !== null) {
+            const requestedWaitMs = result.retryAfterSeconds * 1000
+            if (requestedWaitMs > maxInlineRetryAfterMs) {
+              break
+            }
+            await sleep(requestedWaitMs)
+            continue
+          }
+
+          const backoffMs = Math.min(baseRetryBackoffMs * 2 ** attempt, maxInlineRetryAfterMs)
+          await sleep(backoffMs)
         }
 
-        const backoffMs = Math.min(baseRetryBackoffMs * 2 ** attempt, maxInlineRetryAfterMs)
-        await sleep(backoffMs)
+        // Conservative accounting: if ANY attempt had an uncertain network outcome (timeout / AbortError /
+        // transport reset after sending), Resend may have already accepted the request, so we MUST count
+        // it against daily/monthly quota even if a subsequent retry got 429 or 5xx.
+        const status = lastResult?.status ?? null
+
+        let errorCode = "MAIL_PROVIDER_UNAVAILABLE"
+        let httpStatus = 503
+        let publicMessage = "邮件服务暂时不可用，请稍后重试。"
+        let retryAfterSeconds = lastResult?.retryAfterSeconds ?? null
+        let retryable = true
+
+        if (lastResult?.redirected) {
+          errorCode = "MAIL_REDIRECT_BLOCKED"
+          httpStatus = 503
+          retryable = false
+          publicMessage = "邮件发送通道响应异常，已拒绝重定向以防内容泄露。"
+        } else if (status === 429) {
+          errorCode = "MAIL_RATE_LIMITED"
+          httpStatus = 429
+          retryAfterSeconds = retryAfterSeconds ?? 10
+          publicMessage = "邮件发送频率受限，请稍后重试。"
+        } else if (status === 401 || status === 403) {
+          errorCode = "MAIL_PROVIDER_AUTH_FAILED"
+          httpStatus = 503
+          retryable = false
+          publicMessage = "邮件发送服务配置异常，请联系管理员处理。"
+        } else if (status !== null && status >= 400 && status < 500) {
+          errorCode = "MAIL_DELIVERY_FAILED"
+          httpStatus = 503
+          retryable = false
+          publicMessage = "邮件投递请求被拒绝，请稍后重试或联系管理员。"
+        } else if (lastResult?.timedOut) {
+          errorCode = "MAIL_TIMEOUT"
+          httpStatus = 503
+          publicMessage = "邮件发送超时，请稍后检查收件箱或重试。"
+        }
+
+        const fin = finalizeDelivery({
+          idempotencyKey,
+          dayKey: reservation.dayKey,
+          monthKey: reservation.monthKey,
+          reservedAt: reservation.reservedAt,
+          status: "failed",
+          consumeQuota: hadUncertainNetworkOutcome,
+          attemptCount: attempts,
+          httpStatus: status,
+          errorCode,
+        })
+        finalized = true
+
+        emitSafeEvent({
+          type: mailType,
+          recipientHash,
+          status: fin.alreadyReconciled ? "late_failed_after_reconcile" : "failed",
+          provider: "resend",
+          errorCode,
+          httpStatus: status,
+          attempts,
+          sentAt: now(),
+        })
+
+        throw new MailDeliveryError(errorCode, publicMessage, {
+          httpStatus,
+          retryAfterSeconds,
+          retryable,
+        })
+      } catch (error) {
+        if (!finalized) {
+          try {
+            finalizeDelivery({
+              idempotencyKey,
+              dayKey: reservation.dayKey,
+              monthKey: reservation.monthKey,
+              reservedAt: reservation.reservedAt,
+              status: "failed",
+              consumeQuota: true,
+              attemptCount: Math.max(1, attempts),
+              httpStatus: null,
+              errorCode: "MAIL_INTERNAL_ERROR",
+            })
+          } catch {
+            // Reconciler will recover on next startup/call if DB itself failed.
+          }
+          finalized = true
+        }
+        throw error
       }
-
-      // Conservative accounting: if ANY attempt had an uncertain network outcome (timeout / AbortError /
-      // transport reset after sending), Resend may have already accepted the request, so we MUST count
-      // it against daily/monthly quota even if a subsequent retry got 429 or 5xx.
-      const status = lastResult?.status ?? null
-
-      let errorCode = "MAIL_PROVIDER_UNAVAILABLE"
-      let httpStatus = 503
-      let publicMessage = "邮件服务暂时不可用，请稍后重试。"
-      let retryAfterSeconds = lastResult?.retryAfterSeconds ?? null
-      let retryable = true
-
-      if (lastResult?.redirected) {
-        errorCode = "MAIL_REDIRECT_BLOCKED"
-        httpStatus = 503
-        retryable = false
-        publicMessage = "邮件发送通道响应异常，已拒绝重定向以防内容泄露。"
-      } else if (status === 429) {
-        errorCode = "MAIL_RATE_LIMITED"
-        httpStatus = 429
-        retryAfterSeconds = retryAfterSeconds ?? 10
-        publicMessage = "邮件发送频率受限，请稍后重试。"
-      } else if (status === 401 || status === 403) {
-        errorCode = "MAIL_PROVIDER_AUTH_FAILED"
-        httpStatus = 503
-        retryable = false
-        publicMessage = "邮件发送服务配置异常，请联系管理员处理。"
-      } else if (status !== null && status >= 400 && status < 500) {
-        errorCode = "MAIL_DELIVERY_FAILED"
-        httpStatus = 503
-        retryable = false
-        publicMessage = "邮件投递请求被拒绝，请稍后重试或联系管理员。"
-      } else if (lastResult?.timedOut) {
-        errorCode = "MAIL_TIMEOUT"
-        httpStatus = 503
-        publicMessage = "邮件发送超时，请稍后检查收件箱或重试。"
-      }
-
-      finalizeDelivery({
-        idempotencyKey,
-        dayKey: reservation.dayKey,
-        monthKey: reservation.monthKey,
-        status: "failed",
-        consumeQuota: hadUncertainNetworkOutcome,
-        attemptCount: attempts,
-        httpStatus: status,
-        errorCode,
-      })
-
-      emitSafeEvent({
-        type: mailType,
-        recipientHash,
-        status: "failed",
-        provider: "resend",
-        errorCode,
-        httpStatus: status,
-        attempts,
-        sentAt: now(),
-      })
-
-      throw new MailDeliveryError(errorCode, publicMessage, {
-        httpStatus,
-        retryAfterSeconds,
-        retryable,
-      })
     },
   }
 }

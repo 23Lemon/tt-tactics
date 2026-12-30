@@ -162,7 +162,25 @@ function wrapAdapterWithHashedSessionTokens(baseAdapterFactory, toStoredToken) {
     }
 
     adapter.update = async (args) => {
-      if (args.model !== "session") return origUpdate(args)
+      if (args.model !== "session") {
+        if (args.model !== "user") return origUpdate(args)
+        try {
+          return await origUpdate(args)
+        } catch (error) {
+          const code = String(error?.code ?? error?.cause?.code ?? "")
+          const message = String(error?.message ?? error?.cause?.message ?? "")
+          const isEmailUniqueConflict =
+            (code.includes("SQLITE_CONSTRAINT_UNIQUE") || message.includes("UNIQUE constraint failed")) &&
+            (message.includes("user.email") || message.includes("email"))
+          if (isEmailUniqueConflict) {
+            throw new APIError("CONFLICT", {
+              code: "EMAIL_CHANGE_CONFLICT",
+              message: "无法完成邮箱换绑，该新邮箱当前暂不可用。原绑定邮箱保持不变，请使用其他邮箱重新发起换绑。",
+            })
+          }
+          throw error
+        }
+      }
       const { where, rawTokenQuery } = transformSessionWhere(args.where, toStoredToken)
       const nextUpdate =
         args.update && typeof args.update.token === "string"
@@ -382,7 +400,13 @@ export function createAuthService({
   }
 
   const invites = createInviteStore(db, { secret: authConfig.secret, now })
-  const rateLimiter = createRateLimiter({ now, rules: rateLimits })
+  const rateLimiter = createRateLimiter({
+    now,
+    rules: {
+      ...(authConfig.rateLimits ?? {}),
+      ...(rateLimits ?? {}),
+    },
+  })
   const toStoredSessionToken = createSessionTokenHasher(authConfig.secret)
   const auditKey = deriveSubkey(authConfig.secret, "security-audit-hmac")
   const signupContextStorage = new AsyncLocalStorage()
@@ -1104,11 +1128,24 @@ export function createAuthService({
       .run()
 
     recordSecurityEvent(userId, "bind_email_requested")
-    await sendBindVerificationEmail({
-      user: existingUser,
-      pendingEmail: normalizedEmail,
-      callbackURL,
-    })
+    try {
+      await sendBindVerificationEmail({
+        user: existingUser,
+        pendingEmail: normalizedEmail,
+        callbackURL,
+      })
+    } catch (error) {
+      const isMailErr = error instanceof MailDeliveryError
+      return {
+        ok: false,
+        status: isMailErr ? error.httpStatus : 503,
+        code: isMailErr ? error.code : "MAIL_DELIVERY_FAILED",
+        error: isMailErr ? error.publicMessage : "验证邮件发送失败，请稍后重试。",
+        retryAfterSeconds: isMailErr ? error.retryAfterSeconds : null,
+        pendingEmailSaved: true,
+        pendingEmail: normalizedEmail,
+      }
+    }
 
     return { ok: true, pendingEmail: normalizedEmail }
   }
@@ -1437,9 +1474,10 @@ export function createAuthService({
     return { ok: true, userId: targetUserId, ledgerHead }
   }
 
-  function recordEmailChangeCompletion({ userId, oldEmail, keepSessionId = "" }) {
+  function recordEmailChangeCompletion({ userId, oldEmail, newEmail = "", keepSessionId = "" }) {
     const currentTime = now()
     const wallCutoffMs = Date.now()
+    const normalizedNewEmail = String(newEmail ?? "").trim().toLowerCase()
     const keepStoredSessionToken = keepSessionId ? getSessionStoredToken(keepSessionId) : ""
     const otherSessions = db
       .select({ id: sessionTable.id, token: sessionTable.token })
@@ -1472,6 +1510,17 @@ export function createAuthService({
           tx.delete(sessionTable).where(eq(sessionTable.userId, userId)).run()
         }
         tx.delete(adminSessions).where(eq(adminSessions.userId, userId)).run()
+        if (normalizedNewEmail) {
+          const updatedAt = new Date(currentTime)
+          tx.update(userTable)
+            .set({ pendingEmail: null, updatedAt })
+            .where(eq(userTable.id, userId))
+            .run()
+          tx.update(userTable)
+            .set({ pendingEmail: null, updatedAt })
+            .where(and(eq(userTable.pendingEmail, normalizedNewEmail), ne(userTable.id, userId)))
+            .run()
+        }
         syncMainDbLedgerStateTx(tx, ledgerHead, currentTime)
       },
       { behavior: "immediate" },

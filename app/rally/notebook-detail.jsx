@@ -728,11 +728,17 @@ function PracticeView({ item, slotId, routeIndex, draft: currentDraft, focusStep
   )
 }
 
-function RoutineNoteCard({ item, state, setState, metadataEditing = false, onSaved }) {
+export function RoutineNoteCard({ item, state, setState, metadataEditing = false, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [savedTip, setSavedTip] = useState('')
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const savedNote = item.note ?? ''
   const dirty = isNoteDraftDirty(state)
 
@@ -744,28 +750,33 @@ function RoutineNoteCard({ item, state, setState, metadataEditing = false, onSav
   }
 
   function requestCancel() {
+    if (submittingRef.current) return
     setError('')
     setState(prev => requestCancelNoteEdit(reconcileNoteDraftWithItem(prev, item)))
   }
 
   async function saveWith({ forceOverwrite = false } = {}) {
-    if (busy) return
+    if (submittingRef.current) return
     if (state.draft.length > 1000) {
       setError('套路笔记最多 1000 字。')
       return
     }
+    submittingRef.current = true
     setBusy(true)
     setError('')
     try {
       const payload = buildNoteSavePayload(item, state, { forceOverwrite })
       const saved = await saveRoutine(payload)
+      if (!mountedRef.current) return
       onSaved(saved)
       setState(createNoteDraftState(saved))
       setSavedTip(payload.note ? '套路笔记已保存。' : '已清空套路笔记。')
     } catch (problem) {
-      setError(problem.message || '保存笔记失败，请重试。')
+      if (!mountedRef.current) return
+      setError(problem?.message || '保存笔记失败，请重试。')
     } finally {
-      setBusy(false)
+      submittingRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -855,29 +866,38 @@ function RoutineNoteCard({ item, state, setState, metadataEditing = false, onSav
   )
 }
 
-function RoutineMetadataForm({ item, base, onClose, onSaved }) {
+export function RoutineMetadataForm({ item, base, onClose, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [titleValue, setTitleValue] = useState(() => base.title || '')
   const [statusValue, setStatusValue] = useState(() => base.status || 'practice')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const suggested = suggestRoutineTitle(base)
 
   async function submit(event) {
     event.preventDefault()
-    if (busy) return
+    if (submittingRef.current) return
     const title = titleValue.trim()
     if (!title) return setError('请填写套路名称。')
     if (title.length > MAX_ROUTINE_TITLE_LENGTH) return setError(`套路名称最多 ${MAX_ROUTINE_TITLE_LENGTH} 个字。`)
+    submittingRef.current = true
     setBusy(true)
     setError('')
     try {
       const saved = await saveRoutine({ ...base, title, status: statusValue, note: item.note ?? '' })
+      if (!mountedRef.current) return
       onSaved(saved)
       onClose()
     } catch (problem) {
-      setError(problem.message)
-    } finally {
+      if (!mountedRef.current) return
+      submittingRef.current = false
+      setError(problem?.message || '保存修改失败，请重试。')
       setBusy(false)
     }
   }
@@ -1021,6 +1041,12 @@ export default function NotebookDetail({
   })
   const [reordering, setReordering] = useState(false)
   const [reorderError, setReorderError] = useState('')
+  const detailMountedRef = useRef(true)
+  const reorderingRef = useRef(false)
+  useEffect(() => {
+    detailMountedRef.current = true
+    return () => { detailMountedRef.current = false }
+  }, [])
   const [noteDraft, setNoteDraft] = useState(() => createNoteDraftState(item))
   const [metadataBase, setMetadataBase] = useState(null)
   const [routeNavOpen, setRouteNavOpen] = useState(false)
@@ -1146,13 +1172,15 @@ export default function NotebookDetail({
     setCursor({ id: item.id, route: nextRoute, step: nextStep, tab })
   }
   async function reorderPlan(routeIndex, direction) {
-    if (reordering) return
+    if (reorderingRef.current) return
     const next = reorderRoutineSteps(item, routeIndex, direction)
     if (!next) return
+    reorderingRef.current = true
     setReordering(true)
     setReorderError('')
     try {
       const saved = await saveRoutine({ ...item, steps: next.steps })
+      if (!detailMountedRef.current) return
       const activeIdx = match ? practiceRoute : route
       const nextCursorRoute = activeIdx === routeIndex
         ? next.nextRouteIndex
@@ -1176,9 +1204,11 @@ export default function NotebookDetail({
         setCursor({ id: item.id, route: nextCursorRoute, step, tab: cursor.tab })
       }
     } catch (problem) {
-      setReorderError(problem.message || '保存顺序失败，请重试。')
+      if (!detailMountedRef.current) return
+      setReorderError(problem?.message || '保存顺序失败，请重试。')
     } finally {
-      setReordering(false)
+      reorderingRef.current = false
+      if (detailMountedRef.current) setReordering(false)
     }
   }
 

@@ -1,5 +1,80 @@
 import { createRoutineId } from "../../app/rally/routine-id.mjs"
+import {
+  createTourCompletedPreference,
+  createTourSeenPreference,
+  resolveWebStartupScope,
+} from "../../app/rally/startup-preference.mjs"
 import { computeRoutineContentFingerprint, deriveDeterministicUuid } from "./guest-store.mjs"
+
+const LIBRARY_TUTORIAL_CHANNEL = "library-tutorial"
+
+/**
+ * Carry over the local 套路库实操教程 ("library-tutorial") completion state from guest
+ * ("web:guest") to a newly registered account ONLY when:
+ * 1. The target account is newly registered in this flow (`isNewAccount === true`),
+ * 2. Guest data migration actually succeeded (`!skipped && (migratedCount > 0 || prefsMigrated)`),
+ * 3. Guest had genuinely COMPLETED the library tutorial (saved the tutorial routine or explicitly
+ *    finished at the final step — tracked via `tour-completed`, NEVER via `tour-seen` alone so
+ *    skipped or historical `seen`-only sessions are not misidentified as completed).
+ *
+ * Strictly migrates ONLY `"library-tutorial"` (never `"editor-spotlight"`), preserves manual
+ * tutorial replay, never mutates guest drafts/flags or server state, and never throws on storage
+ * access errors so an already-succeeded migration is never blocked.
+ */
+export function carryOverGuestTutorialCompletion({
+  targetAccountId,
+  migrationResult,
+  isNewAccount = false,
+  storage,
+  getStorage,
+} = {}) {
+  try {
+    if (!isNewAccount) return { carriedChannels: [] }
+    const normalizedTarget = typeof targetAccountId === "string" ? targetAccountId.trim() : ""
+    if (!normalizedTarget) return { carriedChannels: [] }
+    if (!migrationResult || migrationResult.skipped) return { carriedChannels: [] }
+    const actuallyMigrated =
+      (Number(migrationResult.migratedCount) || 0) > 0 || Boolean(migrationResult.prefsMigrated)
+    if (!actuallyMigrated) return { carriedChannels: [] }
+
+    const resolveStorage = () => {
+      if (typeof getStorage === "function") return getStorage()
+      if (storage !== undefined) return storage
+      return globalThis.localStorage
+    }
+
+    const guestScope = resolveWebStartupScope(null)
+    const targetScope = resolveWebStartupScope(normalizedTarget)
+
+    const guestCompletedPref = createTourCompletedPreference(
+      resolveStorage,
+      () => guestScope,
+      LIBRARY_TUTORIAL_CHANNEL,
+    )
+    if (!guestCompletedPref.read()) {
+      return { carriedChannels: [] }
+    }
+
+    const targetSeenPref = createTourSeenPreference(
+      resolveStorage,
+      () => targetScope,
+      LIBRARY_TUTORIAL_CHANNEL,
+    )
+    const targetCompletedPref = createTourCompletedPreference(
+      resolveStorage,
+      () => targetScope,
+      LIBRARY_TUTORIAL_CHANNEL,
+    )
+    const seenWritten = targetSeenPref.write(true)
+    if (!seenWritten.ok) {
+      return { carriedChannels: [] }
+    }
+    targetCompletedPref.write(true)
+    return { carriedChannels: [LIBRARY_TUTORIAL_CHANNEL] }
+  } catch {
+    return { carriedChannels: [] }
+  }
+}
 
 export const MIGRATION_MODES = {
   KEEP: "keep",

@@ -35,13 +35,16 @@ import { createDefaultNotebookPreference, resolveWebStartupScope } from "../../a
 import { Modal } from "../../app/routine-controls.jsx"
 import { QUEUE_STATUS, createIndexedDbAccountBackend } from "./account-cache.mjs"
 import {
+  buildExpiredAccountNotice,
   clearLastAccount,
   clearPendingServerSignOut,
+  formatExpiredAccountDetail,
   isLastAccountSessionExpired,
   markAccountExpired,
   parseSessionExpiresAt,
   readLastAccount,
   reconcilePendingServerSignOut,
+  resolveReloginIdentifier,
   writeActiveAccount,
 } from "./account-session-store.mjs"
 import { createAuthClient } from "./auth-client.mjs"
@@ -50,6 +53,7 @@ import { LOGOUT_MODES, executeProtectedLogout, prepareLogoutExport } from "./log
 import {
   DEFAULT_MIGRATION_MODE,
   MIGRATION_MODES,
+  carryOverGuestTutorialCompletion,
   createMigrationCoordinator,
   shouldPromptGuestMigration,
 } from "./migration.mjs"
@@ -174,6 +178,9 @@ function buildStorageCopy(user, authStatus, syncStatus) {
         libraryHint: `离线模式 · 账号：${displayLabel} · 正在读取本机账号缓存${pendingSuffix}。`,
         preferencesHint: "离线模式下保存的个人默认与接法偏好会暂存在本账号本机缓存，联网后自动同步云端。",
         playerDefaultsScope: "离线待同步",
+        deleteHint: "联网删除云端套路后将移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复；当前离线无法直接删除云端套路。",
+        deleteActionLabel: "移入回收站",
+        deletedFeedback: "套路已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。",
       }
     }
     return {
@@ -181,14 +188,17 @@ function buildStorageCopy(user, authStatus, syncStatus) {
       libraryHint: `当前账号：${displayLabel} · 套路、笔记与实战记录已开启云端同步与本机离线缓存${pendingSuffix}。`,
       preferencesHint: "接法偏好与我的球员默认随当前登录账号同步到云端并缓存在本机，与游客数据严格隔离。",
       playerDefaultsScope: "账号云端同步",
+      deleteHint: "这条套路和实战记录将移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复；满 30 天后自动彻底清理。",
+      deleteActionLabel: "移入回收站",
+      deletedFeedback: "套路已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。",
     }
   }
   const suffix =
     authStatus === "disabled" || authStatus === "unavailable"
       ? "当前为本机游客模式（离线/本地单机可用），随时可导出 JSON 备份。"
-      : "当前为本机游客模式（IndexedDB 本地保存），登录后可选择是否迁入云端，默认保留本机副本。"
+      : "当前为本机游客模式（保存在当前浏览器），登录后可选择是否迁入云端，默认保留本机副本。"
   return {
-    saveHint: "保存在当前浏览器的本机游客库（IndexedDB），可随时导出 JSON 备份，或登录后选择迁入云端。",
+    saveHint: "保存在当前浏览器的本机游客库中，可随时导出 JSON 备份，或登录后选择迁入云端。",
     libraryHint: suffix,
     preferencesHint: "游客模式下接法偏好与个人默认仅保存在本机游客区，不与登录账号混用。",
     playerDefaultsScope: "本机游客保存",
@@ -765,7 +775,9 @@ function LogoutModal({
         onSignedOutLocked?.({
           accountId: user.id,
           name: user.name,
+          username: user.username ?? "",
           email: user.email,
+          emailVerified: Boolean(user.emailVerified),
           pendingCount: problem.pendingCount ?? 0,
           message: problem.message,
         })
@@ -1774,6 +1786,7 @@ function AccountModal({
   onClose,
   onSignedIn,
   onRefreshSession,
+  onAuthMismatch,
   onRequestLogout,
   onOpenMigration,
   onOpenSyncQueue,
@@ -1786,9 +1799,17 @@ function AccountModal({
   const [feedback, setFeedback] = useState(initialFeedback)
 
   // Sign-in fields (username or email + password)
-  const [loginIdentifier, setLoginIdentifier] = useState(
-    expiredAccountNotice?.username || expiredAccountNotice?.email || "",
-  )
+  const reloginPrefill = resolveReloginIdentifier(expiredAccountNotice)
+  const [loginIdentifier, setLoginIdentifier] = useState(reloginPrefill)
+  const lastPrefillRef = useRef(reloginPrefill)
+  useEffect(() => {
+    const prevPrefill = lastPrefillRef.current
+    if (!reloginPrefill || reloginPrefill === prevPrefill) return
+    lastPrefillRef.current = reloginPrefill
+    setLoginIdentifier((current) =>
+      !current || current === prevPrefill ? reloginPrefill : current,
+    )
+  }, [reloginPrefill])
   const [loginPassword, setLoginPassword] = useState("")
 
   // Sign-up fields (exact order: username, password, confirmPassword, inviteCode, optional email)
@@ -1820,10 +1841,109 @@ function AccountModal({
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [sessionsError, setSessionsError] = useState("")
 
+  // Live public registration policy state (fail-closed until server confirms)
+  const [regPolicy, setRegPolicy] = useState({
+    status: "loading",
+    mode: null,
+    error: "",
+  })
+  const regPolicySeqRef = useRef(0)
+  const regPolicyAbortRef = useRef(null)
+  const modalMountedRef = useRef(true)
+
   const user = authState.status === "authenticated" || authState.status === "offline-authenticated" ? authState.user : null
+  const activeModalUserIdRef = useRef(user?.id ?? null)
+  useEffect(() => {
+    activeModalUserIdRef.current = user?.id ?? null
+  }, [user?.id])
+
   const isOfflineAccount = authState.status === "offline-authenticated" || syncStatus?.isOffline
   const guestSummaryText = summarizeGuestData(guestSnapshot)
   const authDisabled = authState.status === "disabled" || authState.status === "unavailable"
+
+  const refreshRegistrationPolicy = useCallback(
+    async ({ silent = false } = {}) => {
+      if (activeModalUserIdRef.current || authDisabled) return null
+      if (regPolicyAbortRef.current) {
+        try {
+          regPolicyAbortRef.current.abort()
+        } catch { /* ignore */ }
+      }
+      const controller = typeof AbortController === "function" ? new AbortController() : null
+      regPolicyAbortRef.current = controller
+      const seq = ++regPolicySeqRef.current
+      if (!silent) {
+        setRegPolicy((prev) =>
+          prev.status === "ready" ? prev : { status: "loading", mode: null, error: "" },
+        )
+      }
+      try {
+        const result = await authClient.getRegistrationPolicy({ signal: controller?.signal })
+        if (!modalMountedRef.current || seq !== regPolicySeqRef.current) return null
+        if (result.status === "ready") {
+          setRegPolicy({ status: "ready", mode: result.mode, error: "" })
+        } else {
+          setRegPolicy({
+            status: "unavailable",
+            mode: null,
+            error: result.error || "暂时无法确认当前注册状态，已暂停注册，请稍后重试。",
+          })
+        }
+        return result
+      } catch (problem) {
+        if (problem?.name === "AbortError" || controller?.signal?.aborted) return null
+        if (!modalMountedRef.current || seq !== regPolicySeqRef.current) return null
+        setRegPolicy({
+          status: "unavailable",
+          mode: null,
+          error: "暂时无法确认当前注册状态，已暂停注册，请稍后重试。",
+        })
+        return null
+      } finally {
+        if (regPolicyAbortRef.current === controller) {
+          regPolicyAbortRef.current = null
+        }
+      }
+    },
+    [authClient, authDisabled],
+  )
+
+  useEffect(() => {
+    modalMountedRef.current = true
+    return () => {
+      modalMountedRef.current = false
+      regPolicySeqRef.current += 1
+      if (regPolicyAbortRef.current) {
+        try {
+          regPolicyAbortRef.current.abort()
+        } catch { /* ignore */ }
+        regPolicyAbortRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (user || authDisabled) return undefined
+    let active = true
+    queueMicrotask(() => {
+      if (active) void refreshRegistrationPolicy({ silent: true })
+    })
+    const onFocus = () => {
+      void refreshRegistrationPolicy({ silent: true })
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshRegistrationPolicy({ silent: true })
+      }
+    }
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      active = false
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+  }, [user, authDisabled, refreshRegistrationPolicy])
 
   const nickname = user?.name || ""
   if (nicknameEdit && (nicknameEdit.id !== user?.id || nicknameEdit.base !== nickname)) {
@@ -1888,6 +2008,14 @@ function AccountModal({
   async function handleSignUp(event) {
     event.preventDefault()
     if (busy) return
+    if (regPolicy.status !== "ready" || regPolicy.mode === "closed") {
+      setError(
+        regPolicy.mode === "closed"
+          ? "当前暂停新用户注册。"
+          : regPolicy.error || "暂时无法确认当前注册状态，已暂停注册，请稍后重试。",
+      )
+      return
+    }
     const uCheck = validateUsername(signUpUsername)
     if (!uCheck.ok) {
       setError(uCheck.error)
@@ -1899,6 +2027,10 @@ function AccountModal({
     }
     if (signUpPassword !== signUpConfirmPassword) {
       setError("两次输入的密码不一致，请重新确认。")
+      return
+    }
+    if (regPolicy.mode === "invite-only" && !inviteCode.trim()) {
+      setError("当前仅限受邀注册，请填写有效邀请码。")
       return
     }
     const eCheck = validateOptionalEmail(signUpEmail)
@@ -1915,27 +2047,55 @@ function AccountModal({
         username: uCheck.username,
         password: signUpPassword,
         confirmPassword: signUpConfirmPassword,
-        inviteCode,
+        inviteCode: regPolicy.mode === "invite-only" ? inviteCode : "",
         email: eCheck.email || "",
       })
       setSignUpPassword("")
       setSignUpConfirmPassword("")
       if (result?.sessionState?.status === "authenticated") {
+        const emailVerificationFailed = Boolean(eCheck.email && !result.emailVerificationSent)
+        const persistentNotice = emailVerificationFailed
+          ? `待验证邮箱 ${eCheck.email}：${
+              result.emailVerificationError ||
+              "验证邮件发送失败，您已自动登录，可稍后在账号设置中重发或修改邮箱。"
+            }`
+          : ""
         const extraNotice = eCheck.email
           ? result.emailVerificationSent
             ? `已发送验证邮件到 ${eCheck.email}，验证后可用于找回密码与安全提醒。`
-            : result.emailVerificationError || "您已自动登录，可稍后在账号设置中重发验证邮件。"
+            : ""
           : "未绑定邮箱时无法通过邮件自助找回密码，您随时可在账号设置中绑定并验证邮箱。"
-        await onSignedIn(result.sessionState, { extraNotice })
+        await onSignedIn(result.sessionState, { extraNotice, persistentNotice, isNewAccount: true })
       } else {
         setFeedback("注册成功，请使用用户名和密码登录。")
         setLoginIdentifier(uCheck.username)
         setTab("signin")
       }
     } catch (problem) {
+      const code = problem?.code ?? ""
+      const shouldSyncPolicy =
+        code === "REGISTRATION_CLOSED" ||
+        code === "MISSING_INVITE" ||
+        code === "INVALID_INVITE" ||
+        code === "INVITE_DISABLED" ||
+        code === "INVITE_EXPIRED" ||
+        code === "INVITE_EXHAUSTED" ||
+        code === "AUTH_STORAGE_UNAVAILABLE" ||
+        problem?.status === 503
+      if (shouldSyncPolicy) {
+        const latest = await refreshRegistrationPolicy({ silent: true })
+        if (latest?.status === "ready" && latest.mode === "invite-only" && code === "MISSING_INVITE") {
+          setError("当前已切换为仅邀请注册，请填写有效邀请码后再提交。")
+          return
+        }
+        if (latest?.status === "ready" && latest.mode === "closed") {
+          setError("当前暂停新用户注册。已有账号仍可正常登录或找回密码。")
+          return
+        }
+      }
       setError(problem instanceof Error ? problem.message : "注册失败，请检查信息或邀请码。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
@@ -1985,7 +2145,8 @@ function AccountModal({
 
   async function handleSetUsername(event) {
     event.preventDefault()
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     const check = validateUsername(fillUsername)
     if (!check.ok) {
       setError(check.error)
@@ -1995,20 +2156,28 @@ function AccountModal({
     setError("")
     setFeedback("")
     try {
-      await authClient.setUsername(check.username)
+      await authClient.setUsername(check.username, { expectedAccountId: targetAccountId })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setFillUsername("")
-      await onRefreshSession?.()
+      await onRefreshSession?.(targetAccountId)
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setFeedback(`已设置固定用户名 @${check.username}，今后可使用该用户名或邮箱登录。`)
     } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setError(problem instanceof Error ? problem.message : "设置用户名失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
   async function handleUpdateNickname(event) {
     event.preventDefault()
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     const trimmed = editNickname.trim()
     if (!trimmed) {
       setError("昵称不能为空。")
@@ -2018,19 +2187,27 @@ function AccountModal({
     setError("")
     setFeedback("")
     try {
-      await authClient.updateProfile({ name: trimmed })
-      await onRefreshSession?.()
+      await authClient.updateProfile({ name: trimmed, expectedAccountId: targetAccountId })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
+      await onRefreshSession?.(targetAccountId)
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setFeedback("显示昵称已更新。")
     } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setError(problem instanceof Error ? problem.message : "更新昵称失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
   async function handleBindEmail(event) {
     event.preventDefault()
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     const check = validateOptionalEmail(bindEmailInput)
     if (!check.ok || !check.email) {
       setError(check.ok ? "请输入电子邮箱地址。" : check.error)
@@ -2044,36 +2221,70 @@ function AccountModal({
     setError("")
     setFeedback("")
     try {
-      await authClient.bindEmail({ email: check.email, currentPassword: bindEmailPassword })
+      await authClient.bindEmail({
+        email: check.email,
+        currentPassword: bindEmailPassword,
+        expectedAccountId: targetAccountId,
+      })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setBindEmailInput("")
       setBindEmailPassword("")
-      await onRefreshSession?.()
+      await onRefreshSession?.(targetAccountId)
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setFeedback(`验证邮件已发送到 ${check.email}，点击邮件中的链接即可完成绑定验证。`)
     } catch (problem) {
+      if (
+        problem?.code === "ACCOUNT_MISMATCH" ||
+        (problem?.status === 401 && problem?.code !== "INVALID_PASSWORD")
+      ) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
+      if (problem?.pendingEmailSaved) {
+        // Pending email WAS persisted on the server even though verification email delivery failed:
+        // sync live session state for this exact account so the UI immediately shows the saved address + resend/edit controls!
+        setBindEmailInput("")
+        setBindEmailPassword("")
+        await onRefreshSession?.(targetAccountId, {
+          fallbackPendingEmail: problem.pendingEmail || check.email,
+        })
+        if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
+      }
       setError(problem instanceof Error ? problem.message : "绑定邮箱失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
   async function handleResendPendingEmail() {
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     setBusy(true)
     setError("")
     setFeedback("")
     try {
-      await authClient.sendVerificationEmail(user?.pendingEmail || user?.email || "")
+      await authClient.sendVerificationEmail(user?.pendingEmail || user?.email || "", {
+        expectedAccountId: targetAccountId,
+      })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setFeedback("已重新发送验证邮件，请前往邮箱点击验证链接。")
     } catch (problem) {
+      if (problem?.code === "ACCOUNT_MISMATCH" || problem?.status === 401) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setError(problem instanceof Error ? problem.message : "重发验证邮件失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
   async function handleChangeEmail(event) {
     event.preventDefault()
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     const check = validateOptionalEmail(changeEmailNew)
     if (!check.ok || !check.email) {
       setError(check.ok ? "请输入新邮箱地址。" : check.error)
@@ -2083,20 +2294,34 @@ function AccountModal({
     setError("")
     setFeedback("")
     try {
-      await authClient.changeEmail({ currentPassword: changeEmailPassword, newEmail: check.email })
+      await authClient.changeEmail({
+        currentPassword: changeEmailPassword,
+        newEmail: check.email,
+        expectedAccountId: targetAccountId,
+      })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setChangeEmailPassword("")
       setChangeEmailNew("")
       setFeedback("换绑确认邮件已发送到原邮箱，请先在原邮箱确认后再前往新邮箱完成验证。")
     } catch (problem) {
+      if (
+        problem?.code === "ACCOUNT_MISMATCH" ||
+        (problem?.status === 401 && problem?.code !== "INVALID_PASSWORD")
+      ) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setError(problem instanceof Error ? problem.message : "发起换绑邮箱失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
   async function handleChangePassword(event) {
     event.preventDefault()
-    if (busy || isOfflineAccount) return
+    if (busy || isOfflineAccount || !user?.id) return
+    const targetAccountId = user.id
     if (changePwNew.length < PASSWORD_MIN_LENGTH) {
       setError(`新密码至少需要 ${PASSWORD_MIN_LENGTH} 位字符。`)
       return
@@ -2113,15 +2338,25 @@ function AccountModal({
         currentPassword: changePwCurrent,
         newPassword: changePwNew,
         revokeOtherSessions: true,
+        expectedAccountId: targetAccountId,
       })
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setChangePwCurrent("")
       setChangePwNew("")
       setChangePwConfirm("")
       setFeedback("登录密码已修改，其他设备会话已自动下线。")
     } catch (problem) {
+      if (
+        problem?.code === "ACCOUNT_MISMATCH" ||
+        (problem?.status === 401 && problem?.code !== "INVALID_PASSWORD")
+      ) {
+        onAuthMismatch?.(problem)
+        return
+      }
+      if (!modalMountedRef.current || activeModalUserIdRef.current !== targetAccountId) return
       setError(problem instanceof Error ? problem.message : "修改密码失败。")
     } finally {
-      setBusy(false)
+      if (modalMountedRef.current) setBusy(false)
     }
   }
 
@@ -2577,7 +2812,7 @@ function AccountModal({
             <span className="web-status-badge" data-tone="warm">
               <AlertTriangle size={13} aria-hidden="true"/>原账号登录会话已过期
             </span>
-            <strong>{formatAccountLabel(expiredAccountNotice)}</strong>
+            <strong>{formatExpiredAccountDetail(expiredAccountNotice)}</strong>
             <p>
               {expiredAccountNotice.pendingCount > 0
                 ? `该账号仍有 ${expiredAccountNotice.pendingCount} 条待补传实战已严格锁定保存在本机；仅重新登录原账号后自动补传，切换其他账号无法读取或提交。`
@@ -2589,7 +2824,7 @@ function AccountModal({
         <div className="web-status-card">
           <span className="web-status-badge" data-tone="warm">
             {authDisabled ? <CloudOff size={13} aria-hidden="true"/> : <ShieldCheck size={13} aria-hidden="true"/>}
-            {authDisabled ? "本机游客模式（云端认证未启用或离线）" : "本机游客模式（IndexedDB）"}
+            {authDisabled ? "本机游客模式（云端认证未启用或离线）" : "本机游客模式（保存在当前浏览器）"}
           </span>
           <strong>{guestSummaryText ? `本机已存 ${guestSummaryText}` : "无需登录即可完整分析、记笔记与记实战"}</strong>
           <p>
@@ -2601,7 +2836,18 @@ function AccountModal({
 
         <div className="web-tabs" role="group" aria-label="账号操作切换">
           <button type="button" aria-pressed={tab === "signin"} onClick={() => { setTab("signin"); setError(""); setFeedback("") }}>登录</button>
-          <button type="button" aria-pressed={tab === "signup"} onClick={() => { setTab("signup"); setError(""); setFeedback("") }}>注册</button>
+          <button
+            type="button"
+            aria-pressed={tab === "signup"}
+            onClick={() => {
+              setTab("signup")
+              setError("")
+              setFeedback("")
+              if (!authDisabled) void refreshRegistrationPolicy({ silent: false })
+            }}
+          >
+            注册
+          </button>
           <button type="button" aria-pressed={tab === "reset"} onClick={() => { setTab("reset"); setError(""); setFeedback("") }}>找回密码</button>
         </div>
 
@@ -2638,6 +2884,23 @@ function AccountModal({
               onChange={(event) => setLoginPassword(event.target.value)}
               placeholder="请输入登录密码"
             />
+            <div className="web-signin-recovery">
+              <button
+                type="button"
+                className="rally-link-button"
+                disabled={busy}
+                onClick={() => {
+                  setTab("reset")
+                  setError("")
+                  setFeedback("")
+                }}
+              >
+                忘记密码？前往找回密码
+              </button>
+              <p className="web-field-hint">
+                已绑定并验证邮箱可通过邮件重置密码；未绑定邮箱的账号暂无法自助找回，请联系管理员协助处理。
+              </p>
+            </div>
             <div className="web-actions">
               <button type="button" className="rally-button" disabled={busy} onClick={onClose}>继续游客使用</button>
               <button type="submit" className="rally-button primary" disabled={busy || !loginIdentifier.trim() || !loginPassword}>
@@ -2648,124 +2911,200 @@ function AccountModal({
         )}
 
         {tab === "signup" && (
-          <form className="web-form" onSubmit={handleSignUp}>
-            <label className="web-field">
-              <span>用户名 <small>固定唯一，2–24 位中英文、数字、_ 或 -</small></span>
-              <input
-                type="text"
-                name="username"
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                enterKeyHint="next"
-                required
-                disabled={busy}
-                value={signUpUsername}
-                onChange={(event) => setSignUpUsername(event.target.value)}
-                placeholder="例如：直拍小球友_01"
-                aria-invalid={signUpUsernameValidation && !signUpUsernameValidation.ok ? "true" : undefined}
-              />
-              {signUpUsernameValidation && !signUpUsernameValidation.ok ? (
-                <p className="web-field-error" role="alert">{signUpUsernameValidation.error}</p>
-              ) : (
-                <p className="web-field-hint">英文登录不区分大小写，注册后固定唯一；昵称默认与用户名相同，可在设置随时修改。</p>
-              )}
-            </label>
-
-            <PasswordField
-              label={<>密码 <small>至少 8 位</small></>}
-              toggleLabel="注册密码"
-              inputName="password"
-              autoComplete="new-password"
-              enterKeyHint="next"
-              required
-              minLength={PASSWORD_MIN_LENGTH}
-              disabled={busy}
-              value={signUpPassword}
-              onChange={(event) => setSignUpPassword(event.target.value)}
-              placeholder="设置登录密码"
-            />
-
-            <PasswordField
-              label="确认密码"
-              toggleLabel="确认密码"
-              inputName="confirmPassword"
-              autoComplete="new-password"
-              enterKeyHint="next"
-              required
-              minLength={PASSWORD_MIN_LENGTH}
-              disabled={busy}
-              value={signUpConfirmPassword}
-              onChange={(event) => setSignUpConfirmPassword(event.target.value)}
-              placeholder="再次输入密码以确认"
-              errorText={signUpPasswordMismatch ? "两次输入的密码不一致，请检查后重试。" : ""}
-            />
-
-            <label className="web-field">
-              <span>邀请码 <small>内测期间必填</small></span>
-              <input
-                type="text"
-                name="inviteCode"
-                autoComplete="off"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
-                enterKeyHint="next"
-                disabled={busy}
-                value={inviteCode}
-                onChange={(event) => setInviteCode(event.target.value)}
-                placeholder="输入 6 位邀请码（不区分大小写，兼容旧码）"
-              />
-            </label>
-
-            <label className="web-field">
-              <span>电子邮箱（选填） <small>用于验证与邮件找回密码</small></span>
-              <input
-                type="email"
-                name="email"
-                autoComplete="email"
-                enterKeyHint="done"
-                disabled={busy}
-                value={signUpEmail}
-                onChange={(event) => setSignUpEmail(event.target.value)}
-                placeholder="可留空，之后随时在设置中绑定"
-                aria-invalid={signUpEmailValidation && !signUpEmailValidation.ok ? "true" : undefined}
-              />
-              {signUpEmailValidation && !signUpEmailValidation.ok ? (
-                <p className="web-field-error" role="alert">{signUpEmailValidation.error}</p>
-              ) : (
-                <p className="web-field-hint">
-                  {signUpEmail.trim()
-                    ? "注册后会立即登录云端并发送验证邮件；验证前请使用用户名登录，验证通过后可用于邮箱登录与找回密码。"
-                    : "不填邮箱也可立即登录使用云端同步，但忘记密码时无法通过邮件自助找回。"}
+          authDisabled ? (
+            <div className="web-status-card" data-tone="danger">
+              <span className="web-status-badge" data-tone="warm">
+                <CloudOff size={13} aria-hidden="true"/>云端注册暂不可用
+              </span>
+              <p>当前未连接认证服务，暂无法注册新账号；您可继续使用本机游客模式并随时导出 JSON 备份。</p>
+              <div className="web-actions">
+                <button type="button" className="rally-button" onClick={onClose}>继续游客使用</button>
+              </div>
+            </div>
+          ) : regPolicy.status === "loading" ? (
+            <div className="web-status-card" role="status">
+              <span className="web-status-badge">
+                <RefreshCw size={13} aria-hidden="true"/>正在确认注册开放状态…
+              </span>
+              <p>正在向服务端核对当前是否开放注册，确认前暂不开放提交。已有账号可直接切换到「登录」或「找回密码」。</p>
+            </div>
+          ) : regPolicy.status === "unavailable" ? (
+            <div className="web-status-card" data-tone="danger" role="alert">
+              <span className="web-status-badge" data-tone="warm">
+                <AlertTriangle size={13} aria-hidden="true"/>暂时无法确认注册状态
+              </span>
+              <p>{regPolicy.error || "暂时无法确认当前注册状态，已暂停新用户注册，请稍后重试。已有账号仍可正常登录或找回密码。"}</p>
+              <div className="web-inline-actions">
+                <button
+                  type="button"
+                  className="rally-button primary"
+                  disabled={busy}
+                  onClick={() => void refreshRegistrationPolicy({ silent: false })}
+                >
+                  <RefreshCw size={14} aria-hidden="true"/>重新检测
+                </button>
+                <button
+                  type="button"
+                  className="rally-button"
+                  onClick={() => { setTab("signin"); setError(""); setFeedback("") }}
+                >
+                  前往登录
+                </button>
+              </div>
+            </div>
+          ) : regPolicy.mode === "closed" ? (
+            <div className="web-status-card" data-tone="danger" role="status">
+              <span className="web-status-badge" data-tone="warm">
+                <AlertTriangle size={13} aria-hidden="true"/>当前暂停新用户注册
+              </span>
+              <p>站点当前已关闭新用户注册，请稍后再试。已有账号仍可正常登录或找回密码。</p>
+              <div className="web-inline-actions">
+                <button
+                  type="button"
+                  className="rally-button"
+                  disabled={busy}
+                  onClick={() => void refreshRegistrationPolicy({ silent: false })}
+                >
+                  <RefreshCw size={14} aria-hidden="true"/>刷新状态
+                </button>
+                <button
+                  type="button"
+                  className="rally-button primary"
+                  onClick={() => { setTab("signin"); setError(""); setFeedback("") }}
+                >
+                  已有账号，去登录
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form className="web-form" onSubmit={handleSignUp}>
+              {regPolicy.mode === "open" && (
+                <p className="web-field-hint" data-testid="signup-open-hint">
+                  当前已开放注册，无需邀请码，注册后立即自动登录并开启云端同步。
                 </p>
               )}
-            </label>
+              <label className="web-field">
+                <span>用户名 <small>固定唯一，2–24 位中英文、数字、_ 或 -</small></span>
+                <input
+                  type="text"
+                  name="username"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
+                  required
+                  disabled={busy}
+                  value={signUpUsername}
+                  onChange={(event) => setSignUpUsername(event.target.value)}
+                  placeholder="例如：直拍小球友_01"
+                  aria-invalid={signUpUsernameValidation && !signUpUsernameValidation.ok ? "true" : undefined}
+                />
+                {signUpUsernameValidation && !signUpUsernameValidation.ok ? (
+                  <p className="web-field-error" role="alert">{signUpUsernameValidation.error}</p>
+                ) : (
+                  <p className="web-field-hint">英文登录不区分大小写，注册后固定唯一；昵称默认与用户名相同，可在设置随时修改。</p>
+                )}
+              </label>
 
-            <div className="web-actions">
-              <button type="button" className="rally-button" disabled={busy} onClick={onClose}>取消</button>
-              <button
-                type="submit"
-                className="rally-button primary"
-                disabled={
-                  busy ||
-                  !signUpUsernameValidation?.ok ||
-                  signUpPassword.length < PASSWORD_MIN_LENGTH ||
-                  signUpPassword !== signUpConfirmPassword ||
-                  Boolean(signUpEmailValidation && !signUpEmailValidation.ok)
-                }
-              >
-                {busy ? "正在注册并登录…" : "注册并登录"}
-              </button>
-            </div>
-          </form>
+              <PasswordField
+                label={<>密码 <small>至少 8 位</small></>}
+                toggleLabel="注册密码"
+                inputName="password"
+                autoComplete="new-password"
+                enterKeyHint="next"
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                disabled={busy}
+                value={signUpPassword}
+                onChange={(event) => setSignUpPassword(event.target.value)}
+                placeholder="设置登录密码"
+              />
+
+              <PasswordField
+                label="确认密码"
+                toggleLabel="确认密码"
+                inputName="confirmPassword"
+                autoComplete="new-password"
+                enterKeyHint="next"
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                disabled={busy}
+                value={signUpConfirmPassword}
+                onChange={(event) => setSignUpConfirmPassword(event.target.value)}
+                placeholder="再次输入密码以确认"
+                errorText={signUpPasswordMismatch ? "两次输入的密码不一致，请检查后重试。" : ""}
+              />
+
+              {regPolicy.mode === "invite-only" && (
+                <label className="web-field">
+                  <span>邀请码 <small>必填</small></span>
+                  <input
+                    type="text"
+                    name="inviteCode"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="next"
+                    required
+                    disabled={busy}
+                    value={inviteCode}
+                    onChange={(event) => setInviteCode(event.target.value)}
+                    placeholder="输入 6 位邀请码（不区分大小写，兼容旧码）"
+                  />
+                </label>
+              )}
+
+              <label className="web-field">
+                <span>电子邮箱（选填） <small>用于验证与邮件找回密码</small></span>
+                <input
+                  type="email"
+                  name="email"
+                  autoComplete="email"
+                  enterKeyHint="done"
+                  disabled={busy}
+                  value={signUpEmail}
+                  onChange={(event) => setSignUpEmail(event.target.value)}
+                  placeholder="可留空，之后随时在设置中绑定"
+                  aria-invalid={signUpEmailValidation && !signUpEmailValidation.ok ? "true" : undefined}
+                />
+                {signUpEmailValidation && !signUpEmailValidation.ok ? (
+                  <p className="web-field-error" role="alert">{signUpEmailValidation.error}</p>
+                ) : (
+                  <p className="web-field-hint">
+                    {signUpEmail.trim()
+                      ? "注册后会立即登录云端并发送验证邮件；验证前请使用用户名登录，验证通过后可用于邮箱登录与找回密码。"
+                      : "不填邮箱也可立即登录使用云端同步，但忘记密码时无法通过邮件自助找回。"}
+                  </p>
+                )}
+              </label>
+
+              <div className="web-actions">
+                <button type="button" className="rally-button" disabled={busy} onClick={onClose}>取消</button>
+                <button
+                  type="submit"
+                  className="rally-button primary"
+                  disabled={
+                    busy ||
+                    !signUpUsernameValidation?.ok ||
+                    signUpPassword.length < PASSWORD_MIN_LENGTH ||
+                    signUpPassword !== signUpConfirmPassword ||
+                    (regPolicy.mode === "invite-only" && !inviteCode.trim()) ||
+                    Boolean(signUpEmailValidation && !signUpEmailValidation.ok)
+                  }
+                >
+                  {busy ? "正在注册并登录…" : "注册并登录"}
+                </button>
+              </div>
+            </form>
+          )
         )}
 
         {tab === "reset" && (
           <div className="web-modal-body">
             <p className="web-divider-note">
-              仅已绑定并完成验证的邮箱支持通过邮件自助找回密码。未绑定或未验证邮箱的账号无法收到重置邮件。
+              仅已绑定并完成验证的邮箱支持通过邮件自助找回密码。未绑定或未验证邮箱的账号无法收到重置邮件，如需恢复请联系管理员协助处理。
             </p>
             <form className="web-form" onSubmit={handleRequestReset}>
               <label className="web-field">
@@ -2955,6 +3294,10 @@ export default function WebApp() {
         if (status === "success") {
           noticeBanner = "新邮箱绑定成功，其他设备会话已自动下线。"
           modalFeedback = noticeBanner
+        } else if (code === "EMAIL_CHANGE_CONFLICT") {
+          noticeBanner = "无法完成邮箱换绑，该新邮箱当前暂不可用。原绑定邮箱保持不变，请使用其他邮箱重新发起换绑。"
+          modalError = noticeBanner
+          openModal = true
         } else {
           noticeBanner = "换绑邮箱链接无效或已过期，请重新发起换绑。"
           modalError = noticeBanner
@@ -2974,9 +3317,32 @@ export default function WebApp() {
   const [logoutModalOpen, setLogoutModalOpen] = useState(false)
   const [migrationPrompt, setMigrationPrompt] = useState(null)
   const [accountDeletionState, setAccountDeletionState] = useState({ accountId: null, status: null })
-  const [banner, setBanner] = useState(() => urlAuthLanding.noticeBanner || "")
+  const [persistentAccountNotice, setPersistentAccountNotice] = useState(null)
+  const [banner, setBanner] = useState(() => {
+    if (!urlAuthLanding.noticeBanner) return null
+    const isError = Boolean(urlAuthLanding.modalError)
+    return {
+      text: urlAuthLanding.noticeBanner,
+      tone: isError ? "error" : "info",
+      persistent: isError,
+    }
+  })
+
+  const showBanner = useCallback((text, { tone = "info", persistent = false } = {}) => {
+    if (!text) {
+      setBanner(null)
+      return
+    }
+    setBanner({
+      text: String(text),
+      tone: tone === "error" ? "error" : "info",
+      persistent: Boolean(persistent || tone === "error"),
+    })
+  }, [])
 
   const activeUserIdRef = useRef(null)
+  const activeUserRef = useRef(null)
+  const newlyRegisteredAccountIdRef = useRef(null)
   const activeStorageRef = useRef(null)
   const sessionRequestSeq = useRef(0)
 
@@ -3072,6 +3438,7 @@ export default function WebApp() {
             },
           }
           activeUserIdRef.current = last.accountId
+          activeUserRef.current = offlineState.user
           setAuthState(offlineState)
           await refreshGuestSnapshot()
           return offlineState
@@ -3081,32 +3448,36 @@ export default function WebApp() {
         if (last && (last.active || last.expired) && isLastAccountSessionExpired(last)) {
           const pendingCount = await pauseAndCountExpiredAccount(last.accountId)
           if (seq !== sessionRequestSeq.current) return next
+          const notice = buildExpiredAccountNotice({
+            accountId: last.accountId,
+            primary: last,
+            fallback: activeUserRef.current,
+            pendingCount,
+          })
           if (last.active) {
             markAccountExpired(last.accountId)
-            setBanner(
+            showBanner(
               pendingCount > 0
-                ? `原账号（${formatAccountLabel(last)}）会话已过期，离线缓存已锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
-                : `原账号（${formatAccountLabel(last)}）会话已过期，离线缓存已锁定，请联网后重新登录。`,
+                ? `原账号（${formatExpiredAccountDetail(notice)}）会话已过期，离线缓存已锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+                : `原账号（${formatExpiredAccountDetail(notice)}）会话已过期，离线缓存已锁定，请联网后重新登录。`,
+              { tone: "error", persistent: true },
             )
           }
           if (last.active || pendingCount > 0) {
-            setExpiredAccountNotice({
-              accountId: last.accountId,
-              name: last.name,
-              username: last.username ?? "",
-              email: last.email,
-              pendingCount,
-            })
+            setExpiredAccountNotice(notice)
           }
         }
 
         activeUserIdRef.current = null
+        activeUserRef.current = null
+        newlyRegisteredAccountIdRef.current = null
         setMigrationPrompt(null)
         setSyncQueueModalOpen(false)
         setTrashModalOpen(false)
         setDeletionModalOpen(false)
         setLogoutModalOpen(false)
         setAccountDeletionState({ accountId: null, status: null })
+        setPersistentAccountNotice(null)
         setAuthState(next)
         await refreshGuestSnapshot()
         return next
@@ -3116,6 +3487,7 @@ export default function WebApp() {
         const nextUserId = next.user.id
         writeActiveAccount(next.user, next.session)
         activeUserIdRef.current = nextUserId
+        activeUserRef.current = next.user
         setExpiredAccountNotice(null)
         setAccountDeletionState({
           accountId: nextUserId,
@@ -3125,14 +3497,18 @@ export default function WebApp() {
 
         if (previousUserId !== null && previousUserId !== nextUserId) {
           activeStorageRef.current?.dispose?.()
+          newlyRegisteredAccountIdRef.current = null
           setMigrationPrompt(null)
           setSyncQueueModalOpen(false)
           setTrashModalOpen(false)
           setDeletionModalOpen(false)
           setLogoutModalOpen(false)
+          setPersistentAccountNotice(null)
           if (showSwitchNotice) {
-            setBanner("检测到账号已切换，已隔离原账号缓存与草稿并加载当前账号数据。")
+            showBanner("检测到账号已切换，已隔离原账号缓存与草稿并加载当前账号数据。")
           }
+        } else if (next.user?.emailVerified) {
+          setPersistentAccountNotice((prev) => (prev?.accountId === nextUserId ? null : prev))
         }
 
         const snapshot = await refreshGuestSnapshot()
@@ -3181,15 +3557,18 @@ export default function WebApp() {
           }
           if (seq !== sessionRequestSeq.current) return next
           activeUserIdRef.current = null
+          activeUserRef.current = null
+          newlyRegisteredAccountIdRef.current = null
           setMigrationPrompt(null)
           setSyncQueueModalOpen(false)
           setTrashModalOpen(false)
           setDeletionModalOpen(false)
           setLogoutModalOpen(false)
           setAccountDeletionState({ accountId: null, status: null })
+          setPersistentAccountNotice(null)
           setExpiredAccountNotice(null)
           setAuthState({ status: "guest", user: null, session: null })
-          setBanner("该账号已完成注销彻底清理，已清除本机残留缓存并切回游客模式。")
+          showBanner("该账号已完成注销彻底清理，已清除本机残留缓存并切回游客模式。", { tone: "error", persistent: true })
           await refreshGuestSnapshot()
           return { status: "guest", user: null, session: null }
         }
@@ -3202,26 +3581,32 @@ export default function WebApp() {
           if (seq !== sessionRequestSeq.current) return next
           markAccountExpired(preserveId)
           const preservedMeta = last?.accountId === preserveId ? last : null
-          setExpiredAccountNotice({
-            accountId: preserveId,
-            name: preservedMeta?.name ?? "",
-            email: preservedMeta?.email ?? "",
-            pendingCount,
-          })
-          setBanner(
+          setExpiredAccountNotice(
+            buildExpiredAccountNotice({
+              accountId: preserveId,
+              primary: preservedMeta,
+              fallback: activeUserRef.current,
+              pendingCount,
+            }),
+          )
+          showBanner(
             pendingCount > 0
               ? `检测到当前浏览器会话已切换或已失效，已安全锁定并完整保留原账号的 ${pendingCount} 条待补传实战与草稿，请重新登录原账号继续同步。`
               : "检测到当前浏览器会话已切换或已失效，已安全锁定并保留原账号本机数据，请重新登录原账号。",
+            { tone: "error", persistent: true },
           )
         }
 
         activeUserIdRef.current = null
+        activeUserRef.current = null
+        newlyRegisteredAccountIdRef.current = null
         setMigrationPrompt(null)
         setSyncQueueModalOpen(false)
         setTrashModalOpen(false)
         setDeletionModalOpen(false)
         setLogoutModalOpen(false)
         setAccountDeletionState({ accountId: null, status: null })
+        setPersistentAccountNotice(null)
         setAuthState({ status: "guest", user: null, session: null })
         await refreshGuestSnapshot()
         return { status: "guest", user: null, session: null }
@@ -3235,44 +3620,53 @@ export default function WebApp() {
         const pendingCount = await pauseAndCountExpiredAccount(expiredId)
         if (seq !== sessionRequestSeq.current) return next
 
+        const notice = buildExpiredAccountNotice({
+          accountId: expiredId,
+          primary: last?.accountId === expiredId ? last : null,
+          fallback: activeUserRef.current,
+          pendingCount,
+        })
+
         // Only surface expired notice if the user did not intentionally sign out.
         if (last?.accountId === expiredId && last.active) {
           markAccountExpired(expiredId)
-          setExpiredAccountNotice({
-            accountId: expiredId,
-            name: last.name,
-            email: last.email,
-            pendingCount,
-          })
-          setBanner(
+          setExpiredAccountNotice(notice)
+          showBanner(
             pendingCount > 0
-              ? `账号（${last.name || last.email}）会话已过期，${pendingCount} 条待补传实战已严格绑定原账号保留，仅原账号重登后可补传。`
-              : `账号（${last.name || last.email}）登录会话已过期，已安全切回游客模式并隔离原账号本地数据。`,
+              ? `账号（${formatExpiredAccountDetail(notice)}）会话已过期，${pendingCount} 条待补传实战已严格绑定原账号保留，仅原账号重登后可补传。`
+              : `账号（${formatExpiredAccountDetail(notice)}）登录会话已过期，已安全切回游客模式并隔离原账号本地数据。`,
+            { tone: "error", persistent: true },
           )
         } else if (last?.accountId === expiredId && last.expired && pendingCount > 0) {
-          setExpiredAccountNotice({
-            accountId: expiredId,
-            name: last.name,
-            email: last.email,
-            pendingCount,
-          })
+          setExpiredAccountNotice(notice)
+        } else if (previousUserId && (!last || last.accountId !== expiredId) && (pendingCount > 0 || activeUserRef.current?.id === expiredId)) {
+          setExpiredAccountNotice(notice)
+          showBanner(
+            pendingCount > 0
+              ? `账号（${formatExpiredAccountDetail(notice)}）会话已过期，${pendingCount} 条待补传实战已严格绑定原账号保留，仅原账号重登后可补传。`
+              : `账号（${formatExpiredAccountDetail(notice)}）登录会话已过期，已安全切回游客模式并隔离原账号本地数据。`,
+            { tone: "error", persistent: true },
+          )
         } else if (showSwitchNotice && previousUserId !== null) {
-          setBanner("登录会话已结束，已切回本机游客模式。")
+          showBanner("登录会话已结束，已切回本机游客模式。")
         }
       }
 
       activeUserIdRef.current = null
+      activeUserRef.current = null
+      newlyRegisteredAccountIdRef.current = null
       setMigrationPrompt(null)
       setSyncQueueModalOpen(false)
       setTrashModalOpen(false)
       setDeletionModalOpen(false)
       setLogoutModalOpen(false)
       setAccountDeletionState({ accountId: null, status: null })
+      setPersistentAccountNotice(null)
       setAuthState(next)
       await refreshGuestSnapshot()
       return next
     },
-    [authClient, pauseAndCountExpiredAccount, refreshGuestSnapshot],
+    [authClient, pauseAndCountExpiredAccount, refreshGuestSnapshot, showBanner],
   )
 
   useEffect(() => {
@@ -3304,6 +3698,7 @@ export default function WebApp() {
         setDeletionModalOpen(false)
         setMigrationPrompt(null)
         setAccountDeletionState({ accountId: null, status: null })
+        setPersistentAccountNotice(null)
       }
       if (event?.reason === "sign-out" && event?.previousAccountId) {
         clearLastAccount(event.previousAccountId)
@@ -3339,8 +3734,8 @@ export default function WebApp() {
   }, [guestStore, reconcileSession, refreshGuestSnapshot])
 
   useEffect(() => {
-    if (!banner) return
-    const timer = setTimeout(() => setBanner(""), 7000)
+    if (!banner || banner.persistent) return undefined
+    const timer = setTimeout(() => setBanner(null), 7000)
     return () => clearTimeout(timer)
   }, [banner])
 
@@ -3392,33 +3787,39 @@ export default function WebApp() {
       if (!expiredAccountId || activeUserIdRef.current !== expiredAccountId) return
       const seq = ++sessionRequestSeq.current
       const last = readLastAccount()
+      const fallbackUser = activeUserRef.current
       const pendingCount = await pauseAndCountExpiredAccount(expiredAccountId)
       if (seq !== sessionRequestSeq.current) return
       markAccountExpired(expiredAccountId)
       activeUserIdRef.current = null
+      activeUserRef.current = null
+      newlyRegisteredAccountIdRef.current = null
       setLogoutModalOpen(false)
       setSyncQueueModalOpen(false)
       setTrashModalOpen(false)
       setDeletionModalOpen(false)
       setMigrationPrompt(null)
       setAccountDeletionState({ accountId: null, status: null })
+      setPersistentAccountNotice(null)
       setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
       setAuthState({ status: "unavailable", user: null, session: null })
-      const displayName = last?.accountId === expiredAccountId ? (last.name || last.email) : ""
-      setExpiredAccountNotice({
+      const notice = buildExpiredAccountNotice({
         accountId: expiredAccountId,
-        name: last?.accountId === expiredAccountId ? last.name : "",
-        email: last?.accountId === expiredAccountId ? last.email : "",
+        primary: last?.accountId === expiredAccountId ? last : null,
+        fallback: fallbackUser,
         pendingCount,
       })
-      setBanner(
+      const displayName = formatExpiredAccountDetail(notice)
+      setExpiredAccountNotice(notice)
+      showBanner(
         pendingCount > 0
-          ? `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
-          : `原账号${displayName ? `（${displayName}）` : ""}会话已到期，离线缓存已自动锁定，请联网后重新登录。`,
+          ? `原账号（${displayName}）会话已到期，离线缓存已自动锁定；${pendingCount} 条待补传实战已安全保留，请联网后重新登录原账号。`
+          : `原账号（${displayName}）会话已到期，离线缓存已自动锁定，请联网后重新登录。`,
+        { tone: "error", persistent: true },
       )
       await refreshGuestSnapshot()
     },
-    [pauseAndCountExpiredAccount, refreshGuestSnapshot],
+    [pauseAndCountExpiredAccount, refreshGuestSnapshot, showBanner],
   )
 
   // Live expiry enforcement for pages that stay open offline past sessionExpiresAt!
@@ -3490,7 +3891,7 @@ export default function WebApp() {
     if (!offlineAccountStorage) return undefined
     offlineAccountStorage.setAuthMismatchHandler(handleAuthMismatch)
     offlineAccountStorage.setRoutineTrashedHandler((item) => {
-      setBanner(`套路「${item?.title || "未命名"}」已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。`)
+      showBanner(`套路「${item?.title || "未命名"}」已移入 30 天回收站，可在「账号 → 30 天回收站」中一键恢复。`)
     })
     const unsubscribeSync = offlineAccountStorage.subscribeSyncStatus((status) => {
       if (cancelled) return
@@ -3508,7 +3909,7 @@ export default function WebApp() {
         activeStorageRef.current = null
       }
     }
-  }, [offlineAccountStorage, handleAuthMismatch])
+  }, [offlineAccountStorage, handleAuthMismatch, showBanner])
 
   // Trigger automatic flush once online authenticated session is active (including after original account re-login).
   useEffect(() => {
@@ -3516,12 +3917,15 @@ export default function WebApp() {
     if (offlineAccountStorage.accountId !== authState.user.id) return
     void offlineAccountStorage.flushQueue({ manual: false, resumeAuthPaused: true }).then((result) => {
       if (result?.uploadedCount > 0) {
-        setBanner(`已自动补传 ${result.uploadedCount} 条离线实战记录（按实战 ID 去重）。`)
+        showBanner(`已自动补传 ${result.uploadedCount} 条离线实战记录（按实战 ID 去重）。`)
       } else if (result?.sourceDeletedCount > 0) {
-        setBanner("有离线实战对应的远端套路已删除，请点击顶部提示恢复另存或导出备份。")
+        showBanner("有离线实战对应的远端套路已删除，请点击顶部提示恢复另存或导出备份。", {
+          tone: "error",
+          persistent: true,
+        })
       }
     })
-  }, [authState, offlineAccountStorage])
+  }, [authState, offlineAccountStorage, showBanner])
 
   const activeDraftStore = useMemo(() => createWebDraftStorage(activeAccountId), [activeAccountId])
   const activeStartupPreference = useMemo(
@@ -3540,7 +3944,10 @@ export default function WebApp() {
     [user, authState.status, syncStatus],
   )
 
-  async function handleSignedIn(nextSession, { extraNotice = "" } = {}) {
+  async function handleSignedIn(
+    nextSession,
+    { extraNotice = "", persistentNotice = "", isNewAccount = false } = {},
+  ) {
     setStartupNotebookHandled(true)
     sessionRequestSeq.current += 1
     const previousUserId = activeUserIdRef.current
@@ -3551,11 +3958,18 @@ export default function WebApp() {
     writeActiveAccount(nextSession.user, nextSession.session)
     clearPendingServerSignOut()
     activeUserIdRef.current = nextUserId
+    activeUserRef.current = nextSession.user
+    newlyRegisteredAccountIdRef.current = isNewAccount ? nextUserId : null
     setExpiredAccountNotice(null)
     setAccountDeletionState({
       accountId: nextUserId,
       status: nextSession.accountDeletion?.status === "pending" ? nextSession.accountDeletion : null,
     })
+    setPersistentAccountNotice(
+      persistentNotice
+        ? { accountId: nextUserId, text: persistentNotice, actionLabel: "去账号设置" }
+        : null,
+    )
     setAuthState(nextSession)
     publishAuthScopeChange(nextUserId, { reason: "sign-in", previousAccountId: previousUserId })
     setAccountModalOpen(false)
@@ -3564,27 +3978,67 @@ export default function WebApp() {
     const noticeSuffix = extraNotice ? ` ${extraNotice}` : ""
     const snapshot = await refreshGuestSnapshot()
     if (snapshot?.hasGuestData && shouldPromptGuestMigration(nextUserId, snapshot)) {
-      setMigrationPrompt({ user: nextSession.user, snapshot })
-      if (extraNotice) setBanner(extraNotice)
+      setMigrationPrompt({ user: nextSession.user, snapshot, isNewAccount: Boolean(isNewAccount) })
+      if (extraNotice) showBanner(extraNotice)
     } else if (snapshot?.hasGuestData) {
-      setBanner(`已登录 ${displayLabel}。本机仍有游客副本，可在账号弹窗中随时迁入。${noticeSuffix}`)
+      showBanner(`已登录 ${displayLabel}。本机仍有游客副本，可在账号弹窗中随时迁入。${noticeSuffix}`)
     } else {
-      setBanner(`已登录 ${displayLabel}，云端同步与离线缓存已开启。${noticeSuffix}`)
+      showBanner(`已登录 ${displayLabel}，云端同步与离线缓存已开启。${noticeSuffix}`)
     }
   }
 
-  async function handleRefreshSession() {
-    const live = await authClient.getSession({ expectedAccountId: activeUserIdRef.current ?? undefined })
+  async function handleRefreshSession(expectedAccountId = null, { fallbackPendingEmail = "" } = {}) {
+    const targetId = expectedAccountId || activeUserIdRef.current || null
+    const live = await authClient.getSession({ expectedAccountId: targetId ?? undefined })
     if (live.status === "authenticated" && live.user?.id) {
+      if (targetId && live.user.id !== targetId) {
+        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+        return
+      }
+      if (activeUserIdRef.current && live.user.id !== activeUserIdRef.current) {
+        void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+        return
+      }
       writeActiveAccount(live.user, live.session)
+      activeUserRef.current = live.user
+      if (live.user.emailVerified) {
+        setPersistentAccountNotice((prev) => (prev?.accountId === live.user.id ? null : prev))
+      }
       setAuthState(live)
+      return
+    }
+    if (live.status === "guest" || live.status === "deleted") {
+      void reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
+      return
+    }
+    // Transient session refresh failure right after server confirmed pendingEmailSaved:
+    // update ONLY if still the exact same active account so UI matches persisted DB state.
+    if (fallbackPendingEmail && targetId && activeUserIdRef.current === targetId) {
+      setAuthState((prev) => {
+        if (prev?.user?.id !== targetId) return prev
+        const nextUser = { ...prev.user, pendingEmail: fallbackPendingEmail }
+        writeActiveAccount(nextUser, prev.session)
+        activeUserRef.current = nextUser
+        return { ...prev, user: nextUser }
+      })
     }
   }
 
-  async function handleLogoutSignedOutLocked({ accountId, name, email, pendingCount, message }) {
+  async function handleLogoutSignedOutLocked({
+    accountId,
+    name,
+    username,
+    email,
+    emailVerified,
+    pendingCount,
+    message,
+  }) {
     setStartupNotebookHandled(true)
     sessionRequestSeq.current += 1
+    const fallbackUser = activeUserRef.current
     activeUserIdRef.current = null
+    activeUserRef.current = null
+    newlyRegisteredAccountIdRef.current = null
     setLogoutModalOpen(false)
     setSyncQueueModalOpen(false)
     setTrashModalOpen(false)
@@ -3592,18 +4046,28 @@ export default function WebApp() {
     setMigrationPrompt(null)
     setAccountModalOpen(false)
     setAccountDeletionState({ accountId: null, status: null })
+    setPersistentAccountNotice(null)
     setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
     setAuthState({ status: "guest", user: null, session: null })
-    setExpiredAccountNotice({
-      accountId,
-      name: name ?? "",
-      email: email ?? "",
-      pendingCount: pendingCount ?? 0,
-    })
+    setExpiredAccountNotice(
+      buildExpiredAccountNotice({
+        accountId,
+        primary: {
+          accountId,
+          name: name ?? "",
+          username: username ?? "",
+          email: email ?? "",
+          emailVerified: Boolean(emailVerified),
+        },
+        fallback: fallbackUser,
+        pendingCount: pendingCount ?? 0,
+      }),
+    )
     await refreshGuestSnapshot()
-    setBanner(
+    showBanner(
       message ||
         "退出期间检测到本机新增变更，已保留全部本机数据并锁定原账号，请重新登录原账号。",
+      { tone: "error", persistent: true },
     )
   }
 
@@ -3617,17 +4081,20 @@ export default function WebApp() {
     setAccountModalOpen(false)
     setExpiredAccountNotice(null)
     setAccountDeletionState({ accountId: null, status: null })
+    setPersistentAccountNotice(null)
     setSyncStatusState({ accountId: null, status: EMPTY_SYNC_STATUS })
 
     if (result.accountSwitched) {
       // Another tab had already switched to a new account: reconcile cleanly to that new account without signing it out!
       await reconcileSession({ promptIfEligible: false, showSwitchNotice: true })
-      setBanner("已清理原账号本机缓存；检测到另一标签页已切换新账号，已保留新账号会话。")
+      showBanner("已清理原账号本机缓存；检测到另一标签页已切换新账号，已保留新账号会话。")
       return
     }
 
     sessionRequestSeq.current += 1
     activeUserIdRef.current = null
+    activeUserRef.current = null
+    newlyRegisteredAccountIdRef.current = null
     setAuthState({ status: "guest", user: null, session: null })
     await refreshGuestSnapshot()
 
@@ -3635,7 +4102,7 @@ export default function WebApp() {
     if (result.syncedCount > 0) parts.unshift(`已先同步 ${result.syncedCount} 条实战`)
     if (result.exported) parts.unshift(`已确认备份保存（${result.exported.routineCount} 条套路）`)
     if (result.pendingServerSignOut) parts.push("恢复联网后将自动核对并注销原账号服务端会话")
-    setBanner(`${parts.join("，")}，当前为本机游客模式。`)
+    showBanner(`${parts.join("，")}，当前为本机游客模式。`)
   }
 
   async function openManualMigration() {
@@ -3643,17 +4110,38 @@ export default function WebApp() {
     const snapshot = await refreshGuestSnapshot()
     setAccountModalOpen(false)
     if (!snapshot?.hasGuestData) {
-      setBanner("本机当前没有可迁入的游客数据。")
+      showBanner("本机当前没有可迁入的游客数据。")
       return
     }
-    setMigrationPrompt({ user, snapshot })
+    setMigrationPrompt({
+      user,
+      snapshot,
+      isNewAccount: newlyRegisteredAccountIdRef.current === user.id,
+    })
   }
 
   async function handleMigrationCompleted(result) {
+    const promptUserId = migrationPrompt?.user?.id ?? null
+    const isNewAccount = Boolean(
+      promptUserId &&
+        promptUserId === activeUserIdRef.current &&
+        (migrationPrompt?.isNewAccount || newlyRegisteredAccountIdRef.current === promptUserId),
+    )
+    if (isNewAccount && promptUserId) {
+      // Carry over guest 套路库实操教程 completion ONLY when guest genuinely completed it AND migration
+      // succeeded to this new account. Uses a lazy storage getter inside try/catch so blocked storage
+      // can NEVER disrupt an already-succeeded migration.
+      carryOverGuestTutorialCompletion({
+        targetAccountId: promptUserId,
+        migrationResult: result,
+        isNewAccount: true,
+        getStorage: () => window.localStorage,
+      })
+    }
     setMigrationPrompt(null)
     await refreshGuestSnapshot()
     if (result.skipped) {
-      setBanner("已跳过迁入，本机游客数据完整保留。")
+      showBanner("已跳过迁入，本机游客数据完整保留。")
       return
     }
     const parts = []
@@ -3685,17 +4173,17 @@ export default function WebApp() {
           : result.deletedCount > 0 || result.prefsCleared
             ? `已确认云端写入并清理 ${result.deletedCount} 条本机游客套路${result.prefsCleared ? "及游客偏好" : ""}。`
             : ""
-      setBanner(`${summaryPrefix}${detail}`)
+      showBanner(`${summaryPrefix}${detail}`)
       return
     }
-    setBanner(`${summaryPrefix}已保留本机游客副本。`)
+    showBanner(`${summaryPrefix}已保留本机游客副本。`)
   }
 
   function handleMigrationSnapshotChanged(latestSnapshot) {
     setGuestSnapshot(latestSnapshot)
     if (!latestSnapshot?.hasGuestData) {
       setMigrationPrompt(null)
-      setBanner("本机游客数据已为空，无需迁入。")
+      showBanner("本机游客数据已为空，无需迁入。")
       return
     }
     setMigrationPrompt((prev) => (prev ? { ...prev, snapshot: latestSnapshot } : null))
@@ -3719,7 +4207,7 @@ export default function WebApp() {
       data-attention={hasAttentionQueue ? "true" : undefined}
       aria-label={
         user
-          ? `账号：${user.name || user.email}${isOfflineAccount ? "（离线缓存）" : ""}${hasPendingQueue ? `，${syncStatus.totalCount} 条实战待同步` : ""}，点击管理同步`
+          ? `账号：${formatAccountLabel(user)}${isOfflineAccount ? "（离线缓存）" : ""}${hasPendingQueue ? `，${syncStatus.totalCount} 条实战待同步` : ""}，点击管理同步`
           : expiredAccountNotice
             ? "原账号会话已过期，点击重新登录"
             : "当前游客模式，点击登录或注册"
@@ -3791,6 +4279,32 @@ export default function WebApp() {
 
   return (
     <div className="web-shell">
+      {user && persistentAccountNotice && persistentAccountNotice.accountId === user.id && (
+        <div
+          className="web-sync-strip web-persistent-alert"
+          data-tone="danger"
+          data-persistent="true"
+          data-testid="web-persistent-account-notice"
+          role="alert"
+        >
+          <span>{persistentAccountNotice.text}</span>
+          <div className="web-strip-actions">
+            {persistentAccountNotice.actionLabel && (
+              <button type="button" onClick={() => setAccountModalOpen(true)}>
+                {persistentAccountNotice.actionLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="关闭重要提示"
+              onClick={() => setPersistentAccountNotice(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
+
       {user && activeAccountDeletion?.status === "pending" && (
         <div className="web-sync-strip" data-tone="danger" role="status">
           <span>
@@ -3822,7 +4336,7 @@ export default function WebApp() {
       {!user && expiredAccountNotice && (
         <div className="web-sync-strip" data-tone="danger" role="status">
           <span>
-            原账号（{expiredAccountNotice.name || expiredAccountNotice.email}）会话已过期
+            原账号（{formatExpiredAccountDetail(expiredAccountNotice)}）会话已过期
             {expiredAccountNotice.pendingCount > 0
               ? ` · ${expiredAccountNotice.pendingCount} 条待传实战已锁定保留`
               : ""}
@@ -3881,6 +4395,7 @@ export default function WebApp() {
           onClose={() => setAccountModalOpen(false)}
           onSignedIn={handleSignedIn}
           onRefreshSession={handleRefreshSession}
+          onAuthMismatch={handleAuthMismatch}
           onRequestLogout={() => {
             setAccountModalOpen(false)
             setLogoutModalOpen(true)
@@ -3908,7 +4423,7 @@ export default function WebApp() {
           offlineStorage={offlineAccountStorage}
           isOffline={isOfflineAccount}
           onClose={() => setTrashModalOpen(false)}
-          onBanner={setBanner}
+          onBanner={showBanner}
           onAuthMismatch={handleAuthMismatch}
         />
       )}
@@ -3927,7 +4442,7 @@ export default function WebApp() {
               status: next?.status === "pending" ? next : null,
             })
           }
-          onBanner={setBanner}
+          onBanner={showBanner}
           onAuthMismatch={handleAuthMismatch}
         />
       )}
@@ -3939,7 +4454,7 @@ export default function WebApp() {
           offlineStorage={offlineAccountStorage}
           isOffline={isOfflineAccount}
           onClose={() => setSyncQueueModalOpen(false)}
-          onBanner={setBanner}
+          onBanner={showBanner}
         />
       )}
 
@@ -3975,9 +4490,16 @@ export default function WebApp() {
       )}
 
       {banner && (
-        <div className="web-banner" role="status">
-          <span>{banner}</span>
-          <button type="button" onClick={() => setBanner("")}>知道了</button>
+        <div
+          className="web-banner"
+          data-tone={banner.tone}
+          data-persistent={banner.persistent ? "true" : undefined}
+          role={banner.tone === "error" ? "alert" : "status"}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)}>
+            {banner.tone === "error" ? "关闭" : "知道了"}
+          </button>
         </div>
       )}
     </div>

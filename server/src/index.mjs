@@ -95,6 +95,22 @@ export function startServer(options = {}) {
       options.mailTimeoutMs !== undefined ? String(options.mailTimeoutMs) : process.env.MAIL_TIMEOUT_MS,
     MAIL_MAX_RETRIES:
       options.mailMaxRetries !== undefined ? String(options.mailMaxRetries) : process.env.MAIL_MAX_RETRIES,
+    RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS:
+      options.signUpRateLimitIpWindowSeconds !== undefined
+        ? String(options.signUpRateLimitIpWindowSeconds)
+        : process.env.RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS,
+    RATE_LIMIT_SIGNUP_IP_MAX:
+      options.signUpRateLimitIpMax !== undefined
+        ? String(options.signUpRateLimitIpMax)
+        : process.env.RATE_LIMIT_SIGNUP_IP_MAX,
+    RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS:
+      options.signUpRateLimitGlobalWindowSeconds !== undefined
+        ? String(options.signUpRateLimitGlobalWindowSeconds)
+        : process.env.RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS,
+    RATE_LIMIT_SIGNUP_GLOBAL_MAX:
+      options.signUpRateLimitGlobalMax !== undefined
+        ? String(options.signUpRateLimitGlobalMax)
+        : process.env.RATE_LIMIT_SIGNUP_GLOBAL_MAX,
     BACKUP_STATUS_PATH: options.backupStatusPath ?? process.env.BACKUP_STATUS_PATH,
     BACKUP_DIR: options.backupDir ?? process.env.BACKUP_DIR,
   }

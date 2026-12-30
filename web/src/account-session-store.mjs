@@ -163,6 +163,67 @@ export function clearPendingServerSignOut(expectedAccountId = null, storage = gl
   return safeWriteJson(storage, PENDING_SIGNOUT_KEY, null)
 }
 
+function pickIdentityField(accountId, primary, fallback, field) {
+  const fromPrimary =
+    primary && (primary.accountId === accountId || primary.id === accountId) && typeof primary[field] === "string"
+      ? primary[field].trim()
+      : ""
+  if (fromPrimary) return fromPrimary
+  const fromFallback =
+    fallback && (fallback.accountId === accountId || fallback.id === accountId) && typeof fallback[field] === "string"
+      ? fallback[field].trim()
+      : ""
+  return fromFallback
+}
+
+export function buildExpiredAccountNotice({
+  accountId,
+  primary = null,
+  fallback = null,
+  pendingCount = 0,
+} = {}) {
+  const normalizedId = typeof accountId === "string" ? accountId.trim() : ""
+  if (!normalizedId) return null
+  const name = pickIdentityField(normalizedId, primary, fallback, "name")
+  const username = pickIdentityField(normalizedId, primary, fallback, "username")
+  const email = pickIdentityField(normalizedId, primary, fallback, "email")
+  const primaryMatch = primary && (primary.accountId === normalizedId || primary.id === normalizedId)
+  const fallbackMatch = fallback && (fallback.accountId === normalizedId || fallback.id === normalizedId)
+  const emailVerified = Boolean(
+    (primaryMatch && primary.emailVerified) || (fallbackMatch && fallback.emailVerified),
+  )
+  return {
+    accountId: normalizedId,
+    name,
+    username,
+    email,
+    emailVerified,
+    pendingCount: Number.isFinite(pendingCount) && pendingCount > 0 ? Math.trunc(pendingCount) : 0,
+  }
+}
+
+export function resolveReloginIdentifier(notice) {
+  if (!notice || typeof notice !== "object") return ""
+  const username = typeof notice.username === "string" ? notice.username.trim() : ""
+  if (username) return username
+  const email = typeof notice.email === "string" ? notice.email.trim() : ""
+  if (email) return email
+  return ""
+}
+
+export function formatExpiredAccountDetail(notice) {
+  if (!notice || typeof notice !== "object") return "原账号"
+  const name = typeof notice.name === "string" ? notice.name.trim() : ""
+  const username = typeof notice.username === "string" ? notice.username.trim() : ""
+  const email = typeof notice.email === "string" ? notice.email.trim() : ""
+  if (name && username && name !== username && name !== `@${username}`) {
+    return `${name}（@${username}）`
+  }
+  if (username) return `@${username}`
+  if (name && email && name !== email) return `${name}（${email}）`
+  return name || email || "原账号"
+}
+
 /**
  * Safely reconcile a deferred offline sign-out when connectivity returns.
  * - First checks live server session via getSession().

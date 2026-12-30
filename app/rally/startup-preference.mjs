@@ -1,6 +1,7 @@
 export const DEFAULT_NOTEBOOK_KEY_PREFIX = 'tt-tactics:default-notebook:v1'
 export const VIEW_MODE_KEY_PREFIX = 'tt-tactics:view-mode:v1'
 export const TOUR_SEEN_KEY_PREFIX = 'tt-tactics:tour-seen:v1'
+export const TOUR_COMPLETED_KEY_PREFIX = 'tt-tactics:tour-completed:v1'
 export const LIBRARY_SESSION_KEY_PREFIX = 'tt-tactics:library-session:v1'
 
 const PRIORITY_QUERY_PARAMS = new Set([
@@ -81,6 +82,12 @@ export function tourSeenStorageKey(scope, channel) {
   const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
   const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim() : 'default'
   return `${TOUR_SEEN_KEY_PREFIX}:${normalized}:${cleanChannel}`
+}
+
+export function tourCompletedStorageKey(scope, channel) {
+  const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'default'
+  const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim() : 'default'
+  return `${TOUR_COMPLETED_KEY_PREFIX}:${normalized}:${cleanChannel}`
 }
 
 export function librarySessionStorageKey(scope) {
@@ -208,6 +215,46 @@ export function createTourSeenPreference(getStorage, getScope, channel) {
 
   function write(seen) {
     const target = Boolean(seen)
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+        return { ok: false, value: read() }
+      }
+      const storageKey = key()
+      if (target) storage.setItem(storageKey, '1')
+      else storage.removeItem(storageKey)
+      return { ok: true, value: target }
+    } catch {
+      return { ok: false, value: read() }
+    }
+  }
+
+  return { key, read, write }
+}
+
+/**
+ * Device-local persistence for genuine tutorial completion flags (distinct from "seen/skipped"),
+ * isolated per entry, path, guest, account, and channel.
+ * Historical records that only have `tour-seen` return `false` here so skipped/unknown tours
+ * are never misidentified as completed.
+ */
+export function createTourCompletedPreference(getStorage, getScope, channel) {
+  function key() {
+    return tourCompletedStorageKey(resolveScopeValue(getScope), channel)
+  }
+
+  function read() {
+    try {
+      const storage = resolveStorage(getStorage)
+      if (!storage || typeof storage.getItem !== 'function') return false
+      return storage.getItem(key()) === '1'
+    } catch {
+      return false
+    }
+  }
+
+  function write(completed) {
+    const target = Boolean(completed)
     try {
       const storage = resolveStorage(getStorage)
       if (!storage || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {

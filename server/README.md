@@ -17,20 +17,21 @@
   - 硬化 Host/Origin 校验（兼容回环 `GET /api/health` 与浏览器同源 `GET`）、回环代理信任（`TRUST_PROXY=loopback` + 右侧/真实 IP 防伪限流 + 按邮箱二次限流）、HTTPS `__Secure-tt_admin_session` 管理员 Cookie 防降级、同源跳转防开放重定向、统一安全响应头与异常脱敏。
 - **Resend 免费套餐服务端适配与中文手机模板（第 9 批新增）**：
   - 增量迁移 `drizzle/0004_mail_delivery_and_quotas.sql` 新增 `mail_quota_counters` 与 `mail_delivery_log`（仅存 HMAC 摘要与去重键，零明文邮箱/令牌/链接）。
-  - `src/resend-mailer.mjs` + `src/email-templates.mjs` 零新增 npm 依赖对接 Resend API，覆盖注册验证、重发验证、密码重置、两步换绑邮箱与全部安全提醒；中文手机响应式模板支持 `MAIL_BRAND_NAME` / `MAIL_SITE_URL` 配置与严格 HTML 转义；支持超时控制、有限重试、`Idempotency-Key` 幂等去重、SQLite 持久日/月保守限额保护（默认 `90/2700`）、限频与故障可恢复且零密钥/令牌泄露；并确保全部邮件链接点击后在独立站前端（`web/`）直接可用。
+  - `src/resend-mailer.mjs` + `src/email-templates.mjs` 零新增 npm 依赖对接 Resend API，覆盖注册验证、重发验证、密码重置、两步换绑邮箱与全部安全提醒；中文手机响应式模板支持 `MAIL_BRAND_NAME` / `MAIL_SITE_URL` 配置与严格 HTML 转义；支持超时控制、有限重试、`Idempotency-Key` 幂等去重、SQLite 持久日/月保守限额保护（默认 `90/2700`）、限频与故障可恢复且零密钥/令牌泄露；并对崩溃重启或超时遗留的 `pending` 预留计数（`reserved_count`）及孤儿差额执行按原 UTC 日/月桶的 CAS 保守对账（转记 `uncertain` 并计入已发，不简单释放导致超发或同键重发，迟到回调不误扣并发在途预留），保留真实限制与可观测性；并确保全部邮件链接点击后在独立站前端（`web/`）直接可用。
 - **增量持久化迁移（兼容第 2 批既有库）**：
   - 在不改写 `drizzle/0000_initial_sync.sql` 的前提下新增增量迁移 `drizzle/0001_auth_and_security.sql`，补充 Better Auth 核心表（`user`、`session`、`account`、`verification`）及安全表（`invite_codes`、`invite_redemptions`、`consumed_tokens`、`admin_mfa`、`admin_recovery_codes`、`admin_sessions`、`security_events`）。
   - `session.token`、`verification.identifier`、`invite_codes.code_hash`、`admin_recovery_codes.code_hash`、`admin_sessions.token_hash`、`consumed_tokens.token_hash` 均以单向摘要/HMAC 落库；管理员 TOTP 密钥以 AES-256-GCM 加密存储（`admin_mfa.secret_enc`），数据库与日志均不保存明文敏感链接、验证码或令牌。
 - **用户名注册、选填邮箱与认证安全（B 批扩展）**：
   - 通过 Better Auth 自定义扩展插件（`src/username-auth-plugin.mjs`）复用 Better Auth 密码哈希、会话 Cookie、数据库钩子与既有安全防护，提供 `POST /api/auth/sign-up/username`、`POST /api/auth/sign-in/identifier`、`POST /api/auth/set-username` 与 `POST /api/auth/bind-email`，零虚构邮箱。
   - 前后端共用 `lib/auth/username.mjs` 校验与规范化规则：固定唯一用户名，支持中文、英文字母、数字、`_` 和 `-`，2–24 码点，首尾 `trim`，禁止内部空格/表情/`@` 及官方保留名（`admin`、`管理员`、`官方客服` 等）；英文登录与判重不区分大小写，并由 SQLite `UNIQUE` 索引（`user_username_normalized_unique`）保证并发唯一。显示昵称（`name`）独立可重复可修改，默认等于用户名。
-  - 无邮箱或选填邮箱注册均自动登录并立即可用云端同步；保留真实 `emailVerified` 状态，未验证邮箱存于 `pending_email`（防未验证邮箱抢绑/接管；已登录态在设置调用 `POST /api/auth/bind-email` 须验证当前密码并受按账号与目标邮箱双维度限流），仅已验证邮箱支持邮件自助找回密码。验证链接单用、限时并受停用/注销防护；完成验证后同账号其他旧验证链接立即失效且不签发新会话；点击有效验证链接后在打开链接浏览器安全建立会话（跨设备自动登录、同账号保持会话、不同在登账号不覆盖原会话且提示切换、绝不绕过管理员 TOTP）。
+  - 无邮箱或选填邮箱注册均自动登录并立即可用云端同步；保留真实 `emailVerified` 状态，未验证邮箱存于 `pending_email`（防未验证邮箱抢绑/接管；已登录态在设置调用 `POST /api/auth/bind-email` 须验证当前密码、受按账号与目标邮箱双维度限流及 `X-TT-Expected-Account` 会话隔离保护；若 `pending_email` 已落库但发信失败，保留待验证地址并返回 `pendingEmailSaved: true` 供前端同步展示并支持重发或修改），仅已验证邮箱支持邮件自助找回密码。验证链接单用、限时并受停用/注销防护；完成验证后同账号其他旧验证链接立即失效且不签发新会话；点击有效验证链接后在打开链接浏览器安全建立会话（跨设备自动登录、同账号保持会话、不同在登账号不覆盖原会话且提示切换、绝不绕过管理员 TOTP）。
+  - 提供公开最小只读接口 `GET /api/auth/registration-policy`（强制 `no-store`，仅返回 `{ mode }`，数据库异常时 `503` 失败关闭），供独立站前端按当前模式联动注册表单，服务端在 `POST /api/auth/sign-up/username` 始终执行最终裁决（含关闭注册竞态统一返回 `403 REGISTRATION_CLOSED`）。
   - 旧邮箱账号（含历史未验证邮箱账号）照常登录并在设置中一次性补填固定用户名，保留全部套路、笔记、实战与偏好关联；已有 `user.email` 属于受保护的既有登录标识，在注册选填、绑定与验证完成时均检出占用并返回 `409 EMAIL_ALREADY_IN_USE`（提示使用原账号登录，绝不清空、自动转移或合并其他账号的原有 `user.email` 或不同待验证地址）；新账号的 `pending_email` 仍不独占，保持防抢绑。新注册入口统一收口至 `POST /api/auth/sign-up/username`（用户名必填、选填邮箱进入 `pending_email` 待验证，生产默认 `invite-only` 受邀请码门禁保护并兼容 `open` / `closed` 注册模式），旧 `POST /api/auth/sign-up/email` 仅邮箱直注入口已关闭（返回 `400 EMAIL_SIGNUP_DISABLED`）；登录限流按账号内部稳定 `user.id` 聚合，用户名/邮箱/大小写别名无法绕过限流；无邮箱账号支持通过用户名确认发起注销。
   - 增量迁移 `drizzle/0005_username_and_optional_email.sql`（通过受控表重建使 `user.email` 可空并新增 `username`、`username_normalized`、`pending_email`；`src/db/client.mjs` 在迁移期间临时关闭外键级联并在迁移后立即执行 `PRAGMA foreign_key_check`）。升级前须先执行 `backup-cron.sh` 热备；如需回退至 `0005` 之前的版本，须停止服务并恢复升级前一致性热备（严禁覆盖独立撤销账本 `revocation-ledger.sqlite`）。
 - **邀请制注册与账号安全**：
   - 默认邀请制注册（`AUTH_REGISTRATION_MODE=invite-only`），支持 6 位邀请码（不区分大小写）与旧码、限次、限时、即时停用与 SQLite `BEGIN IMMEDIATE` 原子并发扣减；允许不同账号使用重复昵称。
   - 密码重置采用短时单用令牌（仅已验证邮箱可发起），重置成功后立即撤销该账号全部普通会话与管理员会话并发送安全提醒；旧版 `GET /api/auth/reset-password/*` 跳转入口对非法百分号编码或畸形令牌统一做受控 `400 INVALID_TOKEN` 拦截。
-  - 换绑邮箱须先校验当前密码，再经「原邮箱确认 → 新邮箱验证」两步完成，完成后撤销其他设备与管理员会话并向新旧邮箱同时发送安全提醒。
+  - 换绑邮箱须先校验当前密码，再经「原邮箱确认 → 新邮箱验证」两步完成，完成后撤销其他设备与管理员会话并向新旧邮箱同时发送安全提醒；若第二步提交时目标邮箱被并发占用触发唯一约束冲突，统一映射为 `409 EMAIL_CHANGE_CONFLICT` 可恢复业务提示且不泄露目标归属或数据库细节，原绑定邮箱与会话保持不变。
   - 异常安全提醒覆盖新设备/新环境登录、30 分钟滑动时间窗内连续登录失败（达 3 次告警、登录成功即时重置、过期记录自动清理，同时保持登录速率限制）、密码修改/重置、换绑邮箱与管理员二次验证异常/恢复码消费（仅向已验证邮箱发送）；本地模拟邮件仅驻留内存供测试或封闭模拟读取，无任何公开取信 HTTP 端点。
 - **多设备 30 天滑动会话**：
   - 普通用户会话默认 30 天有效期、按 1 天滑动窗口续期，并在业务接口请求中同步回传刷新 Cookie。
@@ -40,8 +41,8 @@
   - 管理员须先完成密码校验 + `otpauth` TOTP 初始化与确认（`POST /api/admin/mfa/setup`、`POST /api/admin/mfa/confirm`），之后通过 TOTP（带时间步防重放）或一次性并发安全恢复码（`POST /api/admin/session/verify`）换取短管理会话 Cookie（默认 15 分钟，`HttpOnly` + `SameSite=Strict` + `Path=/api/admin`，绑定当前父 Better Auth 会话，父会话撤销即级联失效）。
   - 增量迁移 `drizzle/0003_admin_panel_and_metrics.sql` 在不改写 `0000`/`0001`/`0002` 的前提下新增 `account_controls`、`site_settings`、`daily_active_users`、`feature_usage_daily` 与 `admin_audit_logs` 表。
   - 新增并统一门禁保护 `GET /api/admin/overview`、`GET /api/admin/users`、`POST /api/admin/users/:userId/disable`、`POST /api/admin/users/:userId/enable`、`GET /api/admin/invites`、`POST /api/admin/invites`、`POST /api/admin/invites/:inviteId/disable`、`GET /api/admin/settings`、`PUT /api/admin/settings/registration`；全部 `/api/admin/*` 响应强制 `Cache-Control: private, no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`X-Robots-Tag: noindex, nofollow, noarchive` 与同源/防跨站校验。
-  - 账号停用立即撤销目标账号全部普通会话与管理会话，并写入独立持久撤销账本（`ACCOUNT_DISABLED` / `ACCOUNT_ENABLED`）防止热备回滚复活（永久注销墓碑始终优先，停用前旧会话在恢复启用后仍不可复活；禁止管理员自停）；邀请码创建明文仅返回一次、库中仅存 HMAC 摘要；注册三模式（`open` / `invite-only` / `closed`）实时生效并持久化。
-  - 账号列表与邀请码列表均支持 `limit` / `offset` 完整翻页；`/api/admin/users` 按严格白名单仅返回账号状态、脱敏邮箱与在线会话数（不查询也不返回逐人套路数或复盘数），日/周/月活、注册量、功能次数与套路/复盘总量仅在 `/api/admin/overview` 全站汇总输出；注册模式与账号停用状态读取遇数据库异常时强制失败关闭（`503 AUTH_STORAGE_UNAVAILABLE`），正常无设置记录时沿用初始配置；实时性能（无样本为 `null`）与如实反映真实/未知状态的最近备份信息不暴露宿主机绝对路径；严禁返回私人业务正文或提供代登接口（相关探针均返回 `404`）。
+  - 账号停用立即撤销目标账号全部普通会话与管理会话，并写入独立持久撤销账本（`ACCOUNT_DISABLED` / `ACCOUNT_ENABLED`）防止热备回滚复活（永久注销墓碑始终优先，停用前旧会话在恢复启用后仍不可复活；禁止管理员自停；启停提交成功后安全通知邮件失败不会掩盖已提交结果，保留管理响应头并返回脱敏通知状态）；邀请码创建明文仅返回一次、库中仅存 HMAC 摘要；注册三模式（`open` / `invite-only` / `closed`）实时生效并持久化。
+  - 账号列表与邀请码列表均支持 `limit` / `offset` 完整翻页；`/api/admin/users` 分离账号状态（`active` / `disabled` / `pending_deletion`）与邮箱状态（`verified` / `pending` / `unbound`，含 `pendingEmailMasked` 与待验证邮箱检索），按严格白名单仅返回账号状态、脱敏邮箱与在线会话数（不查询也不返回逐人套路数或复盘数），日/周/月活、注册量、功能次数、套路/复盘总量与真实邮件日/月发信额度（含已用、预留、上限与 `mock`/读取异常不可用态）仅在 `/api/admin/overview` 全站汇总输出；注册模式与账号停用状态读取遇数据库异常时强制失败关闭（`503 AUTH_STORAGE_UNAVAILABLE`），正常无设置记录时沿用初始配置；实时性能（无样本为 `null`）与如实反映真实/未知状态的最近备份信息不暴露宿主机绝对路径；严禁返回私人业务正文或提供代登接口（相关探针均返回 `404`）。
 - **第 6 批 30 天回收站、7 天注销冷静期与独立持久撤销账本**：
   - 增量迁移 `drizzle/0002_trash_and_account_deletion.sql` 在不改写 `0000`/`0001` 的前提下为 `routines` 增加 `deleted_at`/`purge_after` 与索引，并新增 `account_deletions` 与 `ledger_sync_state` 表。
   - `DELETE /api/routines`（保持双版本校验与返回形态）将套路软删除至 30 天回收站；新增 `GET /api/routines/trash`、`POST /api/routines/trash/restore`、`DELETE /api/routines/trash`（双版本彻底删除）、`POST /api/routines/trash/empty`，严格按账号隔离且绝不影响在用套路；满 30 天即精确拒绝恢复（`410 TRASH_ITEM_EXPIRED`）并由启动与定时维护任务自动清理。
@@ -55,7 +56,8 @@
   - `scripts/verify-restore.mjs`（`npm run verify:restore`）覆盖热备回滚后注销账号、停用账号（含重新启用后旧会话）、普通单设备撤销与普通登出会话、旧密码与一次性恢复码全部零复活，以及缺失/篡改账本阻断启动、重复重放 100% 幂等与失败热备覆盖旧成功文件展示。
   - `Dockerfile` 与 `Dockerfile.dockerignore` 以非 root `node` 用户运行，默认仅监听 `127.0.0.1:3001`，配合 `deploy/docker-compose.yml` 与 `deploy/caddy/` 实现仅回环同源部署；服务入口（`src/index.mjs`）、独立迁移（`scripts/migrate.mjs`）及热备入口（`scripts/run-backup.mjs` / `deploy/scripts/backup-cron.sh`）在启动早期仅收紧 `umask` 至至少 `0027`（不放宽已有更严格权限如 `0077`），确保新建主库/账本/WAL/SHM/备份/清单/状态/告警文件不宽于 `0640`（历史旧文件不自动递归改权，须人工核验后按需对具体文件 `chmod o-rwx` 收紧）。
 - **同源校验与敏感请求限流**：
-  - 所有写请求强制同源（`Origin` / `Referer` / `Sec-Fetch-Site`）校验，敏感认证与管理员 MFA 接口均启用速率限制（超限返回 `429` 与 `Retry-After`）。
+  - 所有写请求强制同源（`Origin` / `Referer` / `Sec-Fetch-Site`）校验，敏感认证与管理员 MFA 接口均启用速率限制（超限返回 `429`、`Retry-After` 与精确中文等待时长提示）。
+  - 注册限流采用双层可配置保护：单网络出口（IP）默认 `15 分钟 30 次`（兼顾球馆/校园/共享 Wi-Fi 等多用户共用出口），并另设全站总上限保护默认 `15 分钟 180 次`（按单机 SQLite 单写实例、密码哈希 CPU 开销与邮件免费额度上限选取的保守可配置技术阈值，**不等同于生产实测容量**，可按目标主机规格通过环境变量调整），同时保留邀请码猜测失败限流与选填邮箱目标限流。
 
 ## 本地运行、封闭模拟与测试
 
@@ -104,6 +106,10 @@ npm run verify:restore
 | `MAIL_TIMEOUT_MS` | `8000` | 单次 Resend 请求超时毫秒数（`1000`–`30000`） |
 | `MAIL_MAX_RETRIES` | `2` | 瞬态故障/429 有限重试次数（`0`–`3`，重试复用同一 `Idempotency-Key`） |
 | `AUTH_REGISTRATION_MODE` | `invite-only` | 注册策略：`invite-only`（默认）/ `closed` / `open` |
+| `RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS` | `900`（15 分钟） | 注册单网络出口（IP）限流窗口（`60`–`86400` 秒） |
+| `RATE_LIMIT_SIGNUP_IP_MAX` | `30` | 注册单网络出口（IP）窗口内最大尝试次数（`1`–`1000`） |
+| `RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS` | `900`（15 分钟） | 注册全站保护限流窗口（`60`–`86400` 秒） |
+| `RATE_LIMIT_SIGNUP_GLOBAL_MAX` | `180` | 注册全站保护窗口内最大尝试次数（`1`–`10000`，不得小于单 IP 上限；保守技术阈值，按生产容量按需调整） |
 | `ADMIN_USER_IDS` | 空 | 逗号分隔的服务端可信稳定管理员用户 ID 列表 |
 | `SESSION_EXPIRES_IN_SECONDS` | `2592000`（30 天） | 普通用户多设备会话有效期（秒） |
 | `SESSION_UPDATE_AGE_SECONDS` | `86400`（1 天） | 普通用户会话滑动续期触发间隔（秒） |

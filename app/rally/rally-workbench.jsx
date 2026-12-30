@@ -21,6 +21,7 @@ import { DefaultNotebookSwitch } from './default-notebook-switch.jsx'
 import {
   createDefaultNotebookPreference,
   createLibrarySessionStore,
+  createTourCompletedPreference,
   createTourSeenPreference,
   createViewModePreference,
   hasStartupPriorityUrl,
@@ -683,6 +684,14 @@ export default function RallyWorkbench({
   )
   const libTutorialPref = useMemo(
     () => createTourSeenPreference(
+      resolvedStartupPref.getStorage ?? (() => window.localStorage),
+      resolvedStartupPref.scope ?? (() => 'default'),
+      'library-tutorial',
+    ),
+    [resolvedStartupPref],
+  )
+  const libTutorialCompletedPref = useMemo(
+    () => createTourCompletedPreference(
       resolvedStartupPref.getStorage ?? (() => window.localStorage),
       resolvedStartupPref.scope ?? (() => 'default'),
       'library-tutorial',
@@ -1587,6 +1596,7 @@ export default function RallyWorkbench({
       updateLibrary(nextLib)
       if (completed) {
         libTutorialPref.write(true)
+        libTutorialCompletedPref.write(true)
         showToast('已结束实操教程，现在可自由挑选套路。')
       }
       return
@@ -1786,6 +1796,7 @@ export default function RallyWorkbench({
         updateLibrary(nextLib)
         if (completed) {
           libTutorialPref.write(true)
+          libTutorialCompletedPref.write(true)
           showToast(`已保存「${item.title}」，已进入套路库`, [
             { label: '查看套路', onClick: () => { setToast(null); openNotebookAt(item.id, 'route') } },
             { label: '记一次实战', onClick: () => { setToast(null); openNotebookAt(item.id, 'round') } },

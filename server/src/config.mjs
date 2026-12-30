@@ -28,6 +28,10 @@ export const DEFAULT_RESEND_MONTHLY_LIMIT = 2700
 export const MAX_RESEND_FREE_MONTHLY_LIMIT = 3000
 export const DEFAULT_MAIL_TIMEOUT_MS = 8000
 export const DEFAULT_MAIL_MAX_RETRIES = 2
+export const DEFAULT_SIGNUP_RATE_LIMIT_IP_WINDOW_SECONDS = 15 * 60
+export const DEFAULT_SIGNUP_RATE_LIMIT_IP_MAX = 30
+export const DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_WINDOW_SECONDS = 15 * 60
+export const DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_MAX = 180
 export const MIN_RESTRICTED_UMASK = 0o027
 
 /**
@@ -462,6 +466,29 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     DEFAULT_CLEANUP_INTERVAL_MS,
     { min: 0, max: 24 * 60 * 60 * 1000, label: "CLEANUP_INTERVAL_MS" },
   )
+  const signUpRateLimitIpWindowSeconds = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS,
+    DEFAULT_SIGNUP_RATE_LIMIT_IP_WINDOW_SECONDS,
+    { min: 60, max: 24 * 60 * 60, label: "RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS" },
+  )
+  const signUpRateLimitIpMax = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_IP_MAX,
+    DEFAULT_SIGNUP_RATE_LIMIT_IP_MAX,
+    { min: 1, max: 1000, label: "RATE_LIMIT_SIGNUP_IP_MAX" },
+  )
+  const signUpRateLimitGlobalWindowSeconds = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS,
+    DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_WINDOW_SECONDS,
+    { min: 60, max: 24 * 60 * 60, label: "RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS" },
+  )
+  const signUpRateLimitGlobalMax = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_GLOBAL_MAX,
+    DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_MAX,
+    { min: 1, max: 10_000, label: "RATE_LIMIT_SIGNUP_GLOBAL_MAX" },
+  )
+  if (signUpRateLimitGlobalMax < signUpRateLimitIpMax) {
+    throw new Error("RATE_LIMIT_SIGNUP_GLOBAL_MAX must not be lower than RATE_LIMIT_SIGNUP_IP_MAX.")
+  }
 
   let revocationLedgerPath = null
   const rawLedgerPath = env.REVOCATION_LEDGER_PATH
@@ -523,6 +550,10 @@ export function resolveAuthConfig(env = process.env, { host = DEFAULT_HOST, port
     revocationLedgerPath,
     requireExistingRevocationLedger,
     allowRevocationLedgerBootstrap,
+    rateLimits: {
+      signUp: { windowMs: signUpRateLimitIpWindowSeconds * 1000, max: signUpRateLimitIpMax },
+      signUpGlobal: { windowMs: signUpRateLimitGlobalWindowSeconds * 1000, max: signUpRateLimitGlobalMax },
+    },
     mail,
   }
 }
@@ -586,6 +617,29 @@ export function resolveServerConfig(env = process.env) {
     DEFAULT_CLEANUP_INTERVAL_MS,
     { min: 0, max: 24 * 60 * 60 * 1000, label: "CLEANUP_INTERVAL_MS" },
   )
+  const signUpRateLimitIpWindowSeconds = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS,
+    DEFAULT_SIGNUP_RATE_LIMIT_IP_WINDOW_SECONDS,
+    { min: 60, max: 24 * 60 * 60, label: "RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS" },
+  )
+  const signUpRateLimitIpMax = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_IP_MAX,
+    DEFAULT_SIGNUP_RATE_LIMIT_IP_MAX,
+    { min: 1, max: 1000, label: "RATE_LIMIT_SIGNUP_IP_MAX" },
+  )
+  const signUpRateLimitGlobalWindowSeconds = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS,
+    DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_WINDOW_SECONDS,
+    { min: 60, max: 24 * 60 * 60, label: "RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS" },
+  )
+  const signUpRateLimitGlobalMax = parseBoundedInt(
+    env.RATE_LIMIT_SIGNUP_GLOBAL_MAX,
+    DEFAULT_SIGNUP_RATE_LIMIT_GLOBAL_MAX,
+    { min: 1, max: 10_000, label: "RATE_LIMIT_SIGNUP_GLOBAL_MAX" },
+  )
+  if (signUpRateLimitGlobalMax < signUpRateLimitIpMax) {
+    throw new Error("RATE_LIMIT_SIGNUP_GLOBAL_MAX must not be lower than RATE_LIMIT_SIGNUP_IP_MAX.")
+  }
 
   let revocationLedgerPath = DEFAULT_REVOCATION_LEDGER_PATH
   const rawLedgerPath = env.REVOCATION_LEDGER_PATH
