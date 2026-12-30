@@ -979,7 +979,7 @@ test('我接发开局明确对手发球与第三批文案/样式/占位回归检
   assert.match(wbJsx, /修改会保留在当前套路库练习中（不覆盖「自己编」草稿）/)
   assert.match(wbJsx, /player-simplification-note/)
   assert.match(wbJsx, /inPractice && !libraryDone/)
-  assert.match(catJsx, /placeholder = "对手、比赛或日期（选填）"/)
+  assert.match(catJsx, /placeholder = "选填"/)
 })
 
 test('套路库删除已保存记录后消除虚假已保存并允许新 ID 重存；异步未刷新或加载失败不误清', () => {

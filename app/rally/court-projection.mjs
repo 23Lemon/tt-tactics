@@ -10,7 +10,11 @@ export function projectWorld(p) {
 
 // Fixed editing viewport includes the 25 cm serve plus its marker.
 // Details expand only the edges that need room, before rotating for portrait.
-export function flightInsets(paths, portrait) {
+export function flightInsets(paths, portrait, side = 'full') {
+  // The close-up ends at the net. Leave 9 cm around the three outer edges for exit arrows.
+  if (side !== 'full') {
+    return { left: side === 'me' ? 9 : 0, right: side === 'opponent' ? 9 : 0, top: 9, bottom: 9 }
+  }
   let left = 29, right = 29, top = 24, bottom = 24
   for (const path of paths) {
     for (const [x, y] of path || []) {

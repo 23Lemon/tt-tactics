@@ -316,10 +316,10 @@ export function RallyCourt({
     onAim(halfToPoint(clamp(p.u + d[0] * delta), clamp(p.v + d[1] * delta), receiver, hands))
   }
   const space = flightMargin && full
-  const box = space
-    ? flightInsets(editing ? (fitTracks && tracks ? tracks : []) : [...(tracks || []), fullRebound, spread], portrait)
+  const box = flightMargin
+    ? flightInsets(editing ? (fitTracks && tracks ? tracks : []) : [...(tracks || []), fullRebound, spread], portrait, side)
     : { left: 0, top: 0, right: 0, bottom: 0 }
-  const { points: rebound, clipped } = editing && space ? clipRebound(fullRebound, box) : { points: fullRebound }
+  const { points: rebound, clipped } = editing && flightMargin ? clipRebound(fullRebound, box) : { points: fullRebound }
   const second = rebound?.at(-1)
   const reboundPrev = rebound?.length > 1 ? rebound.at(-2) : null
   const secondOutside = Boolean(second && (second[0] < 0 || second[0] > width || second[1] < 0 || second[1] > height))
@@ -551,7 +551,7 @@ export function RallyCourt({
               }，方向键微调`}
             />
           )}
-          {space && !showRates && !onSelect ? <FlightPins pins={pins}/> : pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
+          {flightMargin && !showRates && !onSelect ? <FlightPins pins={pins}/> : pins.map(pin => <div {...pin.common} key={pin.index} role="img" aria-label={pin.name}>
             <span>{pin.index + 1}</span>{pin.score}
           </div>)}
           {[...selectablePins].map(([key, group]) => {
