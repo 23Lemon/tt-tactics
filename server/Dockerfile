@@ -56,7 +56,6 @@ COPY --chown=node:node lib/table-tennis/preferences.mjs /app/lib/table-tennis/pr
 COPY --chown=node:node lib/table-tennis/recommendation.mjs /app/lib/table-tennis/recommendation.mjs
 COPY --chown=node:node lib/table-tennis/repertoire.mjs /app/lib/table-tennis/repertoire.mjs
 COPY --chown=node:node lib/table-tennis/round-review.mjs /app/lib/table-tennis/round-review.mjs
-COPY --chown=node:node lib/table-tennis/routine-card.mjs /app/lib/table-tennis/routine-card.mjs
 COPY --chown=node:node lib/table-tennis/routine-point-estimate.mjs /app/lib/table-tennis/routine-point-estimate.mjs
 COPY --chown=node:node lib/table-tennis/rubbers.mjs /app/lib/table-tennis/rubbers.mjs
 COPY --chown=node:node lib/table-tennis/sharing.mjs /app/lib/table-tennis/sharing.mjs

@@ -522,6 +522,33 @@ function isAllowedBetterAuthPassthrough(pathname, method) {
   return false
 }
 
+function formatRetryAfterWait(retryAfterSeconds) {
+  const secs = Math.max(1, Math.ceil(Number(retryAfterSeconds) || 1))
+  if (secs < 60) return `${secs} 秒`
+  if (secs < 3600) {
+    const mins = Math.floor(secs / 60)
+    const rem = secs % 60
+    return rem === 0 ? `${mins} 分钟` : `${mins} 分 ${rem} 秒`
+  }
+  const hours = Math.floor(secs / 3600)
+  const remMins = Math.ceil((secs % 3600) / 60)
+  return remMins === 0 ? `${hours} 小时` : `${hours} 小时 ${remMins} 分钟`
+}
+
+function checkExpectedAccountHeader(c, actualUserId) {
+  const expectedAccount = c.req.header("X-TT-Expected-Account")?.trim()
+  if (expectedAccount && actualUserId && expectedAccount !== actualUserId) {
+    return c.json(
+      {
+        error: "当前登录账号已切换，已阻止跨账号操作，请刷新后重试。",
+        code: "ACCOUNT_MISMATCH",
+      },
+      409,
+    )
+  }
+  return null
+}
+
 function ledgerUnavailableResponse(c) {
   applyPrivateHeaders(c)
   return c.json(
@@ -599,8 +626,9 @@ export function createApp({
     return suffix ? `${clientIp}:${suffix}` : clientIp
   }
 
-  function buildMailErrorResponse(c, error) {
-    applyPrivateHeaders(c)
+  function buildMailErrorResponse(c, error, { isAdminRoute = false } = {}) {
+    if (isAdminRoute) applyAdminHeaders(c)
+    else applyPrivateHeaders(c)
     if (Number.isInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
       c.header("Retry-After", String(error.retryAfterSeconds))
     }
@@ -775,12 +803,59 @@ export function createApp({
 
   function applyRateLimit(c, ruleName, subjectSuffix = "") {
     if (!authService || !ruleName) return null
+    if (ruleName === "signUp") {
+      return applySignUpRateLimit(c)
+    }
     const result = authService.rateLimiter.consume(ruleName, getRateLimitKey(c, subjectSuffix))
     if (!result.allowed) {
       applyPrivateHeaders(c)
       c.header("Retry-After", String(result.retryAfterSeconds))
-      return c.json({ error: "请求过于频繁，请稍后再试。", code: "RATE_LIMITED" }, 429)
+      return c.json(
+        {
+          error: `请求过于频繁，请在 ${formatRetryAfterWait(result.retryAfterSeconds)} 后再试。`,
+          code: "RATE_LIMITED",
+          retryAfterSeconds: result.retryAfterSeconds,
+        },
+        429,
+      )
     }
+    return null
+  }
+
+  function applySignUpRateLimit(c) {
+    if (!authService) return null
+    const ipKey = getRateLimitKey(c)
+    const ipCheck = authService.rateLimiter.check("signUp", ipKey)
+    const globalCheck = authService.rateLimiter.check("signUpGlobal", "global")
+    if (!ipCheck.allowed || !globalCheck.allowed) {
+      const retryAfterSeconds = Math.max(
+        ipCheck.allowed ? 0 : ipCheck.retryAfterSeconds,
+        globalCheck.allowed ? 0 : globalCheck.retryAfterSeconds,
+      )
+      const waitText = formatRetryAfterWait(retryAfterSeconds)
+      applyPrivateHeaders(c)
+      c.header("Retry-After", String(retryAfterSeconds))
+      if (!ipCheck.allowed) {
+        return c.json(
+          {
+            error: `当前网络注册尝试过于频繁，请在 ${waitText} 后再试。`,
+            code: "RATE_LIMITED",
+            retryAfterSeconds,
+          },
+          429,
+        )
+      }
+      return c.json(
+        {
+          error: `当前站点注册请求较多，已触发全站保护，请在 ${waitText} 后再试。`,
+          code: "SIGNUP_GLOBAL_RATE_LIMITED",
+          retryAfterSeconds,
+        },
+        429,
+      )
+    }
+    authService.rateLimiter.consume("signUp", ipKey)
+    authService.rateLimiter.consume("signUpGlobal", "global")
     return null
   }
 
@@ -793,7 +868,14 @@ export function createApp({
     if (!result.allowed) {
       applyPrivateHeaders(c)
       c.header("Retry-After", String(result.retryAfterSeconds))
-      return c.json({ error: "请求过于频繁，请稍后再试。", code: "RATE_LIMITED" }, 429)
+      return c.json(
+        {
+          error: `请求过于频繁，请在 ${formatRetryAfterWait(result.retryAfterSeconds)} 后再试。`,
+          code: "RATE_LIMITED",
+          retryAfterSeconds: result.retryAfterSeconds,
+        },
+        429,
+      )
     }
     return null
   }
@@ -807,7 +889,7 @@ export function createApp({
         ok: false,
         status: 429,
         code: "RATE_LIMITED",
-        error: "请求过于频繁，请稍后再试。",
+        error: `请求过于频繁，请在 ${formatRetryAfterWait(result.retryAfterSeconds)} 后再试。`,
         retryAfterSeconds: result.retryAfterSeconds,
       }
     }
@@ -829,8 +911,9 @@ export function createApp({
     c.header("Retry-After", String(retryAfterSeconds))
     return c.json(
       {
-        error: "邀请码校验失败次数过多，请稍后再试。",
+        error: `邀请码校验失败次数过多，请在 ${formatRetryAfterWait(retryAfterSeconds)} 后再试。`,
         code: "INVITE_RATE_LIMITED",
+        retryAfterSeconds,
       },
       429,
     )
@@ -871,6 +954,28 @@ export function createApp({
     const rateRule = resolveAuthRateLimitRule(pathname, method)
     const rateLimited = applyRateLimit(c, rateRule)
     if (rateLimited) return rateLimited
+
+    // Public minimal registration policy read (strictly no-store, fail-closed on storage error)
+    if (pathname === "/api/auth/registration-policy" && method === "GET") {
+      c.header("Cache-Control", "no-store, no-cache, must-revalidate")
+      c.header("Pragma", "no-cache")
+      c.header("Expires", "0")
+      try {
+        const mode = authService.getRegistrationMode()
+        return c.json({ mode }, 200)
+      } catch (error) {
+        if (error instanceof AuthStorageError) {
+          return c.json(
+            {
+              error: "暂时无法确认注册状态，已暂停新用户注册，请稍后重试。",
+              code: error.code || "AUTH_STORAGE_UNAVAILABLE",
+            },
+            503,
+          )
+        }
+        throw error
+      }
+    }
 
     // Sign-up with username + optional email, invite-code enforcement & auto-login
     if (pathname === "/api/auth/sign-up/username" && method === "POST") {
@@ -944,6 +1049,15 @@ export function createApp({
               code: "AUTH_STORAGE_UNAVAILABLE",
             },
             503,
+          )
+        }
+        if (signupCtx.inviteError === "REGISTRATION_CLOSED") {
+          return c.json(
+            {
+              error: "当前暂停新用户注册。",
+              code: "REGISTRATION_CLOSED",
+            },
+            403,
           )
         }
         if (signupCtx.inviteError) {
@@ -1128,6 +1242,8 @@ export function createApp({
           authState.status,
         )
       }
+      const mismatch = checkExpectedAccountHeader(c, authState.user.id)
+      if (mismatch) return mismatch
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
         requireOriginOnCookie: true,
@@ -1157,6 +1273,8 @@ export function createApp({
           authState.status,
         )
       }
+      const mismatch = checkExpectedAccountHeader(c, authState.user.id)
+      if (mismatch) return mismatch
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
         requireOriginOnCookie: true,
@@ -1181,7 +1299,14 @@ export function createApp({
       const scopedLimit = checkAccountScopedRateLimit("emailVerification", `uid:${authState.user.id}`)
       if (!scopedLimit.ok) {
         c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
-        return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
+        return c.json(
+          {
+            error: scopedLimit.error,
+            code: scopedLimit.code,
+            retryAfterSeconds: scopedLimit.retryAfterSeconds,
+          },
+          429,
+        )
       }
       const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", body.data.email)
       if (targetEmailLimited) return targetEmailLimited
@@ -1199,6 +1324,23 @@ export function createApp({
           callbackURL: body.data.callbackURL,
         }),
       )
+      if (result && !result.ok && result.pendingEmailSaved) {
+        if (Number.isInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
+          c.header("Retry-After", String(result.retryAfterSeconds))
+        }
+        return c.json(
+          {
+            error: `待验证邮箱 ${result.pendingEmail} 已保存，但验证邮件发送失败（${result.error}）。您可以稍后点击「重新发送验证邮件」或更换待验证邮箱。`,
+            code: result.code,
+            pendingEmailSaved: true,
+            pendingEmail: result.pendingEmail,
+            ...(Number.isInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0
+              ? { retryAfterSeconds: result.retryAfterSeconds }
+              : {}),
+          },
+          result.status || 503,
+        )
+      }
       if (mailError) return buildMailErrorResponse(c, mailError)
       if (!result.ok) {
         return c.json({ error: result.error, code: result.code }, result.status)
@@ -1228,11 +1370,22 @@ export function createApp({
 
       if (pathname === "/api/auth/send-verification-email") {
         const current = await authService.resolveSession(c.req.raw.headers)
+        if (current?.user) {
+          const mismatch = checkExpectedAccountHeader(c, current.user.id)
+          if (mismatch) return mismatch
+        }
         if (current?.user && !current.user.emailVerified && current.user.pendingEmail) {
           const scopedLimit = checkAccountScopedRateLimit("emailVerification", `uid:${current.user.id}`)
           if (!scopedLimit.ok) {
             c.header("Retry-After", String(scopedLimit.retryAfterSeconds))
-            return c.json({ error: scopedLimit.error, code: scopedLimit.code }, 429)
+            return c.json(
+              {
+                error: scopedLimit.error,
+                code: scopedLimit.code,
+                retryAfterSeconds: scopedLimit.retryAfterSeconds,
+              },
+              429,
+            )
           }
           const targetEmailLimited = applyEmailRateLimit(c, "emailVerification", current.user.pendingEmail)
           if (targetEmailLimited) return targetEmailLimited
@@ -1332,10 +1485,10 @@ export function createApp({
           expectedOrigin &&
           (c.req.header("Accept") ?? "").toLowerCase().includes("text/html"),
       )
-      const respondVerifyError = (status, code, errorMessage) => {
+      const respondVerifyError = (status, code, errorMessage, { action = "verify-email" } = {}) => {
         if (isBrowserNav) {
           const redirectTarget = new URL("/", expectedOrigin)
-          redirectTarget.searchParams.set("authAction", "verify-email")
+          redirectTarget.searchParams.set("authAction", action)
           redirectTarget.searchParams.set("status", "error")
           redirectTarget.searchParams.set("code", code)
           applyPrivateHeaders(c)
@@ -1469,6 +1622,15 @@ export function createApp({
       const location = response.headers.get("location") ?? ""
       const hasRedirectError = location.includes("error=")
 
+      if (isChangeComplete && response.status === 409) {
+        return respondVerifyError(
+          409,
+          "EMAIL_CHANGE_CONFLICT",
+          "无法完成邮箱换绑，该新邮箱当前暂不可用。原绑定邮箱保持不变，请使用其他邮箱重新发起换绑。",
+          { action: "change-email" },
+        )
+      }
+
       if (response.status >= 200 && response.status < 400 && !hasRedirectError) {
         const expMs =
           typeof jwtPayload?.exp === "number" ? jwtPayload.exp * 1000 : now() + 30 * 60 * 1000
@@ -1484,7 +1646,9 @@ export function createApp({
           throw error
         }
         if (!consumed) {
-          return respondVerifyError(400, "TOKEN_ALREADY_USED", "验证链接已使用或无效。")
+          return respondVerifyError(400, "TOKEN_ALREADY_USED", "验证链接已使用或无效。", {
+            action: isChangeComplete || isChangeConfirm ? "change-email" : "verify-email",
+          })
         }
 
         if (isChangeComplete && jwtPayload?.userId && jwtPayload?.email && jwtPayload?.updateTo) {
@@ -1496,6 +1660,7 @@ export function createApp({
             authService.recordEmailChangeCompletion({
               userId: jwtPayload.userId,
               oldEmail: jwtPayload.email,
+              newEmail: jwtPayload.updateTo,
               keepSessionId,
             })
           } catch (error) {
@@ -1526,7 +1691,9 @@ export function createApp({
           })
         }
       } else if (isBrowserNav && (hasRedirectError || response.status >= 400)) {
-        return respondVerifyError(400, "INVALID_TOKEN", "验证链接无效或已过期。")
+        return respondVerifyError(400, "INVALID_TOKEN", "验证链接无效或已过期。", {
+          action: isChangeComplete || isChangeConfirm ? "change-email" : "verify-email",
+        })
       }
 
       return wrapBetterAuthResponse(
@@ -1544,6 +1711,8 @@ export function createApp({
           authState.status,
         )
       }
+      const mismatch = checkExpectedAccountHeader(c, authState.user.id)
+      if (mismatch) return mismatch
 
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
@@ -1606,6 +1775,8 @@ export function createApp({
           authState.status,
         )
       }
+      const mismatch = checkExpectedAccountHeader(c, authState.user.id)
+      if (mismatch) return mismatch
 
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
@@ -1672,6 +1843,8 @@ export function createApp({
           authState.status,
         )
       }
+      const mismatch = checkExpectedAccountHeader(c, authState.user.id)
+      if (mismatch) return mismatch
 
       const body = await readJsonObject(c, AUTH_MAX_BODY_BYTES, {
         expectedOrigin,
@@ -2146,11 +2319,13 @@ export function createApp({
     if (!gate.ok) return gate.response
     const q = c.req.query("q") ?? ""
     const status = c.req.query("status") ?? "all"
+    const emailStatus = c.req.query("emailStatus") ?? "all"
     const rawLimit = Number(c.req.query("limit") ?? "50")
     const rawOffset = Number(c.req.query("offset") ?? "0")
     const result = adminService.listUsers({
       q,
       status,
+      emailStatus,
       limit: Number.isSafeInteger(rawLimit) ? rawLimit : 50,
       offset: Number.isSafeInteger(rawOffset) ? rawOffset : 0,
     })
@@ -2191,6 +2366,7 @@ export function createApp({
         user: result.user,
         revokedSessions: result.revokedSessions,
         revokedAdminSessions: result.revokedAdminSessions,
+        notification: result.notification,
       },
       result.status,
     )
@@ -2209,7 +2385,7 @@ export function createApp({
     if (!result.ok) {
       return c.json({ error: result.error, code: result.code }, result.status)
     }
-    return c.json({ user: result.user }, result.status)
+    return c.json({ user: result.user, notification: result.notification }, result.status)
   })
 
   app.get("/api/admin/invites", async (c) => {
@@ -2769,7 +2945,11 @@ export function createApp({
     const deletions = authService
       ? await authService.accountDeletion.cleanupExpiredDeletions()
       : { purgedCount: 0, failedCount: 0, checkedAt: now() }
-    return { trash, deletions }
+    const mailReconciliation =
+      typeof authService?.mailer?.reconcileStalePending === "function"
+        ? authService.mailer.reconcileStalePending()
+        : { reconciledCount: 0, orphanedReconciledCount: 0 }
+    return { trash, deletions, mailReconciliation }
   }
 
   app.notFound((c) => {
@@ -2810,7 +2990,7 @@ export function createApp({
       )
     }
     if (error instanceof MailDeliveryError) {
-      return buildMailErrorResponse(c, error)
+      return buildMailErrorResponse(c, error, { isAdminRoute })
     }
     emitSafeServerErrorLog(pathname, error)
     if (isAdminRoute) applyAdminHeaders(c)

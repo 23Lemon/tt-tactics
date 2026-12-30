@@ -152,7 +152,7 @@ export function createIndexedDbBackend({
 } = {}) {
   function openDatabase() {
     const idb = indexedDBImpl()
-    if (!idb) throw new Error("当前浏览器不支持套路保存，请换用支持 IndexedDB 的浏览器。")
+    if (!idb) throw new Error("当前浏览器不支持本地数据存储，无法保存套路，请关闭隐私模式限制或更换常用浏览器。")
     return new Promise((resolve, reject) => {
       const request = idb.open(dbName, 1)
       request.onupgradeneeded = () => {

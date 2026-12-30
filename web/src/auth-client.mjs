@@ -15,8 +15,12 @@ const LOCALIZED_ERROR_BY_CODE = {
   INVALID_PASSWORD: "密码格式不正确或当前密码错误（密码长度须为 8 至 128 位）。",
   CURRENT_PASSWORD_REQUIRED: "请先输入当前登录密码。",
   RATE_LIMITED: "操作过于频繁，请稍后再试。",
+  SIGNUP_GLOBAL_RATE_LIMITED: "当前站点注册请求较多，已触发全站保护，请稍后再试。",
   INVITE_RATE_LIMITED: "邀请码校验失败次数过多，请稍后再试。",
   REGISTRATION_CLOSED: "当前暂停新用户注册。",
+  AUTH_STORAGE_UNAVAILABLE: "暂时无法确认注册状态，请稍后重试。",
+  EMAIL_CHANGE_CONFLICT: "无法完成邮箱换绑，该新邮箱当前暂不可用。原绑定邮箱保持不变，请使用其他邮箱重新发起换绑。",
+  ACCOUNT_MISMATCH: "当前登录账号已切换，已阻止跨账号操作，请刷新后重试。",
   ACCOUNT_DISABLED: "该账号已被管理员停用，暂时无法登录。",
   ACCOUNT_DELETED: "该账号已注销并彻底清理，无法登录。",
   TOKEN_ALREADY_USED: "该链接或令牌已使用，请重新发起。",
@@ -45,10 +49,51 @@ function parseErrorMessage(payload, fallback) {
   return fallback
 }
 
-function makeAuthError(status, payload, fallback) {
-  const error = new Error(parseErrorMessage(payload, fallback))
+const VALID_REGISTRATION_MODES = new Set(["open", "invite-only", "closed"])
+
+export function formatWaitDuration(retryAfterSeconds) {
+  const secs = Math.max(1, Math.ceil(Number(retryAfterSeconds) || 0))
+  if (!Number.isFinite(Number(retryAfterSeconds)) || Number(retryAfterSeconds) <= 0) return ""
+  if (secs < 60) return `${secs} 秒`
+  if (secs < 3600) {
+    const mins = Math.floor(secs / 60)
+    const rem = secs % 60
+    return rem === 0 ? `${mins} 分钟` : `${mins} 分 ${rem} 秒`
+  }
+  const hours = Math.floor(secs / 3600)
+  const remMins = Math.ceil((secs % 3600) / 60)
+  return remMins === 0 ? `${hours} 小时` : `${hours} 小时 ${remMins} 分钟`
+}
+
+function parseRetryAfterHeader(response, payload) {
+  if (Number.isFinite(Number(payload?.retryAfterSeconds)) && Number(payload.retryAfterSeconds) > 0) {
+    return Math.ceil(Number(payload.retryAfterSeconds))
+  }
+  const raw = response?.headers?.get?.("Retry-After")
+  if (raw && /^\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim())
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function makeAuthError(status, payload, fallback, response = null) {
+  const retryAfterSeconds = parseRetryAfterHeader(response, payload)
+  let message = parseErrorMessage(payload, fallback)
+  if (status === 429 && retryAfterSeconds && !/[秒分小时]/.test(message)) {
+    const waitText = formatWaitDuration(retryAfterSeconds)
+    if (waitText) {
+      message = `${message.replace(/[。.]$/, "")}，请在 ${waitText} 后再试。`
+    }
+  }
+  const error = new Error(message)
   error.status = status
   error.code = payload?.code ?? null
+  error.retryAfterSeconds = retryAfterSeconds
+  if (payload?.pendingEmailSaved === true) {
+    error.pendingEmailSaved = true
+    error.pendingEmail = typeof payload?.pendingEmail === "string" ? payload.pendingEmail : ""
+  }
   return error
 }
 
@@ -102,9 +147,47 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
 
     const payload = await response.json().catch(() => null)
     if (!response.ok) {
-      throw makeAuthError(response.status, payload, fallbackError)
+      throw makeAuthError(response.status, payload, fallbackError, response)
     }
     return payload
+  }
+
+  async function getRegistrationPolicy({ signal } = {}) {
+    let response
+    try {
+      response = await fetchImpl("/api/auth/registration-policy", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Cache-Control": "no-cache" },
+        ...(signal ? { signal } : {}),
+      })
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      return {
+        status: "unavailable",
+        mode: null,
+        code: "NETWORK_ERROR",
+        error: "暂时无法连接服务确认注册状态，已暂停注册，请稍后重试。",
+      }
+    }
+
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || !VALID_REGISTRATION_MODES.has(payload?.mode)) {
+      return {
+        status: "unavailable",
+        mode: null,
+        code: payload?.code ?? (response.status === 503 ? "AUTH_STORAGE_UNAVAILABLE" : "REGISTRATION_POLICY_UNAVAILABLE"),
+        error: parseErrorMessage(payload, "暂时无法确认当前注册状态，已暂停注册，请稍后重试。"),
+      }
+    }
+
+    return {
+      status: "ready",
+      mode: payload.mode,
+      code: null,
+      error: "",
+    }
   }
 
   async function getSession({ expectedAccountId } = {}) {
@@ -207,10 +290,20 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     }
   }
 
-  async function setUsername(username) {
+  function expectedAccountHeaders(expectedAccountId) {
+    return typeof expectedAccountId === "string" && expectedAccountId.trim()
+      ? { "X-TT-Expected-Account": expectedAccountId.trim() }
+      : undefined
+  }
+
+  async function setUsername(username, { expectedAccountId } = {}) {
     return requestJson(
       "/api/auth/set-username",
-      { method: "POST", body: { username: typeof username === "string" ? username.trim() : "" } },
+      {
+        method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
+        body: { username: typeof username === "string" ? username.trim() : "" },
+      },
       "设置用户名失败，请检查用户名格式。",
     )
   }
@@ -219,10 +312,13 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     const email = typeof input === "object" && input !== null ? input.email : input
     const currentPassword =
       typeof input === "object" && input !== null ? input.currentPassword : passwordArg
+    const expectedAccountId =
+      typeof input === "object" && input !== null ? input.expectedAccountId : undefined
     return requestJson(
       "/api/auth/bind-email",
       {
         method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
         body: {
           email: typeof email === "string" ? email.trim() : "",
           currentPassword: typeof currentPassword === "string" ? currentPassword : "",
@@ -232,34 +328,50 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
     )
   }
 
-  async function updateProfile({ name }) {
+  async function updateProfile({ name, expectedAccountId }) {
     return requestJson(
       "/api/auth/update-user",
-      { method: "POST", body: { name: typeof name === "string" ? name.trim() : "" } },
+      {
+        method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
+        body: { name: typeof name === "string" ? name.trim() : "" },
+      },
       "更新昵称失败，请重试。",
     )
   }
 
-  async function changeEmail({ currentPassword, newEmail }) {
+  async function changeEmail({ currentPassword, newEmail, expectedAccountId }) {
     return requestJson(
       "/api/auth/change-email",
-      { method: "POST", body: { currentPassword, newEmail: typeof newEmail === "string" ? newEmail.trim() : "" } },
+      {
+        method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
+        body: { currentPassword, newEmail: typeof newEmail === "string" ? newEmail.trim() : "" },
+      },
       "发起换绑邮箱失败，请检查当前密码与新邮箱。",
     )
   }
 
-  async function changePassword({ currentPassword, newPassword, revokeOtherSessions = true }) {
+  async function changePassword({ currentPassword, newPassword, revokeOtherSessions = true, expectedAccountId }) {
     return requestJson(
       "/api/auth/change-password",
-      { method: "POST", body: { currentPassword, newPassword, revokeOtherSessions } },
+      {
+        method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
+        body: { currentPassword, newPassword, revokeOtherSessions },
+      },
       "修改密码失败，请检查当前密码与新密码。",
     )
   }
 
-  async function sendVerificationEmail(email = "") {
+  async function sendVerificationEmail(email = "", { expectedAccountId } = {}) {
     return requestJson(
       "/api/auth/send-verification-email",
-      { method: "POST", body: { email: typeof email === "string" ? email.trim() : "" } },
+      {
+        method: "POST",
+        headers: expectedAccountHeaders(expectedAccountId),
+        body: { email: typeof email === "string" ? email.trim() : "" },
+      },
       "无法重发验证邮件，请稍后重试。",
     )
   }
@@ -303,6 +415,7 @@ export function createAuthClient({ fetchImpl = (...args) => globalThis.fetch(...
 
   return {
     getSession,
+    getRegistrationPolicy,
     signIn,
     signUp,
     setUsername,

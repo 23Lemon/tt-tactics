@@ -3,11 +3,13 @@ import test from 'node:test'
 import {
   DEFAULT_NOTEBOOK_KEY_PREFIX,
   LIBRARY_SESSION_KEY_PREFIX,
+  TOUR_COMPLETED_KEY_PREFIX,
   TOUR_SEEN_KEY_PREFIX,
   VIEW_MODE_KEY_PREFIX,
   clearLibrarySession,
   createDefaultNotebookPreference,
   createLibrarySessionStore,
+  createTourCompletedPreference,
   createTourSeenPreference,
   createViewModePreference,
   defaultNotebookStorageKey,
@@ -18,6 +20,7 @@ import {
   resolveSiteStartupScope,
   resolveWebStartupScope,
   shouldAutoOpenNotebookOnStartup,
+  tourCompletedStorageKey,
   tourSeenStorageKey,
   viewModeStorageKey,
 } from './startup-preference.mjs'
@@ -303,4 +306,36 @@ test('套路库刷新临时会话按三端/游客/账号严格隔离，异常存
   assert.equal(resolveInitialViewMode({ storedViewMode: 'library', hasUnsavedEditorDraft: true }), 'editor')
   assert.equal(resolveInitialViewMode({ storedViewMode: 'editor', hasUnsavedEditorDraft: false }), 'editor')
   assert.equal(resolveInitialViewMode({ storedViewMode: null, hasUnsavedEditorDraft: false }), 'library')
+})
+
+test('教程完成标记与 tour-seen 严格区分，历史仅 seen 不误判为完成，存储异常不抛错', () => {
+  const storage = createMemoryStorage()
+  const scope = resolveWebStartupScope(null)
+  const seenPref = createTourSeenPreference(() => storage, () => scope, 'library-tutorial')
+  const completedPref = createTourCompletedPreference(() => storage, () => scope, 'library-tutorial')
+
+  assert.equal(completedPref.key(), tourCompletedStorageKey('web:guest', 'library-tutorial'))
+  assert.ok(completedPref.key().startsWith(`${TOUR_COMPLETED_KEY_PREFIX}:`))
+  assert.notEqual(completedPref.key(), seenPref.key())
+
+  // Only writing tour-seen (e.g. skipped tutorial or historical record) NEVER marks completed
+  assert.deepEqual(seenPref.write(true), { ok: true, value: true })
+  assert.equal(seenPref.read(), true)
+  assert.equal(completedPref.read(), false)
+
+  // Genuine completion writes tour-completed independently
+  assert.deepEqual(completedPref.write(true), { ok: true, value: true })
+  assert.equal(completedPref.read(), true)
+  assert.deepEqual(completedPref.write(false), { ok: true, value: false })
+  assert.equal(completedPref.read(), false)
+  assert.equal(seenPref.read(), true)
+
+  // Throwing storage / getter degrades safely without throwing
+  const throwingPref = createTourCompletedPreference(
+    () => { throw new Error('SecurityError') },
+    () => scope,
+    'library-tutorial',
+  )
+  assert.equal(throwingPref.read(), false)
+  assert.deepEqual(throwingPref.write(true), { ok: false, value: false })
 })

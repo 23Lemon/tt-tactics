@@ -3487,8 +3487,8 @@
   .rally-app[data-editor] .editor-nav .rally-history-strip:has(:nth-child(5)) button {
     scroll-snap-align: start;
   }
-  /* Keep standalone Web topbar cleanly single-row when undo/exit sits beside account button */
-  .rally-app[data-editor] .rally-topbar-right:has(.editor-move-undo, .editor-trim-undo, .editor-short-exit) .web-account-label {
+  /* Keep standalone Web topbar cleanly single-row when undo/exit sits beside signed-in account button */
+  .rally-app[data-editor] .rally-topbar-right:has(.editor-move-undo, .editor-trim-undo, .editor-short-exit) .web-account-button[data-signed-in='true'] .web-account-label {
     display: none;
   }
 }

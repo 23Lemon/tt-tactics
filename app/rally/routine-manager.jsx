@@ -286,32 +286,68 @@ export function ImportRoutineDialog({ close, onImported }) {
   </Modal>
 }
 
-function CategoryDialog({ item, categories, records = [], close, onSaved }) {
+export function CategoryDialog({ item, categories, records = [], close, onSaved }) {
   const { saveRoutine } = useRoutineStorage()
   const [category, setCategory] = useState(item.category || "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   async function submit(event) {
-    event.preventDefault(); if (busy) return
+    event.preventDefault()
+    if (submittingRef.current) return
     const catCheck = validateCategoryName(category, { allowEmpty: true })
     if (!catCheck.ok) { setError(catCheck.error); return }
-    setBusy(true); setError("")
-    try { const record = await saveRoutine({ ...item, category: catCheck.value }); onSaved(record) }
-    catch (problem) { setError(problem.message); setBusy(false) }
+    submittingRef.current = true
+    setBusy(true)
+    setError("")
+    try {
+      const record = await saveRoutine({ ...item, category: catCheck.value })
+      if (!mountedRef.current) return
+      onSaved(record)
+    } catch (problem) {
+      if (!mountedRef.current) return
+      submittingRef.current = false
+      setError(problem?.message || "保存分类失败，请重试。")
+      setBusy(false)
+    }
   }
   return <Modal title="调整分类" close={close} busy={busy} className="notebook-submodal"><form className="routine-form" onSubmit={submit}><strong>{item.title}</strong><CategoryPicker value={category} onChange={setCategory} records={records} categories={categories} disabled={busy}/>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button className="routine-button routine-primary" disabled={busy}>{busy ? "正在保存…" : "保存分类"}</button></div></form></Modal>
 }
 
-function DeleteDialog({ item, close, onDeleted }) {
+export function DeleteDialog({ item, storageCopy, close, onDeleted }) {
   const { deleteRoutine } = useRoutineStorage()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const deleteHint = storageCopy?.deleteHint ?? "这条套路和实战记录将一同删除。需要留存时可先导出整本备份。"
+  const deleteActionLabel = storageCopy?.deleteActionLabel ?? "确认删除"
   async function remove() {
-    setBusy(true); setError("")
-    try { await deleteRoutine(item); onDeleted() }
-    catch (problem) { setError(problem.message); setBusy(false) }
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setBusy(true)
+    setError("")
+    try {
+      await deleteRoutine(item)
+      if (!mountedRef.current) return
+      onDeleted()
+    } catch (problem) {
+      if (!mountedRef.current) return
+      submittingRef.current = false
+      setError(problem?.message || "删除套路失败，请重试。")
+      setBusy(false)
+    }
   }
-  return <Modal title="删除这条套路？" close={close} busy={busy} className="notebook-submodal"><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">这条套路和实战记录将一同删除。需要留存时可先导出整本备份。</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : "确认删除"}</button></div></div></Modal>
+  return <Modal title="删除这条套路？" close={close} busy={busy} className="notebook-submodal"><div className="routine-form"><strong>{item.title}</strong><p className="routine-muted">{deleteHint}</p>{error && <p role="alert" className="routine-error">{error}</p>}<div className="routine-actions"><button type="button" className="routine-button" disabled={busy} onClick={close}>取消</button><button type="button" className="routine-button routine-danger" disabled={busy} onClick={remove}><Trash2 size={16}/>{busy ? "正在删除…" : deleteActionLabel}</button></div></div></Modal>
 }
 
 function SignInRoutineDialog({ saving, signInHref, onClose, onBeforeSignIn, defaultNotebook, defaultNotebookError, onToggleDefaultNotebook }) {
@@ -846,6 +882,20 @@ function RoutineLibrary({
     {overlay?.type === "manage-categories" && <Modal title="管理分类" close={() => setOverlay(null)} className="notebook-submodal">
       <CategoryManageContent records={records} activeFilter={category} onMutated={async nextFilter => { setCategory(nextFilter); await reload() }}/>
     </Modal>}
-    {overlay?.type === "delete" && <DeleteDialog item={overlay.item} close={() => setOverlay(null)} onDeleted={() => { const deletedItem = overlay.item; setOverlay(null); setCursor(null); setFeedback("套路已删除。"); onDeleted?.(deletedItem); reload() }}/>}
+    {overlay?.type === "delete" && (
+      <DeleteDialog
+        item={overlay.item}
+        storageCopy={storageCopy}
+        close={() => setOverlay(null)}
+        onDeleted={() => {
+          const deletedItem = overlay.item
+          setOverlay(null)
+          setCursor(null)
+          setFeedback(storageCopy?.deletedFeedback ?? "套路已删除。")
+          onDeleted?.(deletedItem)
+          reload()
+        }}
+      />
+    )}
   </>
 }

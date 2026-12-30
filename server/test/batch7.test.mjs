@@ -931,6 +931,7 @@ test("aggregate-only stats, real performance metrics, truthful backup status, an
 
   // Users list returns strictly whitelisted account-status metadata ONLY (zero per-user routine/review counts!)
   const ALLOWED_USER_FIELDS = [
+    "accountStatus",
     "activeSessionCount",
     "createdAt",
     "deletionScheduledPurgeAt",
@@ -939,10 +940,12 @@ test("aggregate-only stats, real performance metrics, truthful backup status, an
     "disabledAt",
     "disabledReason",
     "emailMasked",
+    "emailStatus",
     "emailVerified",
     "id",
     "isAdmin",
     "name",
+    "pendingEmailMasked",
     "status",
     "username",
   ]

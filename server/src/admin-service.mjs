@@ -19,7 +19,8 @@ import { RevocationLedgerError, syncMainDbLedgerStateTx } from "./revocation-led
 
 export const REGISTRATION_MODES = new Set(["open", "invite-only", "closed"])
 export const INVITE_STATUS_FILTERS = new Set(["all", "active", "disabled", "expired", "exhausted"])
-export const USER_STATUS_FILTERS = new Set(["all", "active", "disabled", "pending_deletion", "unverified"])
+export const USER_STATUS_FILTERS = new Set(["all", "active", "disabled", "pending_deletion"])
+export const USER_EMAIL_STATUS_FILTERS = new Set(["all", "unbound", "pending", "verified"])
 
 export const FEATURE_USAGE_LABELS = {
   routine_create: "创建套路",
@@ -59,6 +60,21 @@ function toTimestampMs(value) {
 
 function utcDayKey(ms) {
   return new Date(ms).toISOString().slice(0, 10)
+}
+
+function utcMonthKey(ms) {
+  return new Date(ms).toISOString().slice(0, 7)
+}
+
+function sanitizeNotificationCode(code) {
+  const raw = typeof code === "string" ? code.trim() : ""
+  return /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : "MAIL_ALERT_FAILED"
+}
+
+function resolveEmailStatus(userRow) {
+  if (userRow?.email && userRow?.emailVerified) return "verified"
+  if (userRow?.pendingEmail || userRow?.email) return "pending"
+  return "unbound"
 }
 
 export function createAdminService({
@@ -246,10 +262,8 @@ export function createAdminService({
               }
             : null
 
-    let status = "active"
-    if (isDisabled) status = "disabled"
-    else if (pendingDeletion) status = "pending_deletion"
-    else if (!userRow.emailVerified) status = "unverified"
+    const accountStatus = isDisabled ? "disabled" : pendingDeletion ? "pending_deletion" : "active"
+    const emailStatus = resolveEmailStatus(userRow)
 
     // Strict account-status whitelist ONLY — zero per-user routine/review counts or private content!
     return {
@@ -257,9 +271,12 @@ export function createAdminService({
       name: userRow.name ?? "",
       username: userRow.username ?? "",
       emailMasked: maskEmailAddress(userRow.email),
+      pendingEmailMasked: maskEmailAddress(userRow.pendingEmail),
       emailVerified: Boolean(userRow.emailVerified),
+      emailStatus,
       isAdmin: authService.adminAuth.isConfiguredAdmin(userRow.id),
-      status,
+      accountStatus,
+      status: accountStatus,
       disabled: isDisabled,
       disabledAt,
       disabledReason: isDisabled ? (controlRow?.disabledReason ?? "") : "",
@@ -270,8 +287,9 @@ export function createAdminService({
     }
   }
 
-  function listUsers({ q = "", status = "all", limit = 50, offset = 0 } = {}) {
+  function listUsers({ q = "", status = "all", emailStatus = "all", limit = 50, offset = 0 } = {}) {
     const normalizedFilter = USER_STATUS_FILTERS.has(status) ? status : "all"
+    const normalizedEmailFilter = USER_EMAIL_STATUS_FILTERS.has(emailStatus) ? emailStatus : "all"
     const normalizedQuery = typeof q === "string" ? q.trim().toLowerCase() : ""
     const cappedLimit = Number.isSafeInteger(limit) ? Math.min(100, Math.max(1, limit)) : 50
     const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
@@ -280,7 +298,7 @@ export function createAdminService({
     const sqlite = db.$client
     const userRows = sqlite
       .prepare(
-        `SELECT id, name, username, email, email_verified AS emailVerified, created_at AS createdAt
+        `SELECT id, name, username, email, pending_email AS pendingEmail, email_verified AS emailVerified, created_at AS createdAt
          FROM user
          ORDER BY created_at DESC, id DESC`,
       )
@@ -318,7 +336,9 @@ export function createAdminService({
       active: 0,
       disabled: 0,
       pendingDeletion: 0,
-      unverified: 0,
+      emailVerified: 0,
+      emailPending: 0,
+      emailUnbound: 0,
     }
     const filtered = []
 
@@ -333,21 +353,24 @@ export function createAdminService({
       summary.total += 1
       if (sanitized.disabled) summary.disabled += 1
       if (sanitized.deletionStatus === "pending") summary.pendingDeletion += 1
-      if (!sanitized.emailVerified) summary.unverified += 1
-      if (sanitized.status === "active") summary.active += 1
+      if (sanitized.accountStatus === "active") summary.active += 1
+      if (sanitized.emailStatus === "verified") summary.emailVerified += 1
+      else if (sanitized.emailStatus === "pending") summary.emailPending += 1
+      else summary.emailUnbound += 1
 
       if (normalizedQuery) {
         const matchesId = row.id.toLowerCase().includes(normalizedQuery)
         const matchesName = String(row.name ?? "").toLowerCase().includes(normalizedQuery)
         const matchesUsername = String(row.username ?? "").toLowerCase().includes(normalizedQuery)
         const matchesEmail = String(row.email ?? "").toLowerCase().includes(normalizedQuery)
-        if (!matchesId && !matchesName && !matchesUsername && !matchesEmail) continue
+        const matchesPendingEmail = String(row.pendingEmail ?? "").toLowerCase().includes(normalizedQuery)
+        if (!matchesId && !matchesName && !matchesUsername && !matchesEmail && !matchesPendingEmail) continue
       }
 
-      if (normalizedFilter === "active" && sanitized.status !== "active") continue
+      if (normalizedFilter === "active" && sanitized.accountStatus !== "active") continue
       if (normalizedFilter === "disabled" && !sanitized.disabled) continue
       if (normalizedFilter === "pending_deletion" && sanitized.deletionStatus !== "pending") continue
-      if (normalizedFilter === "unverified" && sanitized.emailVerified) continue
+      if (normalizedEmailFilter !== "all" && sanitized.emailStatus !== normalizedEmailFilter) continue
 
       filtered.push(sanitized)
     }
@@ -359,6 +382,33 @@ export function createAdminService({
       offset: safeOffset,
       hasMore: safeOffset + cappedLimit < filtered.length,
       summary,
+    }
+  }
+
+  async function notifySecurityAlertSafe(message) {
+    if (typeof authService.sendSecurityAlertSafe === "function") {
+      const outcome = await authService.sendSecurityAlertSafe(message)
+      if (outcome?.ok) {
+        return { attempted: true, sent: true, code: null }
+      }
+      return {
+        attempted: true,
+        sent: false,
+        code: sanitizeNotificationCode(outcome?.code),
+      }
+    }
+    if (!authService.mailer) {
+      return { attempted: false, sent: false, code: null }
+    }
+    try {
+      await authService.mailer.send(message)
+      return { attempted: true, sent: true, code: null }
+    } catch (error) {
+      return {
+        attempted: true,
+        sent: false,
+        code: sanitizeNotificationCode(error?.code),
+      }
     }
   }
 
@@ -486,8 +536,13 @@ export function createAdminService({
     )
 
     authService.recordSecurityEvent(normalizedTarget, "account_disabled")
-    if (authService.mailer && targetRow.email && targetRow.emailVerified) {
-      await authService.mailer.send({
+    let notification = { attempted: false, sent: false, code: null }
+    if (
+      targetRow.email &&
+      targetRow.emailVerified &&
+      (typeof authService.sendSecurityAlertSafe === "function" || authService.mailer)
+    ) {
+      notification = await notifySecurityAlertSafe({
         type: "security-alert",
         to: targetRow.email,
         subject: "账号状态通知：账号已停用",
@@ -503,6 +558,7 @@ export function createAdminService({
       user: updatedList.items.find((u) => u.id === normalizedTarget) ?? null,
       revokedSessions: counts.revokedSessions,
       revokedAdminSessions: counts.revokedAdminSessions,
+      notification,
     }
   }
 
@@ -590,8 +646,13 @@ export function createAdminService({
     )
 
     authService.recordSecurityEvent(normalizedTarget, "account_enabled")
-    if (authService.mailer && targetRow.email && targetRow.emailVerified) {
-      await authService.mailer.send({
+    let notification = { attempted: false, sent: false, code: null }
+    if (
+      targetRow.email &&
+      targetRow.emailVerified &&
+      (typeof authService.sendSecurityAlertSafe === "function" || authService.mailer)
+    ) {
+      notification = await notifySecurityAlertSafe({
         type: "security-alert",
         to: targetRow.email,
         subject: "账号状态通知：账号已恢复启用",
@@ -605,6 +666,7 @@ export function createAdminService({
       ok: true,
       status: 200,
       user: updatedList.items.find((u) => u.id === normalizedTarget) ?? null,
+      notification,
     }
   }
 
@@ -732,6 +794,97 @@ export function createAdminService({
     return { ok: true, status: 200, invite: updated }
   }
 
+  function readMailQuotaSummary(currentTime) {
+    const dayKey = utcDayKey(currentTime)
+    const monthKey = utcMonthKey(currentTime)
+    const configuredDailyLimit = Number.isSafeInteger(authService.config?.mail?.dailyLimit)
+      ? authService.config.mail.dailyLimit
+      : null
+    const configuredMonthlyLimit = Number.isSafeInteger(authService.config?.mail?.monthlyLimit)
+      ? authService.config.mail.monthlyLimit
+      : null
+    const provider = String(authService.mailer?.provider ?? authService.config?.mail?.provider ?? "unknown").slice(0, 32)
+
+    if (typeof authService.mailer?.getQuotaStatus !== "function") {
+      return {
+        status: "unavailable",
+        available: false,
+        reason: provider === "mock" ? "mock_provider" : "unsupported",
+        provider,
+        dayKey,
+        daySent: null,
+        dayReserved: null,
+        dayUsed: null,
+        dayLimit: configuredDailyLimit,
+        monthKey,
+        monthSent: null,
+        monthReserved: null,
+        monthUsed: null,
+        monthLimit: configuredMonthlyLimit,
+        activePendingCount: null,
+        uncertainCount: null,
+        lastReconciledAt: null,
+        message:
+          provider === "mock"
+            ? "当前为本地模拟邮件模式（mock），未接入真实发信额度统计。"
+            : "当前邮件通道暂未提供真实发信额度统计。",
+      }
+    }
+
+    try {
+      const q = authService.mailer.getQuotaStatus()
+      const daySent = Number(q?.daySent) || 0
+      const dayReserved = Number(q?.dayReserved) || 0
+      const dayUsed = Number.isFinite(Number(q?.dayUsed)) ? Number(q.dayUsed) : daySent + dayReserved
+      const dayLimit = Number(q?.dayLimit) || configuredDailyLimit || 0
+      const monthSent = Number(q?.monthSent) || 0
+      const monthReserved = Number(q?.monthReserved) || 0
+      const monthUsed = Number.isFinite(Number(q?.monthUsed)) ? Number(q.monthUsed) : monthSent + monthReserved
+      const monthLimit = Number(q?.monthLimit) || configuredMonthlyLimit || 0
+      return {
+        status: "available",
+        available: true,
+        reason: null,
+        provider: String(q?.provider ?? provider).slice(0, 32),
+        dayKey: String(q?.dayKey ?? dayKey).slice(0, 16),
+        daySent,
+        dayReserved,
+        dayUsed,
+        dayLimit,
+        monthKey: String(q?.monthKey ?? monthKey).slice(0, 16),
+        monthSent,
+        monthReserved,
+        monthUsed,
+        monthLimit,
+        activePendingCount: Number(q?.activePendingCount) || 0,
+        uncertainCount: Number(q?.uncertainCount) || 0,
+        lastReconciledAt: Number.isFinite(q?.lastReconciledAt) ? q.lastReconciledAt : null,
+        message: "",
+      }
+    } catch {
+      return {
+        status: "unavailable",
+        available: false,
+        reason: "read_error",
+        provider,
+        dayKey,
+        daySent: null,
+        dayReserved: null,
+        dayUsed: null,
+        dayLimit: configuredDailyLimit,
+        monthKey,
+        monthSent: null,
+        monthReserved: null,
+        monthUsed: null,
+        monthLimit: configuredMonthlyLimit,
+        activePendingCount: null,
+        uncertainCount: null,
+        lastReconciledAt: null,
+        message: "邮件额度状态读取失败，暂不可用，请核查数据库与发信配置。",
+      }
+    }
+  }
+
   function getOverview() {
     const currentTime = now()
     const cutoff1d = currentTime - DAY_MS
@@ -753,7 +906,7 @@ export function createAdminService({
 
     // Aggregate user stats using authoritative ledger awareness (skipping tombstoned accounts).
     const allUsers = sqlite
-      .prepare("SELECT id, email_verified AS emailVerified, created_at AS createdAt FROM user")
+      .prepare("SELECT id, email, pending_email AS pendingEmail, email_verified AS emailVerified, created_at AS createdAt FROM user")
       .all()
     const controlMap = new Map(
       db
@@ -771,8 +924,10 @@ export function createAdminService({
     )
 
     let totalUsers = 0
+    let activeUsers = 0
     let verifiedUsers = 0
-    let unverifiedUsers = 0
+    let pendingEmailUsers = 0
+    let unboundEmailUsers = 0
     let disabledUsers = 0
     let pendingDeletionUsers = 0
     let registrationsLast24h = 0
@@ -785,8 +940,10 @@ export function createAdminService({
       if (ledgerControl.state === "deleted" || ledgerDeletion.state === "deleted") continue
 
       totalUsers += 1
-      if (u.emailVerified) verifiedUsers += 1
-      else unverifiedUsers += 1
+      const emailStatus = resolveEmailStatus(u)
+      if (emailStatus === "verified") verifiedUsers += 1
+      else if (emailStatus === "pending") pendingEmailUsers += 1
+      else unboundEmailUsers += 1
 
       const isDisabled =
         ledgerControl.state === "disabled"
@@ -803,6 +960,8 @@ export function createAdminService({
             ? false
             : deletionSet.has(u.id)
       if (isPendingDeletion) pendingDeletionUsers += 1
+
+      if (!isDisabled && !isPendingDeletion) activeUsers += 1
 
       const createdAtMs = toTimestampMs(u.createdAt)
       if (createdAtMs >= cutoff1d) registrationsLast24h += 1
@@ -883,9 +1042,11 @@ export function createAdminService({
         }
 
     const backup = readBackupStatus({ backupStatusPath, backupDir, now })
+    const mailQuota = readMailQuotaSummary(currentTime)
 
     const activeReviewCount = Number(routineTotals?.activeReviewCount) || 0
     const trashedReviewCount = Number(routineTotals?.trashedReviewCount) || 0
+    const unverifiedUsers = pendingEmailUsers + unboundEmailUsers
 
     return {
       generatedAt: currentTime,
@@ -896,7 +1057,10 @@ export function createAdminService({
       },
       accounts: {
         totalUsers,
+        activeUsers,
         verifiedUsers,
+        pendingEmailUsers,
+        unboundEmailUsers,
         unverifiedUsers,
         disabledUsers,
         pendingDeletionUsers,
@@ -926,6 +1090,7 @@ export function createAdminService({
       registration,
       performance,
       backup,
+      mailQuota,
       privacyBoundaries: {
         aggregateOnly: true,
         privateContentAccessible: false,
