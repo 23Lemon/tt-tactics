@@ -22,6 +22,7 @@ test("Items 1-3 CSS source satisfies mobile touch targets, 2D/3D segmented sizin
   const routinesCss = fs.readFileSync(path.join(repoRoot, "app/rally/routines.css"), "utf8")
   const webCss = fs.readFileSync(path.join(repoRoot, "web/src/web-app.css"), "utf8")
   const reviewJsx = fs.readFileSync(path.join(repoRoot, "app/rally/routine-review.jsx"), "utf8")
+  const quickLogMjs = fs.readFileSync(path.join(repoRoot, "app/rally/quick-log.mjs"), "utf8")
 
   // Item 1: Topbar single row, library button >= 44px, more button 44x44, account button >= 44px
   assert.match(rallyCss, /\.rally-topbar-inner\s*\{[\s\S]*flex-wrap:\s*nowrap/)
@@ -54,8 +55,9 @@ test("Items 1-3 CSS source satisfies mobile touch targets, 2D/3D segmented sizin
   assert.match(routinesCss, /\.routine-review-numbers select\{[^}]*min-height:44px/)
 
   // Quick-log statistical isolation remains intact (strictly qualitative rating, never count/attempts)
-  assert.match(reviewJsx, /entries:\s*\[entry\]/)
-  assert.match(reviewJsx, /rating,\s*\}\)/)
+  assert.match(reviewJsx, /buildQuickLogPayload\(/)
+  assert.match(quickLogMjs, /entries:\s*entry\s*\?\s*\[entry\]\s*:\s*\[\]/)
+  assert.match(quickLogMjs, /rating,\s*\}\)/)
 })
 
 test("Item 4 local TOTP URI parsing and QR vector generation match Microsoft Authenticator RFC 6238 format with zero network use", () => {
