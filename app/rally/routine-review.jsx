@@ -3,6 +3,7 @@ import { RotateCw } from "lucide-react"
 import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviewHistory } from "../../lib/table-tennis/round-review.mjs"
 import { QUICK_RATING_LABELS, buildQuickLogPayload, canSubmitQuickLog, describeQuickLogAction, describeQuickLogFeedback, isQuickLogDirty, resolveQuickLogTargets } from "./quick-log.mjs"
+import { summarizeHistoricalEstimate } from "./practice-review-model.mjs"
 import { createRoutineId } from "./routine-id.mjs"
 import { useRoutineStorage } from "./routine-storage-context.js"
 
@@ -537,6 +538,8 @@ function SavedSummary({ itemId, round, onSaved }) {
   </form>
 }
 
+const LAST_REPLY_PRESETS = [30, 50, 70, 90]
+
 export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, onRate, onSaved, inputRef, disabled }) {
   const { updateRoundLastReply } = useRoutineStorage()
   const [edit, setEdit] = useState(null)
@@ -544,17 +547,21 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
   const [feedback, setFeedback] = useState("")
   const [error, setError] = useState("")
 
-  function change(event) {
-    const { value } = event.currentTarget
-    const next = value === "" ? undefined : numberValue(value)
+  function applyNext(next, rawValue) {
     if (next !== undefined && !(next >= 0 && next <= 100)) return
     if (round) {
-      setEdit(current => ({ previous: current ? current.previous : rate, value, next }))
+      setEdit(current => ({ previous: current ? current.previous : rate, value: rawValue, next }))
       setError("")
       setFeedback("")
     } else {
       onRate(next)
     }
+  }
+
+  function change(event) {
+    const { value } = event.currentTarget
+    const next = value === "" ? undefined : numberValue(value)
+    applyNext(next, value)
   }
 
   async function save(event) {
@@ -573,26 +580,66 @@ export function LastReplyRate({ itemId, round, index, isPostFinal = true, rate, 
     }
   }
 
-  if (round && !edit) return <div className="notebook-last-reply">
-    <strong>{isPostFinal ? "对手接回末板" : `第 ${index + 1} 板对手回球率`}（自己估计） {rate == null ? "未评" : rate + "%"}</strong>
-    <button ref={inputRef} className="routine-button" type="button" disabled={disabled || busy} onClick={() => {
-      setFeedback("")
-      setEdit({ previous: rate, value: String(rate ?? ""), next: rate })
-      requestAnimationFrame(() => inputRef.current?.focus())
-    }}>{rate == null ? "填写估计值" : "修改估计值"}</button>
+  const currentRate = edit ? edit.next : rate
+  const badgeText = isPostFinal ? "末" : String(index + 1)
+
+  if (round && !edit) return <div className="notebook-last-reply is-readonly">
+    <div className="pr-last-reply-row">
+      <span className="pr-last-reply-badge" aria-hidden="true">{badgeText}</span>
+      <div className="pr-last-reply-copy">
+        <strong>{isPostFinal ? "对手接回末板" : `第 ${index + 1} 板对手回球率`}（主观估计）</strong>
+        <small>{isPostFinal ? `第 ${index} 板上台后的对手回球率` : "用于推算每 100 球结果"}</small>
+      </div>
+      <div className="pr-last-reply-end">
+        <span className="pr-last-reply-pill" data-unrated={rate == null || undefined}>{rate == null ? "未评" : `${rate}%`}</span>
+        <button ref={inputRef} className="routine-button pr-last-reply-edit" type="button" disabled={disabled || busy} onClick={() => {
+          setFeedback("")
+          setEdit({ previous: rate, value: String(rate ?? ""), next: rate })
+          requestAnimationFrame(() => inputRef.current?.focus())
+        }}>{rate == null ? "填写估计值" : "修改估计值"}</button>
+      </div>
+    </div>
     {feedback && <p className="routine-feedback" role="status">{feedback}</p>}
   </div>
-  const field = <label className="notebook-last-reply-field">
-    <span>
-      <strong>{isPostFinal ? "对手接回末板（自己估计）" : `第 ${index + 1} 板对手回球率（自己估计）`}</strong>
-      <small>{isPostFinal ? `第 ${index} 板上台后的对手回球率 · 仅此一处填写` : "填后可推算每 100 球结果"}</small>
-    </span>
-    <span className="notebook-last-reply-number">
-      <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未评"
-        aria-label="对手接回末板的回球率" value={edit?.value ?? rate ?? ""} onChange={change} disabled={disabled || busy}/>
-      <span aria-hidden="true">%</span>
-    </span>
-  </label>
+  const field = <>
+    <div className="pr-last-reply-row">
+      <span className="pr-last-reply-badge" aria-hidden="true">{badgeText}</span>
+      <label className="notebook-last-reply-field">
+        <span>
+          <strong>{isPostFinal ? "对手接回末板（主观估计）" : `第 ${index + 1} 板对手回球率（主观估计）`}</strong>
+          <small>{isPostFinal ? `第 ${index} 板上台后的对手回球率 · 仅此一处填写` : "填后可推算每 100 球结果"}</small>
+        </span>
+        <span className="notebook-last-reply-number">
+          <input ref={inputRef} type="text" inputMode="numeric" maxLength={3} placeholder="未评"
+            aria-label="对手接回末板的回球率" value={edit ? edit.value : rate ?? ""} onChange={change} disabled={disabled || busy}/>
+          <span aria-hidden="true">%</span>
+        </span>
+      </label>
+    </div>
+    <div className="pr-last-reply-presets" role="group" aria-label="末板对手回球率快捷档位">
+      {LAST_REPLY_PRESETS.map(preset => (
+        <button
+          key={preset}
+          type="button"
+          disabled={disabled || busy}
+          aria-pressed={currentRate === preset}
+          onClick={() => applyNext(preset, String(preset))}
+        >
+          {preset}%
+        </button>
+      ))}
+      {currentRate != null && (
+        <button
+          type="button"
+          className="pr-last-reply-clear"
+          disabled={disabled || busy}
+          onClick={() => applyNext(undefined, "")}
+        >
+          清除
+        </button>
+      )}
+    </div>
+  </>
   if (!round) return <div className="notebook-last-reply">{field}</div>
   return <form className="notebook-last-reply" onSubmit={save}>
     {field}
@@ -625,7 +672,8 @@ function SavedRound({ item, itemId, round, recent, onSaved, onReplay, selected, 
   const ratingPreview = round.entries?.length > 0 && round.entries.every(e => e.rating !== undefined)
     ? round.entries.map(e => `${STROKES[e.tech].name}·${QUICK_RATING_LABELS[e.rating] ?? e.rating}`).join("，")
     : ""
-  const excerptText = [ratingPreview, round.summary?.split("\n")[0]].filter(Boolean).join(" · ")
+  const estimateSummary = summarizeHistoricalEstimate(round)
+  const excerptText = [estimateSummary?.label, ratingPreview, round.summary?.split("\n")[0]].filter(Boolean).join(" · ")
   const excerpt = excerptText && <small className="notebook-summary-excerpt">{excerptText}</small>
   const details = <>
     {round.entries.length > 0 && <ReviewEntries entries={round.entries}/>}

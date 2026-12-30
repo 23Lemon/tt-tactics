@@ -15,7 +15,7 @@ import RouteGroupNav from './route-group-nav.jsx'
 import { rateColor, rateGradientFor } from './shot-rate.mjs'
 import { acceptExternalNote, beginNoteEdit, buildNoteSavePayload, continueNoteEdit, createNoteDraftState, isNoteDraftDirty, reconcileNoteDraftWithItem, requestCancelNoteEdit, updateNoteDraft } from './note-draft.mjs'
 import { LastReplyRate, QuickLogPanel, ReviewDate, ReviewEditor, ReviewHistory, ReviewStrokeSelect } from './routine-review.jsx'
-import RoutinePointEstimate from './routine-point-estimate.jsx'
+import RoutinePointEstimate, { LivePointEstimateStrip } from './routine-point-estimate.jsx'
 import { RoutineCourtThumb } from './notebook-thumb.jsx'
 
 export function NotebookMenu({ label, children }) {
@@ -226,8 +226,9 @@ function StrokeList({ shots, mode, active, onSelect, reference, showRates = fals
         const landing = zone ? (shot.receiver === 'opponent' ? '对手' : '我方') + zoneName(zone) : '落点待记'
         const actor = resolveShotActor(shot, i, mode)
         const mine = actor === 'me'
+        const isReceiveOpening = mode === 'receive' && i === 0
         const rate = shot.estimatedRate
-        const rating = rate == null ? '未评' : `估 ${rate}%`
+        const rating = isReceiveOpening && rate == null ? '起算点' : rate == null ? '未评' : `估 ${rate}%`
         const title = shot.name || (mine ? '我方击球' : '对手击球')
         return (
           <li key={i} className={mine ? 'from-me' : 'from-them'} data-actor={actor} data-active={active === i || undefined}>
@@ -238,7 +239,7 @@ function StrokeList({ shots, mode, active, onSelect, reference, showRates = fals
                 className="notebook-stroke-button"
                 onClick={() => onSelect(i)}
                 aria-pressed={active === i}
-                aria-label={`第${i + 1}板（${mine ? '我方' : '对手'}），${title}${showRates ? '，' + (rate == null ? '未评' : `自己估计 ${rate}%`) : ''}`}
+                aria-label={`第${i + 1}板（${mine ? '我方' : '对手'}），${title}${showRates ? '，' + (isReceiveOpening && rate == null ? '接发估算从第 2 板起算' : rate == null ? '未评' : `自己估计 ${rate}%`) : ''}`}
               >
                 <span>
                   <strong>{title}</strong>
@@ -248,12 +249,21 @@ function StrokeList({ shots, mode, active, onSelect, reference, showRates = fals
                   </small>
                 </span>
                 {showRates && (
-                  <span className="notebook-rate-value" data-zero={rate === 0} style={{ '--shot-ink': rateColor(rate, mine) }}>
-                    {rating}
-                  </span>
+                  isReceiveOpening && rate == null ? (
+                    <span className="pr-rate-origin">{rating}</span>
+                  ) : (
+                    <span className="notebook-rate-value" data-zero={rate === 0} style={{ '--shot-ink': rateColor(rate, mine) }}>
+                      {rating}
+                    </span>
+                  )
                 )}
               </button>
-              {active === i && i !== lastReply && onRate && <ShotRateSlider index={i} mine={mine} rate={rate} onChange={onRate} disabled={disabled} />}
+              {active === i && isReceiveOpening && onRate && (
+                <p className="pr-receive-origin-note">
+                  接发估算假设对手已发出此球，估率从第 2 板接发起算；你仍可在球台点击记录对手实际发球落点。
+                </p>
+              )}
+              {active === i && !isReceiveOpening && i !== lastReply && onRate && <ShotRateSlider index={i} mine={mine} rate={rate} onChange={onRate} disabled={disabled} />}
               {active === i && actualDetails}
             </div>
           </li>
@@ -330,6 +340,7 @@ function PracticeView({ item, slotId, routeIndex, draft: currentDraft, focusStep
   const [detailDirty, setDetailDirty] = useState(false)
   const start = useRef(null)
   const historyList = useRef(null)
+  const liveEstimateRef = useRef(null)
   const draftLastReplyField = useRef(null)
   const replayLastReplyField = useRef(null)
   const wasReplaying = useRef(false)
@@ -515,162 +526,201 @@ function PracticeView({ item, slotId, routeIndex, draft: currentDraft, focusStep
         )}
       </div>
 
-      {historical && (
-        <div className="nb-practice-replay">
-          <div className="notebook-rate-layout">
-            <div className="notebook-practice-court">
-              <RallyCourt
-                shots={replayVisibleShots}
-                active={replayActive}
-                hands={archivedRally}
-                reference={replayReference}
-                showRates
-                onSelect={index => setReplayStep({ id: historicalId, index })}
-              />
-              {replayTarget?.zone && (
-                <div className="notebook-landing-compare" role="status">
-                  <strong>第{replayActive + 1}板</strong>
-                  <span>计划 · {zoneName(replayTarget.zone)}</span>
-                  <span>实战 · {replayShot?.point ? zoneName(replayShot.zone) : '未记录'}</span>
+      {historical && (() => {
+        const matchInfo = resolveReviewRouteMatch(item, archivedRally)
+        const replayRouteTag = matchInfo.status === 'matched'
+          ? `线路 ${matchInfo.routeIndex + 1}`
+          : matchInfo.status === 'ambiguous'
+            ? '归属待确认'
+            : matchInfo.status === 'legacy'
+              ? '旧版未锁线路'
+              : `原线路 ${archivedRally.route + 1}`
+        return (
+          <div className="nb-practice-replay">
+            <div className="notebook-rate-layout">
+              <div className="notebook-practice-court">
+                <RallyCourt
+                  shots={replayVisibleShots}
+                  active={replayActive}
+                  hands={archivedRally}
+                  reference={replayReference}
+                  showRates
+                  onSelect={index => setReplayStep({ id: historicalId, index })}
+                />
+                {replayTarget?.zone && (
+                  <div className="notebook-landing-compare" role="status">
+                    <strong>第{replayActive + 1}板</strong>
+                    <span>计划 · {zoneName(replayTarget.zone)}</span>
+                    <span>实战 · {replayShot?.point ? zoneName(replayShot.zone) : '未记录'}</span>
+                  </div>
+                )}
+                <div className="notebook-trace-legend">
+                  {replayReference && <span className="legend-plan">套路球路</span>}
+                  <span className="legend-actual">实战球路</span>
+                  <span className="legend-unrated" style={{ '--shot-ink': rateColor() }}>
+                    未评
+                  </span>
                 </div>
-              )}
-              <div className="notebook-trace-legend">
-                {replayReference && <span className="legend-plan">套路球路</span>}
-                <span className="legend-actual">实战球路</span>
-                <span className="legend-unrated" style={{ '--shot-ink': rateColor() }}>
-                  未评
-                </span>
+              </div>
+              <div className="notebook-practice-strokes">
+                <StrokeList
+                  shots={replayVisibleShots}
+                  mode={archivedRally.mode}
+                  active={replayActive}
+                  onSelect={index => setReplayStep({ id: historicalId, index })}
+                  reference={replayReference}
+                  showRates
+                  disabled={busy}
+                  lastReply={replayReplyIndex}
+                />
+                {replayReplyIndex !== null && <LastReplyRate key={`replay:${historicalId}:${replayReplyIndex}`} itemId={item.id} round={historical}
+                  index={replayReplyIndex} isPostFinal={replayReplyIndex >= replayPlannedLength} rate={archivedRally.shots[replayReplyIndex]?.estimatedRate} inputRef={replayLastReplyField} disabled={busy}
+                  onSaved={onSaved} />}
               </div>
             </div>
-            <div className="notebook-practice-strokes">
-              <StrokeList
-                shots={replayVisibleShots}
+
+            {replayShot?.bounce && <p className="routine-feedback">{bounceLabels[replayShot.bounce]}{replayMissedPlacement && ' · ' + replayMissedPlacement}</p>}
+
+            <div className="notebook-replay">
+              <RoutinePointEstimate
                 mode={archivedRally.mode}
-                active={replayActive}
-                onSelect={index => setReplayStep({ id: historicalId, index })}
-                reference={replayReference}
-                showRates
-                disabled={busy}
-                lastReply={replayReplyIndex}
+                shots={replayAssessedShots}
+                title={sessionItem.title}
+                context="replay"
+                sourceMeta={<><ReviewDate recordedAt={historical.recordedAt} /> · {replayRouteTag}</>}
+                onRate={focusReplayRate}
+                canRate={index => index === replayReplyIndex}
               />
-            </div>
-          </div>
-
-          {replayReplyIndex !== null && <LastReplyRate key={`replay:${historicalId}:${replayReplyIndex}`} itemId={item.id} round={historical}
-            index={replayReplyIndex} isPostFinal={replayReplyIndex >= replayPlannedLength} rate={archivedRally.shots[replayReplyIndex]?.estimatedRate} inputRef={replayLastReplyField} disabled={busy}
-            onSaved={onSaved} />}
-
-          {replayShot?.bounce && <p className="routine-feedback">{bounceLabels[replayShot.bounce]}{replayMissedPlacement && ' · ' + replayMissedPlacement}</p>}
-
-          <div className="notebook-replay">
-            <RoutinePointEstimate mode={archivedRally.mode} shots={replayAssessedShots} title={sessionItem.title}
-              onRate={focusReplayRate} canRate={index => index === replayReplyIndex} />
-            {historical.summary && <p className="routine-note">{historical.summary}</p>}
-          </div>
-        </div>
-      )}
-
-      {draft && (
-        <div className="nb-practice-live" hidden={Boolean(historical)}>
-          <QuickLogPanel
-            item={sessionItem}
-            draft={draft}
-            hidden={!visible || Boolean(historical)}
-            busy={busy}
-            onBusyChange={setQuickBusy}
-            onEdit={freezePlan}
-            onDirtyChange={setQuickDirty}
-            onSaved={(reviews, id) => save(reviews, id, { fromQuick: true })}
-          />
-
-          {planChanged && (
-            <p role="status" className="routine-feedback">套路已在另一处更新。这次实战仍按开始填写时的线路保存。</p>
-          )}
-
-          <div className="notebook-section-divider">
-            <h3>详细记录 · 逐板估率、实测落点与次数</h3>
-            <small>估率、文字小结和快记感受都不计入实际次数。</small>
-          </div>
-
-          <div className="notebook-rate-layout" ref={rateLayout}>
-            <div className="notebook-practice-court">
-              <RallyCourt
-                shots={draftVisibleShots}
-                active={draftActive}
-                hands={sessionItem}
-                reference={draftReference}
-                showRates
-                goal={draftShot?.point && draftTarget?.zone && draftTarget.zone !== draftShot.zone ? draftTarget : undefined}
-                onSelect={onFocus}
-                onAim={busy ? undefined : (point) => changeShot({ point })}
-                label={!draftTarget && !draftShot?.point ? `第${draftActive + 1}板 · 点接球半台记录实际落点` : undefined}
-              />
-              {draftTarget?.zone && (
-                <div className="notebook-landing-compare" role="status">
-                  <strong>第{draftActive + 1}板</strong>
-                  <span>计划 · {zoneName(draftTarget.zone)}</span>
-                  <span>实战 · {draftShot?.point ? zoneName(draftShot.zone) : '未记录'}</span>
+              {historical.summary && (
+                <div className="pr-replay-summary">
+                  <small>本次局后小结</small>
+                  <p className="routine-note">{historical.summary}</p>
                 </div>
               )}
-              <div className="notebook-trace-legend">
-                {draftReference && <span className="legend-plan">套路球路</span>}
-                <span className="legend-actual">实战球路</span>
-                <span className="legend-unrated" style={{ '--shot-ink': rateColor() }}>
-                  未评
-                </span>
-              </div>
-            </div>
-            <div className="notebook-practice-strokes">
-              <StrokeList
-                shots={draftVisibleShots}
-                mode={sessionItem.mode}
-                active={draftActive}
-                onSelect={onFocus}
-                reference={draftReference}
-                showRates
-                onRate={(estimatedRate) => changeShot({ estimatedRate })}
-                disabled={busy}
-                lastReply={draftReplyIndex}
-                actualDetails={<PracticeShotDetails draft={draft} active={draftActive} technique={draftTechnique}
-                  target={draftTarget} observation={observed[draftActive]} shot={draftShot} missedPlacement={draftMissedPlacement}
-                  onChange={changeShot} disabled={busy} />}
-              />
-              {draftVisibleShots.length < maxObservedShots && <div className="notebook-strokes-footer">
-                <button type="button" className="routine-text-button" disabled={busy} onClick={appendObservation}>
-                  ＋ 加记下一板
-                </button>
-              </div>}
             </div>
           </div>
+        )
+      })()}
 
-          {draftReplyIndex !== null && <LastReplyRate key={`draft:${draftReplyIndex}`} itemId={item.id} round={undefined}
-            index={draftReplyIndex} isPostFinal={draftReplyIndex >= draftPlannedLength} rate={observed[draftReplyIndex]?.estimatedRate} inputRef={draftLastReplyField} disabled={busy}
-            onRate={estimatedRate => changeShot({ estimatedRate }, draftReplyIndex)} onSaved={onSaved} />}
+      {draft && (() => {
+        const liveRouteLabel = routineRoutes(sessionItem.steps).length > 1 ? `线路 ${routeIndex + 1}` : ''
+        return (
+          <div className="nb-practice-live" hidden={Boolean(historical)}>
+            <QuickLogPanel
+              item={sessionItem}
+              draft={draft}
+              hidden={!visible || Boolean(historical)}
+              busy={busy}
+              onBusyChange={setQuickBusy}
+              onEdit={freezePlan}
+              onDirtyChange={setQuickDirty}
+              onSaved={(reviews, id) => save(reviews, id, { fromQuick: true })}
+            />
 
-          <ReviewEditor
-            key={formKey}
-            item={sessionItem}
-            hidden={!visible || Boolean(historical)}
-            rally={rally}
-            rallyPlan={rallyPlan}
-            countTargets={countTargets}
-            step={draftActive}
-            busy={busy}
-            onBusyChange={setDetailBusy}
-            onEdit={freezePlan}
-            onDirtyChange={setDetailDirty}
-            onSaved={save}
-          >
-            <RoutinePointEstimate mode={sessionItem.mode} shots={draftAssessedShots} title={sessionItem.title}
-              onRate={focusDraftRate} canRate={index => !busy && index < maxObservedShots} />
-          </ReviewEditor>
-          {recent && (
-            <p className="routine-feedback" role="status">
-              已保存到下方的单次实战记录。
-            </p>
-          )}
-        </div>
-      )}
+            {planChanged && (
+              <p role="status" className="routine-feedback">套路已在另一处更新。这次实战仍按开始填写时的线路保存。</p>
+            )}
+
+            <div className="notebook-section-divider">
+              <h3>详细记录 · 逐板估率、实测落点与次数</h3>
+              <small>估率、文字小结和快记感受都不计入实际次数。</small>
+            </div>
+
+            <div className="notebook-rate-layout" ref={rateLayout}>
+              <div className="notebook-practice-court">
+                <RallyCourt
+                  shots={draftVisibleShots}
+                  active={draftActive}
+                  hands={sessionItem}
+                  reference={draftReference}
+                  showRates
+                  goal={draftShot?.point && draftTarget?.zone && draftTarget.zone !== draftShot.zone ? draftTarget : undefined}
+                  onSelect={onFocus}
+                  onAim={busy ? undefined : (point) => changeShot({ point })}
+                  label={!draftTarget && !draftShot?.point ? `第${draftActive + 1}板 · 点接球半台记录实际落点` : undefined}
+                />
+                {draftTarget?.zone && (
+                  <div className="notebook-landing-compare" role="status">
+                    <strong>第{draftActive + 1}板</strong>
+                    <span>计划 · {zoneName(draftTarget.zone)}</span>
+                    <span>实战 · {draftShot?.point ? zoneName(draftShot.zone) : '未记录'}</span>
+                  </div>
+                )}
+                <div className="notebook-trace-legend">
+                  {draftReference && <span className="legend-plan">套路球路</span>}
+                  <span className="legend-actual">实战球路</span>
+                  <span className="legend-unrated" style={{ '--shot-ink': rateColor() }}>
+                    未评
+                  </span>
+                </div>
+                <LivePointEstimateStrip
+                  mode={sessionItem.mode}
+                  shots={draftAssessedShots}
+                  routeLabel={liveRouteLabel}
+                  onRate={focusDraftRate}
+                  canRate={index => !busy && index < maxObservedShots}
+                  onJumpToDetail={() => revealNotebook(liveEstimateRef.current)}
+                />
+              </div>
+              <div className="notebook-practice-strokes">
+                <StrokeList
+                  shots={draftVisibleShots}
+                  mode={sessionItem.mode}
+                  active={draftActive}
+                  onSelect={onFocus}
+                  reference={draftReference}
+                  showRates
+                  onRate={(estimatedRate) => changeShot({ estimatedRate })}
+                  disabled={busy}
+                  lastReply={draftReplyIndex}
+                  actualDetails={<PracticeShotDetails draft={draft} active={draftActive} technique={draftTechnique}
+                    target={draftTarget} observation={observed[draftActive]} shot={draftShot} missedPlacement={draftMissedPlacement}
+                    onChange={changeShot} disabled={busy} />}
+                />
+                {draftVisibleShots.length < maxObservedShots && <div className="notebook-strokes-footer">
+                  <button type="button" className="routine-text-button" disabled={busy} onClick={appendObservation}>
+                    ＋ 加记下一板
+                  </button>
+                </div>}
+                {draftReplyIndex !== null && <LastReplyRate key={`draft:${draftReplyIndex}`} itemId={item.id} round={undefined}
+                  index={draftReplyIndex} isPostFinal={draftReplyIndex >= draftPlannedLength} rate={observed[draftReplyIndex]?.estimatedRate} inputRef={draftLastReplyField} disabled={busy}
+                  onRate={estimatedRate => changeShot({ estimatedRate }, draftReplyIndex)} onSaved={onSaved} />}
+              </div>
+            </div>
+
+            <RoutinePointEstimate
+              sectionRef={liveEstimateRef}
+              mode={sessionItem.mode}
+              shots={draftAssessedShots}
+              title={sessionItem.title}
+              context="live"
+              sourceMeta={liveRouteLabel || undefined}
+              onRate={focusDraftRate}
+              canRate={index => !busy && index < maxObservedShots}
+            />
+
+            <ReviewEditor
+              key={formKey}
+              item={sessionItem}
+              hidden={!visible || Boolean(historical)}
+              rally={rally}
+              rallyPlan={rallyPlan}
+              countTargets={countTargets}
+              step={draftActive}
+              busy={busy}
+              onBusyChange={setDetailBusy}
+              onEdit={freezePlan}
+              onDirtyChange={setDetailDirty}
+              onSaved={save}
+            />
+            {recent && (
+              <p className="routine-feedback" role="status">
+                已保存到下方的单次实战记录。
+              </p>
+            )}
+          </div>
+        )
+      })()}
 
       <ReviewHistory item={item} activeRoute={orphaned ? null : routeIndex} routeDetached={orphaned} recentlySaved={recent} activeRound={historicalId} onSaved={onSaved}
         onReplay={viewRound} listRef={historyList} />
@@ -1317,14 +1367,25 @@ export default function NotebookDetail({
           </div>
         </div>
 
-        {showRates && <div className="notebook-previous-rate">
-          <span>最近一次估计的各板成功率</span>
-          {latestRound && <button type="button" className="routine-text-button" onClick={() => {
-            selectReplay(route, latestRound.id)
-            choose('round', route, 0)
-          }}>查看这次实战</button>}
-        </div>}
-        {rated && <RoutinePointEstimate key={route} mode={item.mode} shots={practiceShots(rated, planned, rated.shots)} title={item.title} />}
+        {rated && (
+          <RoutinePointEstimate
+            key={route}
+            mode={item.mode}
+            shots={practiceShots(rated, planned, rated.shots)}
+            title={item.title}
+            context="latest"
+            sourceMeta={<>
+              {latestRound && <ReviewDate recordedAt={latestRound.recordedAt} />}
+              {routes.length > 1 && `${latestRound ? ' · ' : ''}线路 ${route + 1}`}
+            </>}
+            sourceAction={latestRound ? (
+              <button type="button" className="pr-source-action" onClick={() => {
+                selectReplay(route, latestRound.id)
+                choose('round', route, 0)
+              }}>查看这次实战</button>
+            ) : null}
+          />
+        )}
 
         <RoutineNoteCard
           key={item.id}
