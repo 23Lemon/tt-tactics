@@ -122,13 +122,20 @@
     color: var(--library-ink);
   }
 }
+/* Prevent host overscroll rubber-banding/chaining while keeping vertical scroll and pinch-zoom intact. */
+html:has(.rally-app[data-library]),
+body:has(.rally-app[data-library]) {
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: none;
+}
 .rally-app[data-library] .rally-main { padding: 0; max-width: none; }
 .blib-shell {
   --card-w: min(80vw, 390px, max(276px, 43dvh));
-  --card-h: clamp(300px, 50.5dvh, min(113vw, 510px));
+  --card-h: clamp(280px, 47.5dvh, min(113vw, 500px));
   --content-w: min(89vw, 435px);
   text-align: center;
   overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 .blib-shell button, .blib-summary-list .blib-summary-row {
   background: none;
@@ -160,7 +167,7 @@
   justify-content: center;
   align-items: center;
 }
-.blib-intro { min-height: clamp(100px, 17dvh, 174px); gap: 6px; width: var(--content-w); }
+.blib-intro { min-height: clamp(92px, 14.5dvh, 164px); gap: 6px; width: var(--content-w); }
 .blib-intro p, .blib-shell .blib-previous { font-size: 14px; color: var(--library-muted); font-weight: 500; }
 .blib-shell .blib-previous { margin-block: 0 -4px; line-height: 1.3; }
 .blib-roles { display: flex; gap: 26px; }
@@ -264,6 +271,7 @@
   place-items: center;
   isolation: isolate;
   touch-action: pan-y pinch-zoom;
+  overscroll-behavior-x: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -311,8 +319,22 @@
   pointer-events: none;
   background: repeating-radial-gradient(ellipse 20cqw 15cqw at 110% -6%, transparent 0 28%, #ffffff70 30%, transparent 32%);
 }
-.blib-card[data-active=true] { z-index: 2; }
+.blib-card[data-active=true] { z-index: 2; opacity: 1; }
 .blib-card[data-active=false] { opacity: .76; filter: drop-shadow(0 4px 8px #102f2918); }
+.blib-card[data-stage="side"] { z-index: 1; }
+.blib-card[data-stage="outer"] { z-index: 0; opacity: 0; pointer-events: none; }
+.blib-deck[data-dragging="true"] .blib-card[data-offset="2"] {
+  opacity: calc(var(--drag-left, 0) * .76);
+}
+.blib-deck[data-dragging="true"] .blib-card[data-offset="-2"] {
+  opacity: calc(var(--drag-right, 0) * .76);
+}
+.blib-deck[data-dragging="true"] .blib-card[data-offset="-1"] {
+  opacity: calc(.76 * (1 - var(--drag-left, 0) * .85));
+}
+.blib-deck[data-dragging="true"] .blib-card[data-offset="1"] {
+  opacity: calc(.76 * (1 - var(--drag-right, 0) * .85));
+}
 .blib-card[data-active=false] .blib-play { opacity: 0; visibility: hidden; }
 .blib-card-top { padding: 8% 7% 0; text-align: left; position: relative; }
 .blib-card-top span {
@@ -428,7 +450,8 @@
 .blib-play { margin-left: auto; width: 39px; height: 39px; display: grid; place-items: center; border: 1.4px solid; border-radius: 50%; }
 .blib-card .blib-hit { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; touch-action: pan-y pinch-zoom; }
 .blib-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.blib-caption { min-height: clamp(28px, 5.4dvh, 46px); display: grid; align-items: end; padding-inline: 12px; }
+.blib-caption { min-height: clamp(24px, 4.4dvh, 42px); display: grid; align-items: end; padding-inline: 12px; }
+.blib-step-section[data-step="0"] .blib-caption:not(:has(p)) { min-height: 8px; }
 .blib-caption p { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14.5px; font-weight: 550; line-height: 1.35; }
 .blib-caption p svg { flex: none; color: #156051; }
 .blib-pager, .blib-pager div { display: flex; align-items: center; justify-content: center; }
@@ -462,7 +485,7 @@
   .blib-deck[data-dragging="true"] .blib-hit {
     cursor: grabbing;
   }
-  .blib-deck:not([data-dragging="true"]) .blib-card[data-active=false]:hover {
+  .blib-deck:not([data-dragging="true"]) .blib-card[data-stage="side"]:hover {
     opacity: .92;
   }
   .blib-pager .blib-nav-arrow:hover:not(:disabled) {
@@ -674,18 +697,18 @@
   .blib-deck { --spread: 84%; }
 }
 @media (max-height: 720px) {
-  .blib-intro { min-height: 96px; gap: 2px; }
-  .blib-caption { min-height: 27px; }
+  .blib-intro { min-height: 88px; gap: 2px; }
+  .blib-caption { min-height: 24px; }
   .blib-center { padding-block: 5px; }
-  .blib-shell { --card-w: min(80vw, 290px); --card-h: max(291px, 49dvh); }
+  .blib-shell { --card-w: min(80vw, 290px); --card-h: clamp(260px, 46dvh, 330px); }
   .blib-pager { margin-top: 4px; }
   .rally-app[data-library][data-has-toast] .blib-shell { --card-h: max(248px, 42dvh); }
 }
 @media (max-height: 610px) {
   .rally-app[data-library] .rally-topbar-inner { min-height: 48px; height: 48px; padding-block: 2px; }
   .blib-step-section, .blib-complete { min-height: calc(100dvh - 48px - env(safe-area-inset-bottom)); padding-bottom: 8px; }
-  .blib-shell { --card-h: 275px; --card-w: min(80vw, 250px); }
-  .blib-intro { min-height: 84px; gap: 1px; }
+  .blib-shell { --card-h: clamp(220px, 43dvh, 268px); --card-w: min(78vw, 250px); }
+  .blib-intro { min-height: 80px; gap: 1px; }
   .blib-caption { min-height: 24px; }
   .blib-card-top { padding-top: 5%; }
   .blib-paddle { top: 15%; }
@@ -711,7 +734,7 @@
   .rally-app[data-library] .rally-topbar-right { gap: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .blib-card { transition: transform .42s cubic-bezier(.2,.82,.21,1), opacity .28s; }
+  .blib-card { transition: transform .42s cubic-bezier(.2,.82,.21,1), opacity .32s cubic-bezier(.2,.82,.21,1); }
   .blib-deck[data-dragging] .blib-card { transition: none; }
   .blib-card[data-active=true] .blib-paddle { animation: blib-swing .44s ease-out; }
   .blib-deck { animation: blib-rise .33s ease-out; }
