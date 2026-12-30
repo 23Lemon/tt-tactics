@@ -1,0 +1,4738 @@
+/* Formal 「自己编」 (逐板球台) theme and layout.
+ * Strictly scoped to .rally-app[data-editor] so 「套路库」 ([data-library]),
+ * the notebook, and standalone Web account dialogs stay isolated.
+ */
+
+.rally-app[data-editor] {
+  /* Core tokens: Pine #123E35, Table #11594F, Soft Gold #EFC65B / #FCF5DF, Coral Red #C35443 / #FFF0EB */
+  --pine-950: #102f29;
+  --pine-900: #123e35;
+  --pine-800: #11594f;
+  --pine-650: #126956;
+  --leaf-400: #8de7b0;
+  --leaf-300: #a7f0ba;
+  --leaf-100: #defbe6;
+  --leaf-50: #edfaf0;
+  --field: #dbf9e7;
+  --mint-quiet: #ecf9f0;
+  --chalk: #f7f9f5;
+  --slate: #516860;
+  --stroke: #d8e3dc;
+  --paper: #ffffff;
+  --sun: #efc65b;
+  --sun-surface: #fcf5df;
+  --sun-ink: #7a4e08;
+  --sky: #a5deff;
+  --coral: #c35443;
+  --coral-strong: #b54535;
+  --coral-ink: #8e3023;
+  --coral-surface: #fff0eb;
+  --wash: #e2eee6;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --radius-sm: 12px;
+  --radius-lg: 24px;
+  --tap: 44px;
+
+  --surface: var(--chalk);
+  --text: var(--pine-950);
+  --quiet: var(--slate);
+  --control: var(--pine-900);
+  --selected: var(--leaf-100);
+  --highlight: var(--leaf-300);
+  --brand: var(--pine-650);
+  --rally-soft: var(--surface);
+  --rally-paper: var(--paper);
+  --rally-ink: var(--text);
+  --rally-line: var(--stroke);
+  --rally-muted: var(--quiet);
+  --rally-accent: var(--brand);
+  --rally-selected: var(--selected);
+  --rally-danger: var(--coral-strong);
+  --rally-danger-bg: var(--coral-surface);
+  --rally-danger-line: var(--coral);
+  --court-felt: var(--pine-800);
+  --court-track: #ebfff5;
+  --court-chalk: #ffffff;
+  --court-focus: var(--sun);
+  --bat: var(--leaf-400);
+  --mini-surface: #c8dfd6;
+  --gutter: clamp(12px, 3.6vw, 24px);
+  --dock-surface: var(--control);
+  --dock-light: var(--highlight);
+  --safe: env(safe-area-inset-bottom, 0px);
+  --ease: cubic-bezier(.2, .7, .3, 1);
+
+  color: var(--text);
+  background: var(--surface);
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.rally-app[data-editor] :is(h1, h2, h3, b, strong) {
+  font-weight: 700;
+}
+
+.rally-app[data-editor] :where(.editor-nav, .editor-why, .editor-fine) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  color: inherit;
+  min-height: var(--tap);
+  padding: 0;
+}
+
+.rally-app[data-editor] button:focus-visible,
+.rally-app[data-editor] summary:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: -3px;
+}
+
+.rally-app[data-editor] .tt-board button:focus-visible {
+  outline-color: var(--sun);
+}
+
+/* ── Topbar ──────────────────────────────────────────────────────────────── */
+.rally-app[data-editor] .rally-topbar {
+  border: 0;
+  background: none;
+  position: relative;
+  z-index: 20;
+}
+
+.rally-app[data-editor] .rally-topbar-inner {
+  min-height: 0;
+  height: 58px;
+  max-width: 1260px;
+  margin: auto;
+  padding: 10px var(--gutter);
+}
+
+.rally-app[data-editor] .rally-brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.rally-app[data-editor] :is(.rally-view-switch, .rally-view-switch button, .rally-icon-button, .rally-library-button) {
+  padding: 0;
+  color: var(--text);
+  background: none;
+  box-shadow: none;
+  border: 0;
+}
+
+.rally-app[data-editor] .rally-view-switch {
+  gap: 15px;
+  padding-left: 5px;
+}
+
+.rally-app[data-editor] .rally-view-switch button {
+  color: var(--quiet);
+  font-weight: 600;
+  font-size: 14px;
+  height: 44px;
+  min-width: 44px;
+}
+
+.rally-app[data-editor] .rally-view-switch button[aria-pressed='true'] {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .rally-library-button {
+  font-size: 0;
+  gap: 0;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 999px;
+}
+
+.rally-app[data-editor] .rally-icon-button {
+  border-radius: 999px;
+}
+
+.rally-app[data-editor] :is(.rally-icon-button, .rally-library-button) svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+/* Harmonize standalone Web account button inside the frameless editor topbar. */
+.rally-app[data-editor] .web-account-button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+  padding: 0 8px;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .web-account-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.rally-app[data-editor] .web-account-button[data-signed-in='true'] {
+  background: var(--leaf-100);
+  color: var(--control);
+}
+
+.rally-app[data-editor] .web-account-button[data-offline='true'] {
+  background: var(--sun-surface);
+  color: var(--sun-ink);
+}
+
+.rally-app[data-editor] .web-account-button[data-attention='true'] {
+  background: var(--coral-surface);
+  color: var(--coral-ink);
+}
+
+.rally-app[data-editor] .rally-overflow-menu {
+  border-radius: 18px;
+  max-height: calc(100dvh - 68px);
+  overflow: auto;
+}
+
+.rally-app[data-editor] .rally-overflow-menu > button[role='menuitem'] {
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .editor-move-undo,
+.rally-app[data-editor] .editor-trim-undo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 1;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  color: var(--brand);
+  background: none;
+  font-weight: 650;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .editor-small-undo,
+.rally-app[data-editor] .editor-short-exit {
+  display: none;
+}
+
+/* ── Main container & Landing (Override #1: frameless starting court, no example list) ── */
+.rally-app[data-editor] .rally-main {
+  padding: 0 var(--gutter);
+  width: 100%;
+  max-width: 1260px;
+  margin: auto;
+}
+
+.rally-app[data-editor] .rally-landing {
+  max-width: 540px;
+  display: block;
+  margin: auto;
+  padding-block: 0 calc(28px + var(--safe));
+}
+
+.rally-app[data-editor] .editor-landing-heading {
+  text-align: center;
+  padding: clamp(12px, 3.5dvh, 48px) 0 clamp(14px, 3.2dvh, 36px);
+}
+
+.rally-app[data-editor] .editor-landing-heading h1 {
+  font-size: clamp(28px, 8vw, 38px);
+  line-height: 1.25;
+  font-weight: 800;
+  letter-spacing: -.045em;
+}
+
+.rally-app[data-editor] .editor-landing-heading p {
+  font-size: 15px;
+  color: var(--quiet);
+  margin-top: 6px;
+}
+
+.rally-app[data-editor] .starting-court-lead {
+  display: none;
+}
+
+/* Frameless court directly on page background; keeps rackets + gentle table drop-shadow. */
+.rally-app[data-editor] .starting-court {
+  padding: 4px 6px 26px;
+  margin: 0 auto 8px;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  position: relative;
+  overflow: visible;
+}
+
+.rally-app[data-editor] .starting-court .rally-court-players {
+  padding: 0 2px;
+  margin-bottom: 12px;
+}
+
+.rally-app[data-editor] .starting-court .tt-board {
+  --tt-cloth: var(--pine-800);
+  --tt-mark: #ffffff;
+  margin: 10px auto 12px;
+  padding: 0 4px;
+}
+
+.rally-app[data-editor] .starting-court .tt-map {
+  filter: drop-shadow(0 12px 16px rgba(18, 62, 53, 0.14));
+}
+
+.rally-app[data-editor] .starting-court .rally-player-chip {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 5px;
+  align-items: center;
+}
+
+.rally-app[data-editor] .starting-court .rally-player-chip .editor-surface {
+  grid-column: 2;
+}
+
+.rally-app[data-editor] .starting-court .rally-player-chip[data-actor='opponent'] {
+  grid-template-columns: 1fr auto;
+}
+
+.rally-app[data-editor] .starting-court .rally-player-chip[data-actor='opponent'] .editor-surface {
+  grid-column: 1;
+  justify-content: end;
+}
+
+.rally-app[data-editor] .starting-court .rally-player-chip[data-actor='opponent'] .editor-emblem {
+  grid-column: 2;
+}
+
+.rally-app[data-editor] .rally-landing .rally-player-chip::after {
+  display: none;
+}
+
+.rally-app[data-editor] .court-starter strong {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -.04em;
+  color: var(--paper);
+}
+
+.rally-app[data-editor] .court-starter small {
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+.rally-app[data-editor] .rally-landing-tools {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 18px 0 12px;
+}
+
+.rally-app[data-editor] .rally-landing-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: none;
+  border: 0;
+  color: var(--brand);
+  font-size: 15px;
+  font-weight: 650;
+  gap: 8px;
+}
+
+.rally-app[data-editor] .rally-landing-tool svg {
+  width: 20px;
+  height: 20px;
+}
+
+.rally-app[data-editor] .rally-landing .rally-link-button {
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .rally-landing-section {
+  border-color: var(--stroke);
+  padding: 12px 4px 0;
+}
+
+.rally-app[data-editor] .rally-landing-section-head {
+  padding-block: 0;
+}
+
+.rally-app[data-editor] .rally-landing-section-head h2 {
+  font-size: 18px;
+  color: var(--text);
+  letter-spacing: -.03em;
+}
+
+.rally-app[data-editor] .rally-landing .rally-recent-row {
+  padding: 8px 0;
+}
+
+.rally-app[data-editor] .rally-recent-row button {
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .rally-recent-open {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .rally-recent-practice {
+  font-size: 14px;
+}
+
+/* ── Player Chips & Emblems ──────────────────────────────────────────────── */
+.rally-app[data-editor] .rally-court-players {
+  padding: 0;
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rally-app[data-editor] .rally-player-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-height: 44px;
+  height: auto;
+  padding: 0 2px;
+  font-size: 12px;
+  background: none;
+  color: var(--quiet);
+  line-height: 1.25;
+  border: none;
+  white-space: normal;
+  text-align: left;
+}
+
+.rally-app[data-editor] .rally-player-chip[data-actor='opponent'] {
+  text-align: right;
+  justify-content: end;
+}
+
+.rally-app[data-editor] .rally-player-chip strong {
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.rally-app[data-editor] .rally-player-chip[data-actor='opponent'] strong {
+  grid-column: 1;
+}
+
+.rally-app[data-editor] .rally-player-chip strong em {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--quiet);
+  font-style: normal;
+}
+
+.rally-app[data-editor] .rally-player-chip .editor-surface {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 2px;
+  line-height: 1.3;
+  align-items: center;
+}
+
+.rally-app[data-editor] .editor-surface i {
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .rally-player-chip::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.4px 1.4px 0;
+  transform: translateY(-1px) rotate(45deg);
+  margin-inline: 0 3px;
+}
+
+.rally-app[data-editor] .editor-emblem {
+  width: 32px;
+  flex: none;
+  color: var(--control);
+  display: block;
+}
+
+/* ── Workspace Navigation (Mode + Step Strip + Routes) ───────────────────── */
+.rally-app[data-editor] .editor-nav {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 44px;
+  position: relative;
+}
+
+.rally-app[data-editor] .editor-nav:has(.editor-routes-trigger) {
+  column-gap: 4px;
+}
+
+.rally-app[data-editor] .editor-modes {
+  display: flex;
+  gap: 13px;
+  flex: none;
+}
+
+.rally-app[data-editor] .editor-modes button {
+  position: relative;
+  color: var(--quiet);
+  font-weight: 500;
+  min-width: 44px;
+  font-size: 15px;
+}
+
+.rally-app[data-editor] .editor-modes button[aria-pressed='true'] {
+  font-weight: 800;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .editor-modes button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 3px;
+  inset-inline: 19%;
+  height: 3px;
+  background: currentColor;
+  border-radius: 4px;
+}
+
+.rally-app[data-editor] .rally-history-strip {
+  justify-self: center;
+  gap: 0;
+  align-items: center;
+  padding: 0;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+
+.rally-app[data-editor] .rally-step-pill {
+  position: relative;
+  border: 0;
+  box-shadow: none;
+  background: none;
+  flex: 0 0 auto;
+  min-width: 44px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  opacity: 1;
+  color: var(--quiet);
+  border-radius: 10px;
+  scroll-snap-align: center;
+}
+
+.rally-app[data-editor] .rally-step-pill::before,
+.rally-app[data-editor] .rally-step-pill::after {
+  content: '';
+  position: absolute;
+  height: 1.5px;
+  background: var(--stroke);
+  width: 8px;
+  top: calc(50% - 1px);
+  right: 0;
+}
+
+.rally-app[data-editor] .rally-step-pill::before {
+  left: 0;
+}
+
+.rally-app[data-editor] .rally-step-pill:first-child::before,
+.rally-app[data-editor] .rally-step-pill:last-child::after {
+  display: none;
+}
+
+.rally-app[data-editor] .rally-step-pill b,
+.rally-app[data-editor] .editor-ball-number {
+  width: 25px;
+  height: 25px;
+  font: 700 14px/1 system-ui, sans-serif;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--stroke);
+  border-radius: 50%;
+  background: var(--paper);
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-step-pill[data-actor='opponent'] b,
+.rally-app[data-editor] .editor-ball-number[data-actor='opponent'] {
+  border-radius: 8px;
+}
+
+.rally-app[data-editor] .rally-step-pill[data-state='done'] b {
+  background: #d9efe1;
+  border: 0;
+  box-shadow: inset 0 0 0 1px #b1d5bf;
+  color: var(--control);
+}
+
+.rally-app[data-editor] .rally-step-pill[aria-current] b {
+  color: #ffffff;
+  border: 0;
+  background: var(--control);
+  width: 30px;
+  height: 30px;
+}
+
+.rally-app[data-editor] .rally-step-pill[data-state='error'] b,
+.rally-app[data-editor] .editor-fault {
+  background: var(--coral-strong);
+  border: 0;
+  color: #ffffff;
+}
+
+.rally-app[data-editor] .rally-step-pill .editor-fault {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  font: 800 12px/1 system-ui;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--surface);
+  border-radius: 50%;
+}
+
+.rally-app[data-editor] .editor-ball-number {
+  width: 28px;
+  height: 28px;
+  font-size: 15px;
+  background: var(--sun);
+  border: none;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .editor-ball-number[data-actor='opponent'] {
+  background: var(--sky);
+}
+
+.rally-app[data-editor] .editor-routes-trigger {
+  flex: none;
+  min-width: 48px;
+  font-size: 13px;
+  line-height: 1.2;
+  color: var(--brand);
+  font-weight: 700;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rally-app[data-editor] .editor-routes-trigger svg {
+  flex: none;
+}
+
+.rally-app[data-editor] .editor-routes-trigger span,
+.rally-app[data-editor] .editor-routes-trigger svg:last-child {
+  display: none;
+}
+
+.rally-app[data-editor] .editor-route-notice {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--sun-surface);
+  color: var(--sun-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── Workspace Grid & Court Stage ────────────────────────────────────────── */
+.rally-app[data-editor] .rally-workspace {
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 0;
+}
+
+.rally-app[data-editor] .rally-workspace[data-actor='opponent'] {
+  --field: #d5f7ef;
+  --mint-quiet: #eaf8f3;
+}
+
+.rally-app[data-editor] :is(.rally-court-column, .rally-panel-column) {
+  display: block;
+  position: static;
+}
+
+.rally-app[data-editor] .rally-court-stage[data-sticky] {
+  position: relative;
+  top: auto;
+  z-index: auto;
+  isolation: isolate;
+  background: var(--field);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+
+.rally-app[data-editor] .rally-court-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  opacity: .76;
+  border-radius: inherit;
+  background: repeating-radial-gradient(ellipse 72px 48px at 103% -3%, transparent 0 23px, #fff9 24px, transparent 25px);
+  mask-image: linear-gradient(232deg, #111, transparent 60%);
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.rally-display-switch) {
+  display: grid;
+  grid-template-columns: 100%;
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.rally-display-switch) .rally-court-players,
+.rally-app[data-editor] .rally-court-stage .rally-display-switch {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-court-players {
+  padding: 4px 15px 0;
+  margin: 0;
+  min-height: 48px;
+  width: 100%;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip {
+  min-width: 0;
+  display: grid;
+  align-items: center;
+  max-width: calc(50% - 44px);
+  grid-template-columns: auto auto 10px;
+  justify-content: start;
+  justify-items: start;
+  column-gap: 4px;
+  row-gap: 1px;
+  align-content: center;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip strong {
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip span {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-wrap: balance;
+  word-break: normal;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip::after {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip .editor-emblem {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent'] {
+  grid-template-columns: auto 10px auto;
+  justify-items: end;
+  justify-content: end;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent'] .editor-emblem {
+  grid-column: 3;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent']::after {
+  grid-column: 2;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent'] span {
+  grid-column: 1 / 3;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent'] .editor-surface {
+  justify-content: end;
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.rally-display-switch) .rally-player-chip {
+  max-width: calc(50% - 49px);
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-player-chip:has(span:only-child) {
+  display: flex;
+}
+
+/* 2D play + 3D toggle controls centered at top of court stage */
+.rally-app[data-editor] .editor-play {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  z-index: 4;
+  height: 44px;
+  width: 44px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--control);
+  padding: 0;
+}
+
+.rally-app[data-editor] .editor-play span {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #ffffffad;
+  box-shadow: 0 1px 2px #133b281f;
+  border: 1px solid var(--control);
+}
+
+.rally-app[data-editor] .editor-play svg {
+  margin-left: 2px;
+}
+
+.rally-app[data-editor] .editor-play small {
+  position: absolute;
+  bottom: -5px;
+  right: 0;
+  background: var(--control);
+  color: #ffffff;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.rally-app[data-editor] .editor-play:hover span {
+  background: var(--highlight);
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.rally-display-switch) .editor-play {
+  transform: translateX(-100%);
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-display-switch {
+  display: flex;
+  position: static;
+  z-index: 4;
+  background: none;
+  margin: 0;
+  padding: 0;
+  width: 58px;
+  height: 44px;
+  justify-content: center;
+  justify-self: center;
+  align-self: center;
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.editor-play) .rally-display-switch {
+  align-self: end;
+  justify-self: center;
+  transform: translateX(24px);
+  width: 48px;
+  position: relative;
+  right: auto;
+  top: auto;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-display-switch button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--brand);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-display-switch button[aria-pressed='true'] {
+  display: none;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-replay-fallback {
+  color: var(--coral-ink);
+  padding: 4px 16px;
+}
+
+/* Embedded 3D viewer single toolbar */
+.rally-app[data-editor] .rally-court-stage:has(> .rally-replay[open]) > .rally-display-switch {
+  grid-area: 1 / 1;
+  align-self: start;
+  justify-self: start;
+  margin-inline-start: 10px;
+  transform: none;
+  width: auto;
+  height: 44px;
+  z-index: 2;
+  position: relative;
+  inset: auto;
+}
+
+.rally-app[data-editor] .rally-court-stage > .rally-replay[open]:not(:modal) {
+  grid-area: 1 / 1;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-replay[open]:not(:modal) .rally-replay-top {
+  min-height: 44px;
+  margin: 0;
+  padding: 0 12px 0 84px;
+  gap: 12px;
+  justify-content: flex-end;
+  background: #ffffff3d;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-replay:not(:modal) .rally-replay-top .rally-link-button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .rally-court-stage:has(> .rally-replay[open]) .rally-court-players {
+  display: none;
+}
+
+.rally-app[data-editor] .rally-court-stage .rally-replay[open]:not(:modal) .rally-replay-body {
+  border-radius: 0 0 18px 18px;
+}
+
+.rally-app[data-editor] .rally-court-stage:has(.rally-replay[open]) .editor-fine {
+  display: none;
+}
+
+/* Table geometry, trajectories, lane avoidance & drag overlay */
+.rally-app[data-editor] .rally-court-stage .rally-destination {
+  width: 100%;
+  max-width: 100%;
+  margin-inline: auto;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-board[data-presentation='editor'] {
+  --tt-cloth: var(--pine-800);
+  --tt-mark: #ffffff;
+  --tt-active: var(--sun);
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-frame {
+  margin-inline: auto;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+  max-width: min(100%, 55dvh);
+  padding: 22px 6% 17px;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-plane {
+  box-shadow: 0 3px var(--control), 0 10px 12px -6px #173f3052;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-grid {
+  stroke: #c1f5dd;
+  opacity: .34;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-board[data-guides='quiet'] .tt-grid {
+  opacity: .19;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-zone {
+  fill: var(--sun);
+  opacity: .24;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-board[data-guides='quiet'] .tt-zone {
+  opacity: .18;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-depths {
+  font-size: 12px;
+  bottom: calc(100% + 2px);
+  color: #244e40;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-lanes {
+  color: #e2f2ea;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-plane .tt-lanes span {
+  padding: 0;
+  align-self: center;
+  transition: none;
+  transform: translate(var(--lane-x, 0), var(--lane-y, 0));
+  text-shadow: 0 1px 2px #103128cf;
+  line-height: 1.12;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-plane .tt-lanes span[data-gutter] {
+  color: #214e42;
+  text-shadow: none;
+  background: none;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-extension {
+  filter: drop-shadow(0 0 .7px #113325);
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-board[data-preview] .tt-path.tt-selected {
+  stroke-dasharray: 12 6;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-board .tt-arrow {
+  stroke-width: .92;
+}
+
+.rally-app[data-editor] .tt-board .tt-aim-guide[data-tone='aim'] {
+  background: #11594f54;
+  border-color: var(--sun);
+  box-shadow: inset 0 0 0 1px #efc65b55;
+}
+
+.rally-app[data-editor] .tt-board .tt-aim-guide[data-tone='adjust'] {
+  background: #c3544326;
+  border-color: var(--coral);
+  box-shadow: inset 0 0 0 1px #c3544355;
+}
+
+.rally-app[data-editor] .tt-board .tt-aim-hint-pill {
+  font-weight: 650;
+  line-height: 1.35;
+  font-family: inherit;
+  font-size: 14px;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  gap: 11px;
+  flex-direction: column;
+  padding: 8px 4px;
+  backdrop-filter: none;
+  background: none;
+  color: #fffef0;
+  text-shadow: 0 0 4px var(--control), 0 0 6px var(--control);
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .tt-aim-hint-pill .tt-aim-dot {
+  width: 12px;
+  height: 12px;
+  outline: 1.5px solid var(--sun);
+  outline-offset: 5px;
+  background: var(--sun);
+}
+
+.rally-app[data-editor] .editor-live-ball {
+  position: absolute;
+  height: 12px;
+  width: 12px;
+  border: 1.5px solid var(--text);
+  background: #ffffff;
+  border-radius: 50%;
+  z-index: 5;
+  pointer-events: none;
+  box-shadow: 0 0 0 5px #efc65b78, 0 3px 7px #10322bb0;
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-plane:has(.editor-live-ball) .tt-pin {
+  opacity: .55;
+}
+
+/* Continuous drag gesture */
+.rally-app[data-editor] .rally-court-stage .tt-aim {
+  touch-action: pinch-zoom;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rally-app[data-editor] .rally-destination[data-drag] .tt-aim {
+  cursor: grabbing;
+}
+
+.rally-app[data-editor] .rally-destination[data-drag] .tt-foot {
+  position: relative;
+}
+
+.rally-app[data-editor] .rally-destination[data-drag] .tt-foot > :not(.editor-drag-note) {
+  visibility: hidden;
+}
+
+.rally-app[data-editor] .rally-destination[data-drag='move'] .tt-plane::after {
+  content: '';
+  position: absolute;
+  z-index: 5;
+  top: var(--drag-y);
+  left: var(--drag-x);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 1px #123e3580, 0 0 0 8px #ffffff2b;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.rally-app[data-editor] .rally-destination[data-drag='move'] .tt-pin.tt-current span,
+.rally-app[data-editor] .rally-court-stage .rally-destination[data-drag] .tt-path.tt-selected {
+  animation: none;
+}
+
+.rally-app[data-editor] .editor-drag-note {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 14px;
+  background: var(--control);
+  color: #ffffff;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.rally-app[data-editor] .editor-drag-note b {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .editor-drag-note span {
+  font-size: 13px;
+  line-height: 1.25;
+  color: var(--highlight);
+  font-weight: 600;
+}
+
+.rally-app[data-editor] .editor-drag-note[data-tone='warn'] {
+  background: var(--sun-surface);
+  color: var(--sun-ink);
+  box-shadow: inset 3px 0 0 var(--sun);
+}
+
+.rally-app[data-editor] .editor-drag-note[data-tone='error'] {
+  background: var(--coral-surface);
+  color: var(--coral-ink);
+  box-shadow: inset 3px 0 0 var(--coral);
+}
+
+.rally-app[data-editor] .editor-drag-note[data-tone='warn'] span,
+.rally-app[data-editor] .editor-drag-note[data-tone='error'] span {
+  color: inherit;
+}
+
+/* Court footer bar: compact warm/error badges instead of full-bar warm flood (Override #2) */
+.rally-app[data-editor] .rally-court-stage .tt-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  box-sizing: border-box;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  min-height: 48px;
+  background: var(--mint-quiet);
+  color: var(--text);
+  gap: 0 9px;
+  padding-inline: 12px;
+  text-align: left;
+  border: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.rally-app[data-editor] .rally-court-stage .tt-foot > strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: normal;
+  overflow: visible;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  justify-self: start;
+}
+
+.rally-app[data-editor] .rally-destination .tt-foot[data-prompt='aim'] {
+  background: var(--mint-quiet);
+}
+
+.rally-app[data-editor] .rally-destination .tt-foot[data-prompt='aim'] strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--sun-surface);
+  border: 1px solid #efc65b99;
+  color: var(--sun-ink);
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-destination .tt-foot[data-prompt='aim'] strong::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sun);
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-destination[data-caption-tone='preview'] .tt-foot strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--sun-ink);
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-destination[data-caption-tone='preview'] .tt-foot strong::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sun);
+  box-shadow: 0 0 0 2px var(--sun-surface);
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-destination[data-caption-tone='error'] .tt-foot strong,
+.rally-app[data-editor] .rally-destination .tt-foot[data-prompt='adjust'] strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--coral-surface);
+  border: 1px solid #c354437a;
+  color: var(--coral-ink);
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-destination[data-caption-tone='error'] .tt-foot strong::before,
+.rally-app[data-editor] .rally-destination .tt-foot[data-prompt='adjust'] strong::before {
+  content: '!';
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--coral-strong);
+  color: #ffffff;
+  font: 800 11px/1 system-ui;
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-flight-open {
+  font-size: 13px;
+  min-height: 44px;
+  padding: 0;
+  gap: 4px;
+  background: none;
+  border: 0;
+  color: var(--pine-900);
+}
+
+.rally-app[data-editor] .editor-fine {
+  display: contents;
+}
+
+.rally-app[data-editor] .tt-foot .editor-nudge {
+  min-width: 49px;
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .tt-foot .editor-nudge[aria-expanded='true'] {
+  font-weight: 750;
+  text-decoration: underline;
+}
+
+.rally-app[data-editor] .tt-foot .editor-arrows {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 2px;
+  border-top: 1px solid #1538291f;
+  padding-block: 2px;
+}
+
+.rally-app[data-editor] .tt-foot .editor-arrows button {
+  width: 44px;
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .tt-foot .editor-arrows button:active {
+  background: var(--highlight);
+}
+
+.rally-app[data-editor] .tt-foot .editor-arrows small {
+  display: block;
+  min-width: 84px;
+  width: auto;
+  white-space: nowrap;
+  color: var(--quiet);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Desktop-only left-column ledgers (hidden on <900px) */
+.rally-app[data-editor] .editor-score,
+.rally-app[data-editor] .editor-facts,
+.rally-app[data-editor] .editor-other-lines,
+.rally-app[data-editor] .editor-details {
+  display: none;
+}
+
+/* ── Active Board Panel ──────────────────────────────────────────────────── */
+.rally-app[data-editor] .rally-panel {
+  border: 0;
+  background: none;
+  border-radius: 0;
+  overflow: visible;
+  scrollbar-width: thin;
+  scrollbar-color: #bed1c5 transparent;
+  scroll-padding: 6px;
+}
+
+.rally-app[data-editor] .rally-panel :is(button, summary, input, select) {
+  scroll-margin: 4px;
+}
+
+.rally-app[data-editor] .rally-panel-column {
+  margin-top: 0;
+}
+
+.rally-app[data-editor] .rally-panel-header {
+  padding: 0 2px;
+  min-height: 49px;
+  border: 0;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.rally-app[data-editor] .rally-panel-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rally-app[data-editor] .rally-panel-heading h1 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.26;
+  letter-spacing: -.03em;
+}
+
+.rally-app[data-editor] .rally-workspace[data-active='-1'] .rally-panel-heading h1 {
+  line-height: 1.36;
+}
+
+.rally-app[data-editor] .editor-trial-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--sun-surface);
+  border: 1px solid #efc65b99;
+  color: var(--sun-ink);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.4;
+}
+
+.rally-app[data-editor] :is(.editor-settings-btn, .editor-compare) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font-weight: 650;
+  font-size: 14px;
+  min-height: 44px;
+  padding: 0 2px;
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-panel-header .rally-repertoire-chip {
+  background: none;
+  min-height: 44px;
+  min-width: 0;
+  border: 0;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--quiet);
+  padding: 0;
+}
+
+.rally-app[data-editor] .rally-repertoire-chip span {
+  font-size: inherit;
+}
+
+.rally-app[data-editor] .rally-repertoire-chip[data-filtered] {
+  color: var(--brand);
+  text-decoration: underline;
+}
+
+.rally-app[data-editor] .rally-panel-body {
+  padding: 0 2px 12px;
+}
+
+.rally-app[data-editor] .rally-panel-body > .rally-inline-message {
+  font-size: 14px;
+  color: var(--quiet);
+  line-height: 1.5;
+}
+
+/* Serve editor (Board 1) */
+.rally-app[data-editor] .rally-field {
+  padding: 0;
+  margin-bottom: 8px;
+  border: none;
+}
+
+.rally-app[data-editor] .rally-field-toggle {
+  display: none;
+}
+
+.rally-app[data-editor] .rally-field[data-active-step='true'] {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin-inline: 0;
+}
+
+.rally-app[data-editor] .rally-pick-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.rally-app[data-editor] .rally-serve-picker {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.rally-app[data-editor] .rally-pick-list button {
+  padding: 0 3px;
+  min-height: 48px;
+  border-radius: 14px;
+  border: 0;
+  background: #e6efe8;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.rally-app[data-editor] .rally-panel .rally-serve-picker button {
+  min-height: 58px;
+  font-size: 16px;
+  letter-spacing: -.02em;
+}
+
+.rally-app[data-editor] .rally-pick-list button[aria-pressed='true'] {
+  background: var(--control);
+  color: #ffffff;
+  box-shadow: none;
+  border: 0;
+  --bat: var(--brand);
+}
+
+.rally-app[data-editor] .rally-pick-list button svg:last-child:not(.editor-stroke-icon, .editor-spin-icon) {
+  display: none;
+}
+
+.rally-app[data-editor] .editor-spin-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.rally-app[data-editor] .editor-stroke-icon {
+  width: 27px;
+  height: 27px;
+}
+
+.rally-app[data-editor] .editor-rotation {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 16px;
+  min-height: 30px;
+  margin: 6px 0;
+}
+
+.rally-app[data-editor] .editor-rotation span {
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .rally-serve-settings {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+}
+
+.rally-app[data-editor] .rally-serve-settings summary,
+.rally-app[data-editor] [data-tour='editor-serve']:has([open]) :is(.rally-field, .editor-rotation) {
+  display: none;
+}
+
+.rally-app[data-editor] .editor-adjust-name {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
+  color: var(--quiet);
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.rally-app[data-editor] .editor-adjust-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1;
+  color: var(--sun-ink);
+  background: var(--sun-surface);
+  border-left: 3px solid var(--sun);
+  border-radius: 12px;
+  padding: 4px 10px;
+  line-height: 1.3;
+}
+
+.rally-app[data-editor] .rally-advanced-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
+  padding: 3px 0 0;
+}
+
+.rally-app[data-editor] .rally-advanced-fields label {
+  gap: 3px;
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] .rally-advanced-fields label:has(input),
+.rally-app[data-editor] .rally-advanced-fields label:has(select:not([aria-label])) {
+  grid-column: 1 / -1;
+}
+
+.rally-app[data-editor] .rally-advanced-fields :is(input, select) {
+  font-size: 16px;
+  height: 44px;
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .rally-advanced-fields select {
+  border: 0;
+  border-radius: 10px;
+  background-color: #e6efe8;
+}
+
+.rally-app[data-editor] .rally-advanced-fields input[type='range'] {
+  margin-block: 0;
+}
+
+.rally-app[data-editor] .rally-advanced-fields input[type='range']:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-advanced-fields .serve-default {
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .rally-advanced-fields .serve-scale {
+  margin-block: 0;
+}
+
+.rally-app[data-editor] .editor-openers {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--brand);
+  padding: 0 8px;
+  border: none;
+  background: none;
+  margin: 20px auto 0;
+}
+
+/* Decision editor (Boards 2..N) */
+.rally-app[data-editor] .editor-incoming {
+  display: flex;
+  gap: 8px;
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 1.45;
+  align-items: baseline;
+  padding: 0 2px 8px;
+  min-height: 26px;
+}
+
+.rally-app[data-editor] .editor-incoming span {
+  font-weight: 700;
+  color: var(--brand);
+  flex: none;
+}
+
+.rally-app[data-editor] .editor-incoming p {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+
+.rally-app[data-editor] .editor-won {
+  position: relative;
+}
+
+.rally-app[data-editor] .editor-done {
+  margin: 4px 0 2px;
+}
+
+.rally-app[data-editor] .editor-done summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--control);
+  padding: 9px 92px 9px 10px;
+  min-height: 46px;
+  background: var(--highlight);
+  border-radius: 14px;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.rally-app[data-editor] .editor-done summary strong {
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .editor-done summary span {
+  width: 100%;
+  margin-left: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.rally-app[data-editor] .editor-done[open] summary svg:last-of-type {
+  transform: rotate(180deg);
+}
+
+.rally-app[data-editor] .editor-done .rally-selected-routes {
+  margin-block: 6px;
+}
+
+.rally-app[data-editor] .editor-won .editor-why {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  height: 100%;
+  max-height: 62px;
+}
+
+.rally-app[data-editor] .editor-custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 650;
+  gap: 6px;
+  padding-left: 8px;
+  background: var(--selected);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .rally-decisions {
+  margin: 0;
+  display: grid;
+  gap: 0;
+}
+
+.rally-app[data-editor] .rally-option-row {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid #dbe6dd;
+  margin: 0;
+  border-radius: 0;
+  min-width: 0;
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-row[data-current='true'] {
+  background: var(--selected);
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-row[data-preview='true'] {
+  background: var(--sun-surface);
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  box-shadow: inset 3px 0 0 var(--sun);
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option {
+  width: 100%;
+  min-width: 0;
+  min-height: 61px;
+  position: relative;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.rally-app[data-editor] .rally-option-copy {
+  flex: 1;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rally-app[data-editor] .rally-option-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .rally-option-headline strong {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -.02em;
+  line-break: strict;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 3px;
+  line-height: 1.3;
+  font-size: 13px;
+  color: var(--quiet);
+  margin: 0;
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-meta .editor-target {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--quiet);
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-meta .rally-tag:first-child::before,
+.rally-app[data-editor] .rally-decisions .rally-option-meta .rally-tag:first-of-type::before {
+  display: none;
+}
+
+.rally-app[data-editor] :is(.rally-tag, .rally-preview-label, .rally-priority, .rally-conditional) {
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .rally-preview-label {
+  font-weight: 550;
+}
+
+.rally-app[data-editor] .rally-conditional {
+  color: var(--sun-ink);
+}
+
+.rally-app[data-editor] .editor-zone {
+  width: 40px;
+  flex: none;
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .rally-decisions .rally-option-row[data-preview='true'] .editor-zone {
+  color: var(--sun-ink);
+  --mini-surface: #efe4c4;
+}
+
+.rally-app[data-editor] .editor-pin {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  left: 38px;
+  top: calc(50% + 3px);
+  width: 17px;
+  height: 17px;
+  background: var(--brand);
+  color: #ffffff;
+  border-radius: 50%;
+  border: 1px solid var(--paper);
+}
+
+.rally-app[data-editor] .rally-option-row[data-preview='true'] .editor-pin {
+  background: var(--sun);
+  color: var(--text);
+}
+
+.rally-app[data-editor] .editor-why {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  min-height: 44px;
+  flex: none;
+  border: none;
+}
+
+.rally-app[data-editor] .editor-why > button {
+  flex-shrink: 0;
+  color: var(--brand);
+  font-weight: 600;
+  min-height: 44px;
+  padding: 0 9px 0 4px;
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .rally-selected-routes {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.rally-app[data-editor] .rally-selected-routes .rally-option-row {
+  padding-inline: 8px;
+  gap: 2px;
+}
+
+.rally-app[data-editor] .rally-selected-routes .rally-option-headline strong {
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .rally-selected-routes .route-plan-icon-btn {
+  min-width: 44px;
+  height: 44px;
+  border: none;
+  background: none;
+}
+
+.rally-app[data-editor] .rally-choice-tools {
+  padding: 5px 0 0;
+  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rally-app[data-editor] .rally-choice-tools button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  color: var(--brand);
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .rally-choice-tools button:last-child {
+  margin-left: auto;
+}
+
+.rally-app[data-editor] .editor-branch .rally-link-button {
+  min-height: 44px;
+}
+
+/* Overview mode (active < 0) */
+.rally-app[data-editor] .editor-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  flex-wrap: wrap;
+  margin: 2px 0 10px;
+}
+
+.rally-app[data-editor] .editor-summary strong {
+  font-size: 14px;
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .editor-summary span {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] .rally-overview-list button {
+  display: grid;
+  min-height: 50px;
+  column-gap: 6px;
+  row-gap: 2px;
+  grid-template-columns: 28px max-content minmax(0, 1fr);
+  align-items: center;
+  padding-inline: 4px;
+}
+
+.rally-app[data-editor] .rally-overview-list button strong {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.rally-app[data-editor] .rally-overview-list button .editor-ball-number {
+  font-size: 14px;
+  color: var(--control);
+}
+
+.rally-app[data-editor] .rally-overview-list button span:last-child {
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .rally-overview-list button:hover {
+  background: var(--leaf-50);
+}
+
+.rally-app[data-editor] .rally-overview-list li[data-change] button {
+  background: var(--selected);
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-overview-list li[data-change] button span:last-child {
+  font-weight: 650;
+  color: var(--control);
+}
+
+.rally-app[data-editor] .rally-workspace[data-active='-1'] .rally-court-column > .editor-score {
+  display: none;
+}
+
+/* Example / sandbox banner */
+.rally-app[data-editor] .rally-example-banner {
+  min-width: 0;
+  border: none;
+  border-radius: 14px;
+  background: var(--selected);
+  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rally-app[data-editor] .rally-example-banner .rally-example-badge {
+  font-size: 14px;
+  color: var(--brand);
+  padding: 0;
+  background: none;
+}
+
+.rally-app[data-editor] .rally-example-banner .rally-example-exit {
+  color: var(--control);
+  border: none;
+  background: none;
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-example-banner .rally-example-banner-actions button {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+/* ── Docked Errors, Toasts & Bottom Action Bar ───────────────────────────── */
+.rally-app[data-editor] .rally-page-footer {
+  font-size: 13px;
+  color: var(--quiet);
+  padding: 10px 2px 16px;
+}
+
+.rally-app[data-editor] .rally-panel-column > .rally-inline-error {
+  flex: none;
+  margin: 2px 0 4px;
+  padding: 10px 14px;
+  max-height: min(105px, 16dvh);
+  overflow: auto;
+  font-size: 14px;
+  color: var(--coral-ink);
+  background: var(--coral-surface);
+  border: 0;
+  border-left: 3.5px solid var(--coral);
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-inline-error-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.rally-app[data-editor] .rally-inline-error-head svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--coral);
+}
+
+.rally-app[data-editor] .rally-inline-error-actions button {
+  min-height: 44px;
+  margin-top: 2px;
+}
+
+.rally-app[data-editor] .rally-panel-column .rally-toast {
+  position: static;
+  inset: auto;
+  flex: none;
+  transform: none;
+  width: 100%;
+  background: var(--control);
+  color: #ffffff;
+  border-radius: 16px;
+  grid-template-columns: 1fr auto 44px;
+  gap: 2px 8px;
+  padding: 2px 4px 2px 14px;
+  max-height: 100px;
+  overflow: auto;
+  box-shadow: none;
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .rally-panel-column .rally-toast-actions {
+  grid-area: 1 / 2;
+}
+
+.rally-app[data-editor] .rally-panel-column .rally-toast-action {
+  background: none;
+  border: none;
+  color: var(--highlight);
+  padding-inline: 5px;
+}
+
+.rally-app[data-editor] .rally-panel-column .rally-toast-close {
+  grid-area: 1 / 3;
+}
+
+.rally-app[data-editor] .rally-panel-column .rally-toast button:focus-visible {
+  outline-color: var(--highlight);
+}
+
+.rally-app[data-editor] .rally-main ~ .rally-toast {
+  top: auto;
+  bottom: calc(88px + var(--safe));
+  background: var(--control);
+  border-radius: 18px;
+}
+
+.rally-app[data-editor][data-home] .rally-main ~ .rally-toast {
+  bottom: calc(14px + var(--safe));
+  width: min(calc(100% - 24px), 510px);
+  padding: 12px 16px;
+}
+
+.rally-app[data-editor][data-home] .rally-toast-actions button {
+  border: 0;
+  font-weight: 650;
+  border-radius: 24px;
+  padding-inline: 16px;
+}
+
+.rally-app[data-editor][data-home] .rally-toast-actions button:first-child {
+  background: var(--highlight);
+  color: var(--control);
+}
+
+.rally-app[data-editor] .rally-toast :is(.rally-toast-action, .rally-toast-close) {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .rally-bottom-bar {
+  position: static;
+  background: var(--surface);
+  padding: 9px 0 calc(14px + var(--safe));
+  border: none;
+}
+
+.rally-app[data-editor] .rally-bottom-bar-inner {
+  gap: 10px;
+}
+
+.rally-app[data-editor] .rally-bottom-bar .rally-button {
+  min-height: 56px;
+  border-radius: 30px;
+  border: 0;
+  padding: 0 16px;
+  gap: 5px;
+  background: var(--wash);
+  font-size: 15px;
+  color: var(--control);
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-bottom-bar .rally-button:not(.primary) svg {
+  height: 16px;
+  width: 16px;
+  padding: 0;
+}
+
+.rally-app[data-editor] .rally-bottom-bar .rally-button.primary {
+  min-width: 0;
+  justify-content: space-between;
+  gap: 4px;
+  color: #ffffff;
+  background: var(--dock-surface);
+  padding: 6px 7px 6px 19px;
+  font-size: 17px;
+  line-height: 1.25;
+  box-shadow: 0 5px 12px -7px #102f2980;
+}
+
+.rally-app[data-editor] .rally-button.primary:focus-visible {
+  outline-color: var(--highlight);
+  outline-offset: -4px;
+}
+
+.rally-app[data-editor] .rally-bottom-bar .primary > svg {
+  background: var(--dock-light);
+  border-radius: 50%;
+  color: var(--control);
+  width: 42px;
+  height: 42px;
+  padding: 10px;
+}
+
+.rally-app[data-editor] [data-preview='true'] .rally-bottom-bar .primary > svg {
+  background: var(--sun);
+  color: var(--text);
+}
+
+.rally-app[data-editor] .rally-bottom-bar .primary:disabled {
+  background: #dfe8e1;
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) {
+  gap: 7px;
+  flex-wrap: nowrap;
+}
+
+.rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .rally-button:not(.primary) {
+  background: transparent;
+  padding-inline: 6px;
+  font-size: 15px;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .primary {
+  font-size: 16px;
+  padding-left: 14px;
+}
+
+/* ── Modals (Scoped inside .rally-app[data-editor]) ──────────────────────── */
+.rally-app[data-editor] dialog:is(.modal, .routine-modal)[open] {
+  inset-block: var(--visible-top, 0px) var(--visible-bottom, 0px);
+  max-height: calc(var(--visible-height, 100dvh) - 12px);
+  overscroll-behavior: contain;
+}
+
+.rally-app[data-editor] .modal {
+  border: 0;
+  border-radius: 24px;
+  max-height: calc(100dvh - 20px - var(--safe));
+  color: var(--text);
+  background: var(--paper);
+  overscroll-behavior: contain;
+}
+
+.rally-app[data-editor] .modal-content {
+  padding: 18px;
+}
+
+.rally-app[data-editor] .modal-content > header {
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rally-app[data-editor] .modal-content > header h2 {
+  font-size: 23px;
+  font-weight: 800;
+}
+
+.rally-app[data-editor] .modal :is(input:not([type='checkbox']), select, textarea) {
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .modal .rally-button.primary {
+  background: var(--control);
+  color: #ffffff;
+  border: 0;
+  border-radius: 26px;
+}
+
+/* Why / Explanation modal */
+.rally-app[data-editor] .modal .editor-why-head {
+  font-size: 17px;
+  font-weight: 700;
+  padding: 12px 15px;
+  background: var(--leaf-100);
+  color: var(--control);
+  border-radius: 12px;
+  margin: 8px 0 0;
+}
+
+.rally-app[data-editor] .modal .rally-explanation-grid {
+  margin-top: 14px;
+  gap: 15px;
+}
+
+.rally-app[data-editor] .modal .rally-explanation-grid dt {
+  font-size: 14px;
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .modal .rally-explanation-grid dd {
+  font-size: 15px;
+  margin-top: 3px;
+  line-height: 1.55;
+}
+
+.rally-app[data-editor] .modal .rally-explanation-note {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--stroke);
+  margin-top: 12px;
+}
+
+/* Custom technique modal */
+.rally-app[data-editor] .modal .rally-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rally-app[data-editor] .modal .rally-custom-form input:not([type='checkbox']) {
+  width: 100%;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface);
+  font-size: 16px;
+  min-height: 46px;
+}
+
+.rally-app[data-editor] .rally-custom-form input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.rally-app[data-editor] .rally-custom-form .rally-check {
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .rally-check input {
+  height: 19px;
+  width: 19px;
+  flex: none;
+}
+
+.rally-app[data-editor] .rally-technique-list {
+  min-height: min(138px, 30dvh);
+  max-height: min(46dvh, 490px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 5px 0 0;
+  scroll-padding: 5px;
+}
+
+.rally-app[data-editor] .rally-custom-form .rally-technique-list:has(.editor-no-match) {
+  min-height: 110px;
+}
+
+.rally-app[data-editor] .rally-custom-form:has(input[aria-label='自定义叫法']) .rally-technique-list {
+  max-height: clamp(142px, calc(100dvh - 453px), 352px);
+}
+
+.rally-app[data-editor] .rally-technique-list:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.rally-app[data-editor] .rally-technique-list section {
+  gap: 0;
+}
+
+.rally-app[data-editor] .rally-technique-list section h3 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+  color: var(--brand);
+  font-weight: 750;
+}
+
+.rally-app[data-editor] .rally-technique-list section:first-child h3 {
+  margin-top: 3px;
+}
+
+.rally-app[data-editor] .rally-technique-list button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--stroke);
+  background: none;
+  padding: 10px 5px;
+  min-height: 52px;
+}
+
+.rally-app[data-editor] .rally-technique-list button strong {
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .rally-technique-list button small {
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .rally-technique-list button[aria-pressed='true'] {
+  background: var(--selected);
+  border-radius: 12px;
+  padding-inline: 10px;
+}
+
+.rally-app[data-editor] .rally-technique-list button:disabled {
+  opacity: 1;
+  background: var(--surface);
+  color: #56645e;
+}
+
+.rally-app[data-editor] .rally-technique-list button:disabled strong::after {
+  content: ' · 当前不可选';
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.rally-app[data-editor] .editor-no-match {
+  font-size: 15px;
+  line-height: 1.6;
+  padding: 12px 0;
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] .rally-technique-list .editor-no-match button {
+  color: var(--brand);
+  min-height: 44px;
+  padding: 6px 12px 6px 0;
+  border: none;
+  font-weight: 650;
+  line-height: 1.5;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+}
+
+.rally-app[data-editor] .modal .rally-custom-form .primary {
+  min-height: 47px;
+}
+
+/* Side-by-side compare modal */
+.rally-app[data-editor] .ec-from {
+  font-size: 14px;
+  color: var(--quiet);
+  line-height: 1.45;
+}
+
+.rally-app[data-editor] .ec-from small {
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .ec-duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 14px;
+  margin-top: 10px;
+}
+
+.rally-app[data-editor] .ec-item {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 6;
+}
+
+.rally-app[data-editor] .ec-top {
+  display: contents;
+}
+
+.rally-app[data-editor] .ec-top label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  border-radius: 12px;
+  gap: 6px;
+  padding: 6px 23px 6px 9px;
+  background: var(--mint-quiet);
+  min-height: 46px;
+}
+
+.rally-app[data-editor] .ec-top label:focus-within {
+  outline: 3px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.rally-app[data-editor] .ec-top label span {
+  font: 650 14px/1 system-ui;
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .ec-top label .ec-name {
+  display: block;
+  font-size: 16px;
+  color: var(--text);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.rally-app[data-editor] .ec-top label svg {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+  color: var(--brand);
+}
+
+.rally-app[data-editor] .ec-top label select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  cursor: pointer;
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .ec-top button {
+  grid-row: 6;
+  align-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--control);
+  color: var(--paper);
+  font-size: 15px;
+  font-weight: 650;
+  gap: 9px;
+  padding: 0 12px;
+}
+
+.rally-app[data-editor] .ec-item[data-current] .ec-top button {
+  color: var(--control);
+  background: var(--selected);
+}
+
+.rally-app[data-editor] .ec-item .ec-top button:disabled {
+  background: var(--stroke);
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] .ec-map {
+  align-self: center;
+  grid-row: 2;
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  border-radius: 13px;
+  background: var(--field);
+  overflow: hidden;
+}
+
+.rally-app[data-editor] .ec-map :is(.tt-lanes, .tt-depths) {
+  display: none;
+}
+
+.rally-app[data-editor] .ec-map .tt-frame {
+  padding-block: 14px;
+}
+
+.rally-app[data-editor] .ec-map .tt-board {
+  --tt-cloth: var(--pine-800);
+  --tt-active: var(--sun);
+}
+
+.rally-app[data-editor] .ec-map .tt-pin span {
+  width: 17px;
+  height: 17px;
+  font-size: 11px;
+  border-width: 1.5px;
+  box-shadow: 0 0 0 1px var(--tt-cloth);
+}
+
+.rally-app[data-editor] .ec-map .tt-pin.tt-current span {
+  width: 20px;
+  height: 20px;
+}
+
+.rally-app[data-editor] .ec-map .tt-board[data-preview] .tt-path.tt-selected {
+  stroke-dasharray: 8 4;
+}
+
+.rally-app[data-editor] .ec-outcome {
+  grid-row: 3;
+  line-height: 1.55;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .ec-outcome strong {
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .ec-outcome span {
+  display: block;
+  line-height: 1.5;
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .ec-facts {
+  grid-row: 4;
+  font-size: 13px;
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] .ec-facts b {
+  font: 700 16px/1.25 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--control);
+}
+
+.rally-app[data-editor] .ec-notes {
+  grid-row: 5;
+}
+
+.rally-app[data-editor] .ec-caveat {
+  font-size: 13px;
+  color: var(--quiet);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin-top: 0;
+}
+
+.rally-app[data-editor] .ec-caveat.is-warn {
+  margin-top: 4px;
+  color: var(--sun-ink);
+}
+
+.rally-app[data-editor] .ec-error {
+  grid-row: 2 / 6;
+  align-self: start;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--coral-surface);
+  border-left: 3px solid var(--coral);
+  color: var(--coral-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.rally-app[data-editor] .ec-error svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--coral);
+}
+
+@supports not (grid-template-rows: subgrid) {
+  .rally-app[data-editor] .ec-item {
+    display: flex;
+    flex-direction: column;
+  }
+  .rally-app[data-editor] .ec-top button {
+    order: 7;
+    width: 100%;
+    margin-top: auto;
+  }
+}
+
+/* Routes & outline modal */
+.rally-app[data-editor] .editor-outline .editor-score {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.rally-app[data-editor] .editor-outline .editor-score h2 {
+  color: var(--quiet);
+  font-size: 14px;
+  margin: 6px 0;
+}
+
+.rally-app[data-editor] .editor-outline button {
+  display: grid;
+  grid-template-columns: 26px 71px minmax(0, 1fr) auto;
+  min-height: 48px;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  gap: 6px;
+  padding: 4px;
+  border: none;
+  background: none;
+  color: var(--quiet);
+  font-size: 13px;
+  border-radius: 10px;
+}
+
+.rally-app[data-editor] .editor-outline button strong {
+  font-size: 14px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .editor-outline .editor-ball-number {
+  font-size: 13px;
+  width: 24px;
+  height: 24px;
+}
+
+.rally-app[data-editor] .editor-outline button[aria-current] {
+  background: var(--mint-quiet);
+}
+
+.rally-app[data-editor] .editor-outline button:enabled:hover {
+  background: var(--selected);
+}
+
+.rally-app[data-editor] .editor-route-list {
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .editor-route-list .rally-route-bar {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+
+.rally-app[data-editor] .editor-route-list .rally-route-bar-actions {
+  display: grid;
+  justify-items: start;
+}
+
+.rally-app[data-editor] .editor-route-list :is(.route-plan-icon-btn, .route-group-add-btn, .rally-link-button) {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.rally-app[data-editor] .editor-route-list .route-group-nav {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  gap: 10px;
+  padding: 0;
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-select {
+  min-height: 54px;
+  flex: 1;
+  min-width: 0;
+  padding-left: 4px;
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-row {
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 6px 4px;
+  flex-wrap: wrap;
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-row:has(.route-plan-select[aria-current]) {
+  background: var(--selected);
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-row[data-error] {
+  border: 1.5px solid var(--coral);
+  background: var(--coral-surface);
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-headline {
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-headline strong {
+  line-break: strict;
+  word-break: keep-all;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.rally-app[data-editor] .editor-route-list .route-group-header {
+  padding-top: 10px;
+  border-top: 1px solid var(--stroke);
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .editor-route-list .route-group-actions {
+  column-gap: 4px;
+}
+
+.rally-app[data-editor] .editor-route-list .route-group-add-btn {
+  font-size: 14px;
+  border: 0;
+  border-radius: 10px;
+  padding-inline: 8px;
+  justify-content: center;
+}
+
+.rally-app[data-editor] .editor-route-list .route-plan-tag.is-primary {
+  color: var(--control);
+  line-height: 1.4;
+}
+
+/* Flight review & ideas modals */
+.rally-app[data-editor] .rally-ideas .rally-idea {
+  border-width: 0 0 1px;
+  border-radius: 0;
+  padding-inline: 0;
+  background: none;
+}
+
+.rally-app[data-editor] .rally-ideas .rally-idea-heading {
+  line-height: 1.55;
+}
+
+.rally-app[data-editor] .rally-ideas .rally-idea summary {
+  min-height: 44px;
+  align-content: center;
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .rally-ideas .rally-idea .rally-button {
+  color: var(--brand);
+  background: var(--selected);
+  border: none;
+  border-radius: 14px;
+}
+
+.rally-app[data-editor] .rally-full-court .rally-review-steps {
+  gap: 0;
+  max-width: 100%;
+  justify-content: space-evenly;
+  margin-bottom: 12px;
+}
+
+.rally-app[data-editor] .rally-full-court .rally-review-steps button {
+  flex: 1;
+  min-height: 44px;
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-review-steps button[aria-current] {
+  background: var(--control);
+  color: #ffffff;
+}
+
+.rally-app[data-editor] .rally-full-court .notebook-flight .tt-board {
+  width: 100%;
+  padding: 8px 10px 0;
+  background: var(--field);
+  border-radius: 16px 16px 0 0;
+  --tt-cloth: var(--pine-800);
+  --tt-active: var(--sun);
+}
+
+.rally-app[data-editor] .rally-full-court .notebook-flight .tt-plane {
+  box-shadow: 0 3px var(--control), 0 12px 12px -7px #173f3038;
+}
+
+.rally-app[data-editor] .rally-full-court .notebook-flight .tt-foot {
+  margin: 0;
+  min-height: 44px;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.rally-app[data-editor] .rally-full-court .notebook-flight .tt-top {
+  font-size: 14px;
+  min-height: 32px;
+  margin: 0;
+}
+
+.rally-app[data-editor] .rally-full-court .notebook-flight .rally-flight-key {
+  margin: 0;
+  background: var(--mint-quiet);
+  color: var(--text);
+  padding: 9px 4px;
+  gap: 6px 14px;
+  border-radius: 0 0 16px 16px;
+  font-size: 12px;
+}
+
+.rally-app[data-editor] .rally-flight-key :is(.is-me, .is-opponent)::before {
+  border: 1px solid var(--text);
+}
+
+.rally-app[data-editor] .rally-flight-key :is(.is-current, .is-extension)::before {
+  border-color: var(--control);
+}
+
+.rally-app[data-editor] .editor-court-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 10px;
+}
+
+.rally-app[data-editor] .editor-court-tools button {
+  display: flex;
+  gap: 6px;
+  min-height: 44px;
+  border: 0;
+  color: var(--brand);
+  background: none;
+  font-size: 15px;
+  font-weight: 650;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+}
+
+.rally-app[data-editor] .editor-court-tools button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.rally-app[data-editor] .notebook-flight .rally-flight-facts {
+  padding: 13px 0;
+  gap: 6px;
+}
+
+.rally-app[data-editor] .notebook-flight .rally-flight-facts dd {
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.rally-app[data-editor] .notebook-flight .rally-flight-facts dt {
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .notebook-flight .rally-comparison h3 {
+  font-size: 17px;
+  padding-top: 4px;
+}
+
+/* Player settings modal */
+.rally-app[data-editor] .rally-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0;
+}
+
+.rally-app[data-editor] .rally-settings-form .editor-scope {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--quiet);
+  margin: 0;
+}
+
+.rally-app[data-editor] .rally-settings-form .rally-player-settings {
+  padding: 0 0 14px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--stroke);
+  border-radius: 0;
+}
+
+.rally-app[data-editor] .rally-settings-form .rally-player-settings legend {
+  position: absolute;
+  clip-path: inset(50%);
+  height: 1px;
+  width: 1px;
+}
+
+.rally-app[data-editor] .editor-profile-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 17px;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .editor-profile-name svg {
+  width: 34px;
+}
+
+.rally-app[data-editor] .rally-player-settings .rally-segments {
+  justify-self: end;
+  min-width: 150px;
+}
+
+.rally-app[data-editor] :is(.rally-player-settings, .rally-comparison) .rally-segments button {
+  min-height: 44px;
+  font-size: 15px;
+  background: var(--surface);
+  border: 0;
+  border-radius: 12px;
+  color: var(--quiet);
+}
+
+.rally-app[data-editor] :is(.rally-player-settings, .rally-comparison) .rally-segments button[aria-pressed='true'] {
+  background: var(--control);
+  color: #ffffff;
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .rally-player-settings .rally-rubber-fields {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rally-app[data-editor] .rally-player-settings .rally-rubber-fields label {
+  color: var(--quiet);
+  min-width: 0;
+}
+
+.rally-app[data-editor] .rally-player-settings .rally-rubber-select select {
+  border: none;
+  min-width: 0;
+  color: var(--text);
+  background: #e9f3eb;
+  padding: 0 23px 0 12px;
+  min-height: 46px;
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-player-settings .rally-player-defaults-bar {
+  grid-column: 1 / -1;
+  padding: 0;
+  border: 0;
+  background: none;
+  gap: 4px;
+  margin-top: 0;
+}
+
+.rally-app[data-editor] .rally-player-defaults-bar .rally-player-defaults-meta {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.rally-app[data-editor] .rally-player-defaults-meta .rally-player-defaults-badge:not([data-tone]) {
+  background: none;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.rally-app[data-editor] .rally-player-defaults-bar .rally-player-defaults-action {
+  min-height: 44px;
+  border: 0;
+  color: var(--brand);
+  font-size: 14px;
+  background: var(--selected);
+  border-radius: 12px;
+}
+
+.rally-app[data-editor] .rally-player-defaults-bar .rally-player-defaults-action:disabled {
+  background: none;
+  min-height: 24px;
+  font-size: 13px;
+  color: var(--quiet);
+  justify-content: start;
+  opacity: 1;
+  padding-left: 0;
+}
+
+.rally-app[data-editor] .rally-settings-form details > summary {
+  min-height: 44px;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.rally-app[data-editor] .rally-settings-form .rally-preferences {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+}
+
+.rally-app[data-editor] .rally-settings-form .rally-preferences label {
+  min-height: 44px;
+  font-size: 15px;
+}
+
+.rally-app[data-editor] .rally-settings-form > .rally-button.primary {
+  position: sticky;
+  bottom: 0;
+  min-height: 50px;
+  background: var(--control);
+  box-shadow: 0 0 0 5px #ffffff;
+  font-size: 16px;
+  flex: none;
+}
+
+.rally-app[data-editor] .modal:has(.rally-settings-form) {
+  scroll-padding-block: 10px 64px;
+}
+
+/* Save dialog (only when saving from 「自己编」 via .editor-save) */
+.rally-app[data-editor] .editor-save {
+  --routine-ink: var(--text);
+  --routine-muted: var(--quiet);
+  --routine-line: var(--stroke);
+  --routine-green: var(--brand);
+  --routine-soft: var(--surface);
+  color: var(--text);
+  border: none;
+  border-radius: 24px;
+}
+
+.rally-app[data-editor] .editor-save .routine-modal-content {
+  padding: 12px 20px calc(16px + var(--safe));
+}
+
+.rally-app[data-editor] .editor-save .routine-modal-header {
+  margin-bottom: 12px;
+}
+
+.rally-app[data-editor] .editor-save h2 {
+  font-size: 23px;
+  font-weight: 800;
+}
+
+.rally-app[data-editor] .editor-save .routine-form {
+  gap: 13px;
+}
+
+.rally-app[data-editor] .editor-save .routine-field-head > span {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .editor-save .routine-field small {
+  font-size: 12px;
+}
+
+.rally-app[data-editor] .editor-save :is(input, textarea) {
+  padding: 10px 12px;
+  min-height: 46px;
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  font-size: 16px;
+}
+
+.rally-app[data-editor] .editor-save .routine-status-field {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.rally-app[data-editor] .editor-save .routine-status-field legend {
+  float: left;
+  line-height: 44px;
+  margin: 0;
+}
+
+.rally-app[data-editor] .editor-save .routine-segments {
+  gap: 6px;
+}
+
+.rally-app[data-editor] .editor-save .routine-segments button {
+  min-height: 44px;
+  padding-inline: 18px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.rally-app[data-editor] .editor-save .routine-segments button[aria-pressed='true'] {
+  background: var(--control);
+  color: #ffffff;
+}
+
+.rally-app[data-editor] .editor-save .routine-actions .routine-button {
+  min-height: 50px;
+  font-weight: 650;
+  font-size: 16px;
+  border-radius: 25px;
+}
+
+.rally-app[data-editor] .editor-save .routine-actions .routine-primary {
+  flex: 1;
+  color: #ffffff;
+  background: var(--control);
+  border: none;
+}
+
+.rally-app[data-editor] .editor-ticket {
+  margin-bottom: 14px;
+}
+
+.rally-app[data-editor] .editor-ticket summary {
+  display: grid;
+  grid-template-columns: 1fr 24px;
+  align-items: center;
+  border-radius: 15px;
+  gap: 2px 8px;
+  padding: 12px 15px;
+  background: var(--leaf-100);
+  position: relative;
+  isolation: isolate;
+  cursor: pointer;
+}
+
+.rally-app[data-editor] .editor-ticket summary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: inherit;
+  background: repeating-radial-gradient(ellipse 70px 50px at 103% 0, transparent 0 16px, #fff9 17px, transparent 18px);
+  mask-image: linear-gradient(-90deg, #111, transparent 75%);
+}
+
+.rally-app[data-editor] .editor-ticket summary span {
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.rally-app[data-editor] .editor-ticket summary strong {
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.rally-app[data-editor] .editor-ticket summary svg {
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+
+.rally-app[data-editor] .editor-ticket[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.rally-app[data-editor] .editor-ticket .routine-route-summary {
+  margin: 10px 0;
+}
+
+.rally-app[data-editor] .editor-ticket .routine-route-summary small {
+  font-size: 13px;
+}
+
+.rally-app[data-editor] .editor-ticket .routine-route-summary strong {
+  font-size: 15px;
+}
+
+/* Spotlight Tour inside 「自己编」 */
+.rally-app[data-editor] .tour-ring {
+  border: 2px solid var(--leaf-400);
+  border-radius: 18px;
+  box-shadow: 0 0 0 2px #11594f44;
+}
+
+.rally-app[data-editor] .tour-ring.is-secondary {
+  border: 2px dashed var(--leaf-400);
+}
+
+.rally-app[data-editor] .tour-popover {
+  background: #ffffff;
+  border: none;
+  border-radius: 22px;
+  padding: 9px 18px 16px;
+  gap: 4px 10px;
+  box-shadow: 0 8px 24px #13261d30;
+}
+
+.rally-app[data-editor] .tour-popover-head {
+  min-height: 40px;
+}
+
+.rally-app[data-editor] .tour-progress {
+  color: var(--brand);
+  padding-left: 0;
+  background: none;
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.rally-app[data-editor] .tour-popover :is(.tour-skip, .tour-next-btn) {
+  min-height: 44px;
+}
+
+.rally-app[data-editor] .tour-title {
+  font-size: 20px;
+  letter-spacing: -.02em;
+}
+
+.rally-app[data-editor] .tour-body {
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.rally-app[data-editor] .tour-popover-foot {
+  margin-top: 6px;
+}
+
+.rally-app[data-editor] .tour-hint {
+  display: none;
+}
+
+.rally-app[data-editor] .tour-next-btn {
+  border: none;
+  width: 100%;
+  background: var(--control);
+  border-radius: 24px;
+}
+
+/* ── Motion & Hover ──────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .rally-app[data-editor] button {
+    transition: background-color .16s var(--ease), color .16s var(--ease), opacity .1s;
+  }
+  .rally-app[data-editor] button:active:not(:disabled) {
+    opacity: .72;
+  }
+  .rally-app[data-editor] .rally-court-stage {
+    transition: background-color .2s ease-out;
+  }
+  .rally-app[data-editor] .tt-current > span {
+    animation: editor-ball .22s var(--ease);
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner {
+    animation: editor-in .18s var(--ease);
+  }
+  .rally-app[data-editor] .editor-done {
+    animation: editor-in .22s var(--ease);
+  }
+  .rally-app[data-editor] .editor-won {
+    animation: editor-settle .3s ease-out;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-board[data-preview] .tt-path.tt-selected {
+    animation: editor-dash 1s linear 2;
+  }
+  .rally-app[data-editor] .editor-play span {
+    transition: background-color .15s ease;
+  }
+  .rally-app[data-editor] :is(.editor-save, .modal):not([hidden])[open] {
+    animation: editor-sheet .18s var(--ease);
+  }
+
+  @keyframes editor-in {
+    from { translate: 0 5px; opacity: .55; }
+  }
+  @keyframes editor-ball {
+    from { scale: .84; }
+  }
+  @keyframes editor-settle {
+    0% { opacity: .64; translate: 0 5px; }
+    100% { opacity: 1; translate: 0 0; }
+  }
+  @keyframes editor-dash {
+    to { stroke-dashoffset: -18; }
+  }
+  @keyframes editor-sheet {
+    from { opacity: .65; translate: 0 8px; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rally-app[data-editor] .editor-play,
+  .rally-app[data-editor] .editor-court-tools .rally-flight-replay {
+    display: none;
+  }
+  .rally-app[data-editor] .tt-lanes span {
+    transition: none;
+  }
+}
+
+@media (hover: hover) {
+  .rally-app[data-editor] .rally-option-row:hover {
+    background: var(--leaf-50);
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-row[data-preview='true']:hover {
+    background: var(--sun-surface);
+  }
+  .rally-app[data-editor] .rally-pick-list button:not([aria-pressed='true']):hover {
+    background: var(--highlight);
+  }
+  .rally-app[data-editor] .rally-bottom-bar .primary:not(:disabled):hover {
+    background: var(--pine-800);
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .rally-button:not(.primary):hover {
+    background: var(--wash);
+  }
+  .rally-app[data-editor] .rally-player-chip:hover strong,
+  .rally-app[data-editor] :is(.editor-compare, .editor-openers, .editor-settings-btn, .rally-landing-tool):hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .rally-app[data-editor] .ec-item .ec-top button:enabled:hover {
+    background: var(--brand);
+    color: #ffffff;
+  }
+  .rally-app[data-editor] .ec-item .ec-top label:hover {
+    background: var(--selected);
+  }
+  .rally-app[data-editor] :is(.rally-icon-button, .rally-library-button, .web-account-button):hover {
+    background: #123e3512;
+  }
+  .rally-app[data-editor] .web-account-button[data-signed-in='true']:hover {
+    background: #ccf4d8;
+  }
+}
+
+/* ── Viewport-Locked Scroll Chassis (min-height: 540px) ──────────────────── */
+@media (min-height: 540px) {
+  .rally-app[data-editor]:not([data-home]) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace {
+    flex: 1;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace:has(.rally-example-banner) {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-panel-column {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-panel {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-page-footer {
+    display: none;
+  }
+}
+
+/* Short viewports (< 540px height, single column) allow normal page scroll */
+@media (max-height: 539px) {
+  .rally-app[data-editor] .rally-bottom-bar {
+    position: sticky;
+    bottom: 0;
+  }
+  .rally-app[data-editor] .rally-panel-column {
+    align-self: stretch;
+  }
+  .rally-app[data-editor] .rally-workspace {
+    padding-bottom: var(--safe);
+  }
+}
+
+/* ── Mobile & Narrow Breakpoints (< 900px) ───────────────────────────────── */
+@media (max-width: 899px) {
+  .rally-app[data-editor] .rally-main:has(.rally-workspace) {
+    max-width: 610px;
+  }
+  .rally-app[data-editor] .rally-workspace {
+    gap: 6px;
+  }
+  .rally-app[data-editor] .rally-panel-column {
+    padding-top: 2px;
+  }
+  .rally-app[data-editor] .rally-example-banner {
+    flex-wrap: nowrap;
+    padding-block: 0;
+  }
+  .rally-app[data-editor] .rally-example-banner .rally-example-banner-text :is(strong, .rally-example-hint) {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-example-banner .rally-example-banner-actions {
+    flex-wrap: nowrap;
+  }
+}
+
+@media (min-width: 405px) {
+  .rally-app[data-editor] .editor-nav .editor-routes-trigger span {
+    display: inline;
+  }
+}
+
+@media (min-width: 420px) {
+  .rally-app[data-editor] .editor-routes-trigger span {
+    display: block;
+  }
+  .rally-app[data-editor] .editor-routes-trigger svg:last-child {
+    display: block;
+  }
+}
+
+@media (max-width: 479px) {
+  .rally-app[data-editor] .rally-player-chip:has(.editor-surface i:nth-child(2)) .editor-emblem {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip:has(.editor-surface i:nth-child(2)) {
+    grid-template-columns: 0 auto 10px;
+    column-gap: 2px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip[data-actor='opponent']:has(.editor-surface i:nth-child(2)) {
+    grid-template-columns: auto 10px 0;
+  }
+  .rally-app[data-editor] .editor-nav .rally-history-strip:has(:nth-child(5)) {
+    width: 176px;
+    scroll-snap-type: x mandatory;
+  }
+  .rally-app[data-editor] .editor-nav .rally-history-strip:has(:nth-child(5)) button {
+    scroll-snap-align: start;
+  }
+  /* Keep standalone Web topbar cleanly single-row when undo/exit sits beside account button */
+  .rally-app[data-editor] .rally-topbar-right:has(.editor-move-undo, .editor-trim-undo, .editor-short-exit) .web-account-label {
+    display: none;
+  }
+}
+
+@media (max-width: 404px) {
+  .rally-app[data-editor] .editor-nav .editor-routes-trigger[data-multi] {
+    display: grid;
+    grid-template-columns: auto auto;
+    column-gap: 3px;
+    row-gap: 0;
+    align-content: center;
+  }
+  .rally-app[data-editor] .editor-nav .editor-routes-trigger[data-multi] span {
+    display: block;
+    grid-column: 1 / -1;
+    font: 600 13px/1.18 system-ui;
+  }
+}
+
+@media (max-width: 380px) {
+  .rally-app[data-editor] .modal:has(.ec-duo) .modal-content {
+    padding-inline: 15px;
+  }
+  .rally-app[data-editor] .ec-top label {
+    padding-left: 6px;
+    gap: 5px;
+  }
+  .rally-app[data-editor] .ec-top label .ec-name {
+    font-size: 15px;
+  }
+  .rally-app[data-editor] .ec-duo {
+    column-gap: 12px;
+  }
+}
+
+@media (max-width: 379px) {
+  .rally-app[data-editor] .editor-modes {
+    gap: 9px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-court-players {
+    padding-inline: 9px;
+  }
+  .rally-app[data-editor] .rally-player-chip .editor-emblem {
+    width: 25px;
+  }
+  .rally-app[data-editor] .editor-nav .editor-routes-trigger {
+    min-width: 44px;
+  }
+  .rally-app[data-editor] .rally-panel-header {
+    gap: 6px;
+  }
+  .rally-app[data-editor] .rally-panel-heading h1 {
+    font-size: 19px;
+    gap: 7px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option {
+    padding-inline: 6px;
+    gap: 8px;
+  }
+  .rally-app[data-editor] .rally-option-headline strong {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .rally-decisions .editor-zone {
+    width: 34px;
+  }
+  .rally-app[data-editor] .editor-pin {
+    left: 29px;
+  }
+  .rally-app[data-editor] .rally-decisions .editor-why > button {
+    max-width: 74px;
+    text-align: right;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .rally-app[data-editor] .rally-decisions .editor-why > button > svg {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-row:has(.editor-why) .rally-option-headline strong {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-row:has(.editor-why) .rally-option {
+    gap: 8px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot {
+    gap: 0 6px;
+    padding-inline: 10px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar .rally-button {
+    padding-inline: 13px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar .primary {
+    padding-inline: 16px 6px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) {
+    gap: 4px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .rally-button:not(.primary) {
+    font-size: 14px;
+    padding-inline: 5px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .primary {
+    padding-inline: 12px 6px;
+    font-size: 15px;
+  }
+}
+
+@media (max-width: 369px) {
+  .rally-app[data-editor] .editor-move-undo span {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-court-stage:has(.rally-display-switch) .rally-player-chip {
+    max-width: calc(50% - 46px);
+  }
+}
+
+@media (max-width: 359px) {
+  .rally-app[data-editor] .rally-topbar-inner:has(.editor-short-exit) .rally-brand-icon {
+    display: none;
+  }
+  .rally-app[data-editor] .editor-short-exit {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 349px) {
+  .rally-app[data-editor] .rally-court-stage .rally-court-players .editor-emblem {
+    display: none;
+  }
+  .rally-app[data-editor] .editor-nav .rally-step-pill {
+    min-width: 40px;
+    width: 40px;
+  }
+  .rally-app[data-editor] .editor-why button svg {
+    display: none;
+  }
+  .rally-app[data-editor] .editor-won .editor-done summary {
+    padding-right: 80px;
+  }
+}
+
+/* Mobile bottom sheets for dialogs */
+@media (max-width: 649px) and (min-height: 540px) {
+  .rally-app[data-editor] .editor-save,
+  .rally-app[data-editor] .modal:has(.rally-custom-form, .rally-explanation-grid, .editor-outline, .ec-duo, .rally-settings-form, .rally-full-court, .rally-ideas) {
+    width: 100%;
+    max-width: none;
+    margin: auto auto 0;
+    border-radius: 24px 24px 0 0;
+    max-height: calc(100dvh - 12px);
+  }
+  .rally-app[data-editor] .modal:has(.rally-custom-form, .rally-explanation-grid, .editor-outline, .ec-duo) .modal-content {
+    padding: 12px 20px calc(20px + var(--safe));
+  }
+  .rally-app[data-editor] .modal:has(.rally-settings-form, .rally-full-court, .rally-ideas) .modal-content {
+    padding: 12px 18px calc(18px + var(--safe));
+  }
+  .rally-app[data-editor] .rally-full-court .rally-review-steps:has(:nth-child(7)) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Short-height mobile adjustments */
+@media (max-height: 780px) and (max-width: 899px), (max-height: 680px) {
+  .rally-app[data-editor] .editor-small-undo {
+    display: inline-flex;
+  }
+  .rally-app[data-editor] .editor-adjust-notice .editor-trim-undo {
+    display: none;
+  }
+  .rally-app[data-editor] .editor-adjust-notice {
+    min-height: 36px;
+  }
+}
+
+@media (max-height: 760px) {
+  .rally-app[data-editor] .editor-openers {
+    margin-top: 8px;
+  }
+  .rally-app[data-editor] .rally-landing {
+    padding-top: 8px;
+  }
+}
+
+@media (max-height: 760px) and (max-width: 899px) {
+  .rally-app[data-editor] .rally-topbar-inner {
+    height: 48px;
+    padding-block: 3px;
+  }
+  .rally-app[data-editor] .rally-workspace {
+    row-gap: 4px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-court-players {
+    min-height: 44px;
+    padding-top: 0;
+  }
+  .rally-app[data-editor] .editor-play {
+    top: 0;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, 55dvh);
+    padding-block: 19px 13px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-panel-header {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-panel-heading h1 {
+    font-size: 19px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-serve-picker {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-serve-picker button {
+    min-height: 55px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 0;
+    font-size: 14px;
+    border-radius: 12px;
+  }
+  .rally-app[data-editor] .editor-stroke-icon {
+    width: 22px;
+    height: 22px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-pick-list:not(.rally-serve-picker) button {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-pick-list {
+    gap: 6px;
+  }
+  .rally-app[data-editor] .rally-panel-body {
+    padding-bottom: 4px;
+  }
+  .rally-app[data-editor] .rally-field {
+    margin-bottom: 5px;
+  }
+  .rally-app[data-editor] .editor-rotation {
+    margin: 4px 0;
+    min-height: 23px;
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .rally-advanced-fields {
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option {
+    min-height: 54px;
+    padding: 5px 6px;
+  }
+  .rally-app[data-editor] .rally-option-headline strong {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .editor-incoming {
+    min-height: 24px;
+    padding-bottom: 5px;
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .editor-why > button {
+    gap: 4px;
+  }
+  .rally-app[data-editor] .editor-trial-badge {
+    font-size: 12px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar {
+    padding-block: 4px calc(7px + var(--safe));
+  }
+  .rally-app[data-editor] .rally-bottom-bar .rally-button {
+    min-height: 48px;
+    font-size: 15px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar .primary > svg {
+    width: 36px;
+    height: 36px;
+    padding: 8px;
+  }
+  .rally-app[data-editor] .tour-popover {
+    padding: 2px 14px 12px;
+    gap: 3px;
+  }
+  .rally-app[data-editor] .tour-title {
+    font-size: 17px;
+  }
+  .rally-app[data-editor] .tour-body {
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .editor-short-exit {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: none;
+    min-height: 44px;
+    color: var(--brand);
+    font-size: 14px;
+    font-weight: 650;
+    padding-inline: 3px;
+  }
+  .rally-app[data-editor] .rally-example-banner {
+    display: none;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace:has(.rally-example-banner) {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .rally-app[data-editor] .rally-topbar-right:has(.editor-short-exit) {
+    gap: 0;
+  }
+  .rally-app[data-editor] .rally-topbar-inner:has(.editor-short-exit):has(.editor-trim-undo, .editor-move-undo) .rally-brand-icon {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-workspace:not(:has(.rally-example-banner)) .rally-panel:has(.editor-summary) .rally-panel-header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    white-space: nowrap;
+    clip-path: inset(50%);
+    overflow: hidden;
+    padding: 0;
+  }
+  .rally-app[data-editor] .rally-panel:has(.editor-summary) {
+    scroll-padding-top: 36px;
+  }
+  .rally-app[data-editor] .rally-panel-body:has(.editor-summary) {
+    padding-bottom: 0;
+  }
+  .rally-app[data-editor] .editor-summary {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 30px;
+    align-items: center;
+    margin: 0;
+    background: var(--surface);
+  }
+  .rally-app[data-editor] .rally-panel:has(.editor-summary) .rally-overview-list button {
+    min-height: 44px;
+    padding-block: 3px;
+  }
+}
+
+@media (max-height: 740px) {
+  .rally-app[data-editor] .editor-save .routine-form {
+    gap: 8px;
+  }
+  .rally-app[data-editor] .editor-save textarea {
+    height: 65px;
+  }
+  .rally-app[data-editor] .editor-save .routine-modal-header {
+    margin-bottom: 6px;
+  }
+  .rally-app[data-editor] .editor-save .routine-modal-content {
+    padding: 8px 16px calc(10px + var(--safe));
+  }
+  .rally-app[data-editor] .editor-ticket summary {
+    padding: 8px 14px;
+  }
+  .rally-app[data-editor] .editor-ticket {
+    margin-bottom: 10px;
+  }
+}
+
+@media (max-width: 899px) and (min-height: 761px) {
+  .rally-app[data-editor] .rally-panel:has(.editor-summary):has(.rally-overview-list li:nth-child(5)) .rally-overview-list button {
+    min-height: 46px;
+  }
+  .rally-app[data-editor] .rally-panel:has(.editor-summary) {
+    scroll-padding-top: 40px;
+  }
+  .rally-app[data-editor] .editor-summary {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+    min-height: 28px;
+    align-items: center;
+  }
+}
+
+@media (max-height: 609px) and (max-width: 599px) {
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, 49dvh);
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-court-players .editor-emblem {
+    width: 26px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-serve-picker button {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-serve-picker .editor-stroke-icon {
+    display: none;
+  }
+  .rally-app[data-editor] .editor-rotation {
+    margin: 0 0 4px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option {
+    min-height: 48px;
+    padding-block: 3px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-copy {
+    gap: 1px;
+  }
+  .rally-app[data-editor] .editor-incoming {
+    padding-bottom: 3px;
+    min-height: 22px;
+  }
+}
+
+@media (max-width: 599px) and (max-height: 591px) {
+  .rally-app[data-editor]:not([data-home]) .rally-topbar-inner {
+    height: 44px;
+  }
+  .rally-app[data-editor] .rally-workspace {
+    row-gap: 2px;
+  }
+  .rally-app[data-editor] .rally-panel-column {
+    padding-top: 0;
+    row-gap: 5px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    padding-block: 18px 9px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar {
+    padding-block: 4px calc(4px + var(--safe));
+  }
+  .rally-app[data-editor] .rally-bottom-bar .rally-button {
+    min-height: 44px;
+    padding-block: 4px;
+  }
+}
+
+@media (max-height: 585px) and (max-width: 599px) {
+  .rally-app[data-editor] .rally-workspace .rally-panel-column > .rally-inline-error {
+    max-height: 70px;
+  }
+  .rally-app[data-editor] .rally-court-stage:has(.editor-arrows) .tt-frame.flight-margin {
+    max-width: min(100%, 42dvh);
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot .editor-arrows {
+    gap: 3px;
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-overview-list button {
+    min-height: 44px;
+  }
+}
+
+/* ── Landscape Phone Split (width >= 600px, height <= 539px) ─────────────── */
+@media (min-width: 600px) and (max-height: 539px) {
+  .rally-app[data-editor]:not([data-home]) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    max-width: none;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(290px, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    padding-block: 0;
+    gap: 0 16px;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace:has(.rally-example-banner) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .rally-app[data-editor] .editor-nav,
+  .rally-app[data-editor] .rally-example-banner {
+    grid-column: 1 / -1;
+  }
+  .rally-app[data-editor] .rally-topbar-inner {
+    height: 44px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-destination .tt-frame.flight-margin {
+    max-width: min(100%, max(206px, calc(175dvh - 362px)));
+    padding: 18px 8.74% 14px;
+  }
+  .rally-app[data-editor] .rally-court-stage:has(.editor-arrows) .tt-frame.flight-margin {
+    max-width: min(100%, max(194px, calc(175dvh - 415px)));
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip .editor-emblem {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot {
+    padding-inline: 8px;
+    gap: 0 6px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-lanes {
+    font-size: 11px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot:has(.editor-arrows) {
+    padding-bottom: 4px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-replay[open]:not(:modal) .rally-replay-body {
+    height: clamp(150px, calc(100dvh - 138px), 370px);
+  }
+  .rally-app[data-editor] .rally-court-column {
+    overflow: auto;
+    min-height: 0;
+  }
+  .rally-app[data-editor] .rally-panel-column {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+  }
+  .rally-app[data-editor] .rally-panel {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+  }
+  .rally-app[data-editor] .rally-panel-header {
+    gap: 6px;
+  }
+  .rally-app[data-editor] .rally-page-footer {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-bottom-bar {
+    position: static;
+  }
+
+  /* Landscape landing: centered single column when empty; 2-column when recent routines exist */
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) {
+    max-width: 850px;
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 4px 28px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .editor-landing-heading {
+    grid-column: 1;
+    text-align: left;
+    padding-block: 6px 10px;
+  }
+  .rally-app[data-editor] .editor-landing-heading h1 {
+    font-size: 24px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .starting-court {
+    grid-column: 1;
+    grid-row: 2 / 6;
+  }
+  .rally-app[data-editor] .rally-landing .starting-court .tt-board {
+    margin: 8px auto 6px;
+    max-width: min(100%, calc(148dvh - 280px));
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .rally-landing-tools {
+    grid-row: 1;
+    grid-column: 2;
+    justify-content: flex-start;
+    margin: 0;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .rally-landing-section {
+    grid-column: 2;
+    grid-row: 2 / 4;
+  }
+  .rally-app[data-editor] .rally-landing .editor-emblem {
+    width: 24px;
+  }
+}
+
+@media (max-height: 539px) and (min-width: 580px) {
+  .rally-app[data-editor] .modal:has(.ec-duo) {
+    width: min(790px, calc(100% - 22px));
+    max-height: calc(100dvh - 10px);
+  }
+  .rally-app[data-editor] .modal:has(.ec-duo) .modal-content {
+    padding: 9px 16px calc(12px + var(--safe));
+  }
+  .rally-app[data-editor] .modal:has(.ec-duo) header {
+    margin-bottom: 0;
+  }
+  .rally-app[data-editor] .ec-duo {
+    gap: 6px 22px;
+  }
+  .rally-app[data-editor] .ec-from br {
+    display: none;
+  }
+  .rally-app[data-editor] .ec-from small {
+    margin-left: 14px;
+  }
+  .rally-app[data-editor] .ec-item {
+    grid-template-columns: minmax(0, 1.4fr) minmax(122px, 1fr);
+    gap: 6px 12px;
+    grid-row: span 5;
+  }
+  .rally-app[data-editor] .ec-item .ec-top label {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+  .rally-app[data-editor] .ec-item .ec-map {
+    grid-column: 1;
+    grid-row: 2 / 4;
+  }
+  .rally-app[data-editor] .ec-item .ec-outcome {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: end;
+  }
+  .rally-app[data-editor] .ec-item .ec-facts {
+    grid-column: 2;
+    grid-row: 3;
+    align-self: start;
+  }
+  .rally-app[data-editor] .ec-item .ec-notes {
+    grid-column: 1 / -1;
+    grid-row: 4;
+  }
+  .rally-app[data-editor] .ec-item .ec-top button {
+    grid-column: 1 / -1;
+    grid-row: 5;
+  }
+  .rally-app[data-editor] .ec-item .ec-error {
+    grid-column: 1 / -1;
+    grid-row: 2 / 5;
+  }
+}
+
+/* ── Portrait Tablets (600px–899px, height >= 761px) ─────────────────────── */
+@media (min-width: 600px) and (max-width: 899px) and (min-height: 761px) {
+  .rally-app[data-editor]:not([data-home]) {
+    --tablet-frame: min(772px, max(585px, calc(130dvh - 514px)));
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-main:has(.rally-workspace),
+  .rally-app[data-editor]:not([data-home]) .rally-topbar-inner {
+    max-width: var(--tablet-frame);
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, max(395px, calc(171dvh - 962px)));
+  }
+  .rally-app[data-editor] .rally-panel-column {
+    row-gap: 6px;
+    padding-top: 0;
+  }
+  .rally-app[data-editor] .rally-workspace {
+    row-gap: 6px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar {
+    padding-block: 6px calc(10px + var(--safe));
+  }
+  .rally-app[data-editor] .rally-panel-header {
+    min-height: 46px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option {
+    min-height: 58px;
+    padding-block: 7px;
+  }
+}
+
+@media (min-width: 600px) and (max-width: 899px) and (min-height: 761px) and (max-height: 939px) {
+  .rally-app[data-editor] .rally-panel-header {
+    min-height: 44px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option {
+    min-height: 56px;
+    padding-block: 5px;
+  }
+  .rally-app[data-editor] .editor-incoming {
+    min-height: 24px;
+    padding-bottom: 4px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar .rally-button {
+    min-height: 52px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar .rally-button.primary {
+    padding-block: 4px;
+  }
+}
+
+@media (min-width: 600px) and (min-height: 540px) {
+  .rally-app[data-editor] .ec-item label {
+    padding-inline: 15px 30px;
+    gap: 12px;
+  }
+  .rally-app[data-editor] .ec-duo {
+    gap: 10px 20px;
+  }
+  .rally-app[data-editor] .ec-map .tt-frame {
+    padding-block: 21px;
+  }
+  .rally-app[data-editor] .ec-item .ec-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 20px;
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .ec-item .ec-outcome {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .ec-item .ec-outcome span {
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .ec-item .ec-outcome span:not(:empty)::before {
+    content: ' · ';
+  }
+  .rally-app[data-editor] .ec-item .ec-outcome span:not(:empty) {
+    display: inline;
+  }
+  .rally-app[data-editor] .ec-item .ec-top label .ec-name {
+    font-size: 17px;
+  }
+  .rally-app[data-editor] .ec-item .ec-top button {
+    min-height: 48px;
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .ec-map .tt-pin span {
+    width: 21px;
+    height: 21px;
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .ec-map .tt-pin.tt-current span {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* ── Desktop Independent Two-Column Layout (>= 900px) ────────────────────── */
+@media (min-width: 900px) {
+  .rally-app[data-editor]:not([data-home]) .rally-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.32fr) minmax(370px, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 20px 32px;
+    padding-block: 16px 32px;
+  }
+  .rally-app[data-editor]:not([data-home]) .rally-workspace:has(.rally-example-banner) {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .rally-app[data-editor] .editor-nav,
+  .rally-app[data-editor] .rally-example-banner {
+    grid-column: 1 / -1;
+  }
+  .rally-app[data-editor] .editor-nav {
+    grid-template-columns: 1fr minmax(0, auto) 1fr;
+    min-height: 50px;
+  }
+  .rally-app[data-editor] .editor-modes {
+    justify-self: start;
+    gap: 20px;
+  }
+  .rally-app[data-editor] .editor-modes button {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .editor-nav .rally-history-strip {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .rally-app[data-editor] .editor-nav .rally-step-pill {
+    width: 56px;
+    height: 44px;
+  }
+  .rally-app[data-editor] .editor-nav .rally-step-pill::before,
+  .rally-app[data-editor] .editor-nav .rally-step-pill::after {
+    width: 13px;
+  }
+  .rally-app[data-editor] .editor-nav .editor-routes-trigger {
+    justify-self: end;
+    gap: 7px;
+    font-size: 15px;
+    width: auto;
+  }
+
+  /* Left column: court + score/facts ledger */
+  .rally-app[data-editor] .rally-workspace .rally-court-column {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    position: static;
+    scrollbar-width: thin;
+    scrollbar-color: #bed1c5 transparent;
+    scroll-padding: 4px;
+  }
+  .rally-app[data-editor] .rally-workspace .rally-court-column > .rally-court-stage {
+    position: relative;
+    top: auto;
+    flex: none;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-court-players {
+    min-height: 58px;
+    padding: 6px 20px 0;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip {
+    font-size: 14px;
+    grid-template-columns: auto auto 12px;
+    gap: 1px 8px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip strong {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .rally-court-stage .rally-player-chip span {
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .rally-court-stage .editor-emblem {
+    width: 40px;
+  }
+  .rally-app[data-editor] .editor-play {
+    top: 10px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, 85dvh);
+    padding: 7.25% 8.74%;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot {
+    min-height: 58px;
+    padding-inline: 20px;
+    gap: 0 16px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-foot :is(button, strong) {
+    font-size: 15px;
+  }
+
+  /* Desktop step ledger below court */
+  .rally-app[data-editor] .editor-score {
+    display: block;
+    padding: 10px 6px 0;
+    max-width: 100%;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    flex: 1 0 86px;
+  }
+  .rally-app[data-editor] .editor-score h2 {
+    font-size: 17px;
+    margin: 0 8px 8px;
+  }
+  .rally-app[data-editor] .editor-score button {
+    display: grid;
+    grid-template-columns: 28px 85px minmax(0, 1fr) auto;
+    align-items: center;
+    text-align: left;
+    width: 100%;
+    min-height: 44px;
+    gap: 9px;
+    padding-inline: 9px;
+    background: none;
+    border: 0;
+    font-size: 15px;
+    color: var(--quiet);
+    border-radius: 12px;
+  }
+  .rally-app[data-editor] .editor-score button strong {
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .rally-app[data-editor] .editor-score button[aria-current] {
+    background: var(--mint-quiet);
+  }
+  .rally-app[data-editor] .editor-score button:enabled:hover {
+    background: var(--selected);
+  }
+
+  /* Desktop overview simulation table below court */
+  .rally-app[data-editor] .editor-facts {
+    display: block;
+    margin-top: 14px;
+    overflow: auto;
+    flex: 1 0 86px;
+    scrollbar-width: thin;
+  }
+  .rally-app[data-editor] .editor-facts:has(tbody tr:nth-child(4)) {
+    margin-top: 6px;
+  }
+  .rally-app[data-editor] .editor-facts table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 14px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .rally-app[data-editor] .editor-facts :is(th, td) {
+    padding: 6px 4px;
+    text-wrap: balance;
+    line-height: 1.4;
+  }
+  .rally-app[data-editor] .editor-facts th {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--quiet);
+    text-align: center;
+  }
+  .rally-app[data-editor] .editor-facts small {
+    font-size: 12px;
+  }
+  .rally-app[data-editor] .editor-facts thead {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
+    z-index: 1;
+  }
+  .rally-app[data-editor] .editor-facts tbody :is(th, td) {
+    border-top: 1px solid var(--stroke);
+    height: var(--stat-row, 42px);
+    padding-block: 0;
+  }
+  .rally-app[data-editor] .editor-facts tr[data-change] :is(th, td) {
+    background: var(--selected);
+    font-weight: 650;
+  }
+  .rally-app[data-editor] .editor-facts tr[data-change] th {
+    border-radius: 10px 0 0 10px;
+  }
+  .rally-app[data-editor] .editor-facts tr[data-change] td:last-child {
+    border-radius: 0 10px 10px 0;
+  }
+  .rally-app[data-editor] .editor-facts .editor-ball-number {
+    display: inline-grid;
+    margin: auto;
+    color: var(--text);
+  }
+  .rally-app[data-editor] .editor-facts[data-dense] .editor-ball-number {
+    width: 23px;
+    height: 23px;
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .editor-facts[data-dense] tbody {
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .editor-facts[data-dense] tbody :is(th, td) {
+    padding-block: 0;
+  }
+
+  /* Right column: white panel card */
+  .rally-app[data-editor] .rally-workspace .rally-panel-column {
+    height: 100%;
+    background: var(--paper);
+    border-radius: 24px;
+    padding: 20px 24px 8px;
+  }
+  .rally-app[data-editor] .rally-panel-body {
+    padding-inline: 0;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-panel-heading h1 {
+    font-size: 24px;
+  }
+  .rally-app[data-editor] .rally-panel .rally-serve-picker button {
+    min-height: 76px;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-panel .rally-option {
+    min-height: 74px;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-option-headline strong {
+    font-size: 18px;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-option-meta {
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar {
+    background: var(--paper);
+  }
+  .rally-app[data-editor] .rally-overview-list button {
+    min-height: 64px;
+  }
+  .rally-app[data-editor] .rally-overview-list button span:last-child {
+    font-size: 16px;
+  }
+
+  /* Desktop right-panel simulation details card */
+  .rally-app[data-editor] .editor-details {
+    display: block;
+    padding: 18px 0 8px;
+    margin-top: 14px;
+    border-top: 1px solid var(--stroke);
+  }
+  .rally-app[data-editor] .editor-details h2 {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .editor-details h2 span {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--quiet);
+  }
+  .rally-app[data-editor] .editor-details dl {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.12fr;
+    gap: 8px;
+    margin: 16px 0 0;
+  }
+  .rally-app[data-editor] .editor-details dt {
+    font-size: 13px;
+    color: var(--quiet);
+  }
+  .rally-app[data-editor] .editor-details dd {
+    font-size: 21px;
+    line-height: 1.4;
+    color: var(--control);
+    margin: 4px 0;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .rally-app[data-editor] .editor-details dd small {
+    font-weight: 500;
+    font-size: 13px;
+  }
+  .rally-app[data-editor] .editor-details dl > div:last-child dd {
+    font-size: 17px;
+    line-height: 1.7;
+  }
+  .rally-app[data-editor] .editor-details p {
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--quiet);
+    margin: 12px 0 0;
+  }
+  .rally-app[data-editor] .editor-details p strong {
+    color: var(--brand);
+    margin-right: 8px;
+  }
+
+  /* Desktop right-panel other routes picker */
+  .rally-app[data-editor] .editor-other-lines {
+    display: block;
+    margin-top: 28px;
+  }
+  .rally-app[data-editor] .editor-other-lines h2 {
+    font-size: 16px;
+    margin: 0 4px 6px;
+  }
+  .rally-app[data-editor] .editor-other-lines button {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) 18px;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    min-height: 56px;
+    font-size: 15px;
+    color: var(--brand);
+    background: none;
+    border: none;
+    border-top: 1px solid var(--stroke);
+    padding: 7px 4px;
+    text-align: left;
+  }
+  .rally-app[data-editor] .editor-other-lines button:hover {
+    background: var(--leaf-50);
+  }
+  .rally-app[data-editor] .editor-other-lines button span {
+    color: var(--quiet);
+    text-align: right;
+    text-wrap: balance;
+  }
+  .rally-app[data-editor] .editor-other-lines button small {
+    display: block;
+    color: var(--text);
+    font-weight: 650;
+    font-size: inherit;
+    margin-top: 3px;
+  }
+
+  /* Desktop landing: centered single column when empty; balanced 2-column when recent routines exist */
+  .rally-app[data-editor] .rally-landing:not(:has(.rally-landing-section)) {
+    max-width: 680px;
+    padding-block: clamp(20px, 7dvh, 88px) 36px;
+  }
+  .rally-app[data-editor] .rally-landing:not(:has(.rally-landing-section)) .editor-landing-heading {
+    padding: 0 0 22px;
+  }
+  .rally-app[data-editor] .rally-landing:not(:has(.rally-landing-section)) .editor-landing-heading h1 {
+    font-size: clamp(34px, 3vw, 42px);
+  }
+  .rally-app[data-editor] .rally-landing:not(:has(.rally-landing-section)) .editor-landing-heading p {
+    font-size: 16px;
+    margin-top: 8px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) {
+    display: grid;
+    max-width: 1120px;
+    grid-template-columns: minmax(0, 1.38fr) minmax(330px, 1fr);
+    grid-template-rows: auto auto auto 1fr;
+    gap: 0 clamp(36px, 5vw, 76px);
+    padding-block: clamp(24px, 9dvh, 128px) 36px;
+    align-items: start;
+  }
+  .rally-app[data-editor] .rally-landing-back {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .editor-landing-heading {
+    grid-column: 1;
+    grid-row: 2;
+    text-align: left;
+    padding: 0 0 24px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .editor-landing-heading h1 {
+    font-size: clamp(35px, 3.2vw, 44px);
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .editor-landing-heading p {
+    font-size: 17px;
+    margin-top: 8px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .starting-court {
+    grid-column: 1;
+    grid-row: 3 / 5;
+  }
+  .rally-app[data-editor] .starting-court .court-starter strong {
+    font-size: 24px;
+  }
+  .rally-app[data-editor] .starting-court .court-starter small {
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .rally-landing-tools {
+    grid-column: 2;
+    grid-row: 3;
+    justify-content: flex-start;
+    margin: 0 0 14px;
+    min-height: 48px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .rally-landing-tools .rally-landing-tool {
+    padding-inline: 4px;
+  }
+  .rally-app[data-editor] .rally-landing:has(.rally-landing-section) .rally-landing-section {
+    grid-column: 2;
+    grid-row: 4;
+    margin: 0;
+    padding-top: 16px;
+    width: 100%;
+  }
+  .rally-app[data-editor] .rally-landing-section-head h2 {
+    font-size: 22px;
+  }
+  .rally-app[data-editor] .rally-recent-row {
+    min-height: 80px;
+  }
+}
+
+/* Compact desktop (900px–1050px) */
+@media (min-width: 900px) and (max-width: 1050px) {
+  .rally-app[data-editor]:not([data-home]) .rally-workspace {
+    column-gap: 20px;
+    grid-template-columns: minmax(0, 1.38fr) minmax(362px, 1fr);
+  }
+  .rally-app[data-editor] .rally-workspace .rally-panel-column {
+    padding: 16px 16px 6px;
+  }
+  .rally-app[data-editor] .rally-panel-header {
+    gap: 8px;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-panel-heading h1 {
+    font-size: 21px;
+    gap: 7px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    padding: 6.8% 6%;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-option-headline strong {
+    font-size: 17px;
+  }
+  .rally-app[data-editor] .rally-overview-list button span:last-child {
+    font-size: 14px;
+  }
+  .rally-app[data-editor] .editor-other-lines button {
+    font-size: 14px;
+    column-gap: 6px;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1039px) {
+  .rally-app[data-editor] .rally-decisions .editor-why > button {
+    max-width: 74px;
+    text-align: right;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .rally-app[data-editor] .rally-decisions .editor-why > button > svg {
+    display: none;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-row:has(.editor-why) .rally-option-headline strong {
+    font-size: 16px;
+  }
+  .rally-app[data-editor] .rally-decisions .rally-option-row:has(.editor-why) .rally-option {
+    gap: 8px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) {
+    gap: 4px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .rally-button:not(.primary) {
+    font-size: 14px;
+    padding-inline: 5px;
+  }
+  .rally-app[data-editor] .rally-bottom-bar-inner:has(.editor-next-line) .primary {
+    padding-inline: 12px 6px;
+    font-size: 15px;
+  }
+}
+
+/* Short desktop (<= 825px / <= 730px height) */
+@media (min-width: 900px) and (max-height: 825px) {
+  .rally-app[data-editor]:not([data-home]) .rally-workspace {
+    padding-block: 4px 16px;
+    row-gap: 8px;
+  }
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    padding-block: 24px 15px;
+  }
+  .rally-app[data-editor] .rally-workspace .rally-court-column {
+    gap: 6px;
+  }
+  .rally-app[data-editor] .editor-facts {
+    min-height: 70px;
+    flex: 1 1 72px;
+    margin-top: 4px;
+  }
+  .rally-app[data-editor] .editor-facts :is(th, td) {
+    padding-block: 3px;
+  }
+  .rally-app[data-editor] .rally-panel-column .rally-panel .rally-option {
+    min-height: 63px;
+  }
+  .rally-app[data-editor] .rally-panel-column .editor-details {
+    margin-top: 8px;
+    padding-top: 14px;
+  }
+  .rally-app[data-editor] .rally-panel-column .editor-details dl {
+    margin-top: 8px;
+  }
+  .rally-app[data-editor] .rally-overview-list button {
+    min-height: 56px;
+  }
+  .rally-app[data-editor] .editor-other-lines {
+    margin-top: 20px;
+  }
+  .rally-app[data-editor] .editor-other-lines button {
+    min-height: 48px;
+  }
+}
+
+@media (min-width: 900px) and (max-height: 730px) {
+  .rally-app[data-editor] .rally-court-stage .tt-frame.flight-margin {
+    max-width: min(100%, 85dvh, max(336px, calc(203dvh - 853px)));
+  }
+}

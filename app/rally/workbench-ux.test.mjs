@@ -348,19 +348,22 @@ test('D 批球台落点引导、板次导航状态、按需教程与隔离示例
   const courtJsx = fs.readFileSync(new URL('./rally-court.jsx', import.meta.url), 'utf8')
   const diagramJsx = fs.readFileSync(new URL('./rally-diagram.jsx', import.meta.url), 'utf8')
   const workbenchJsx = fs.readFileSync(new URL('./rally-workbench.jsx', import.meta.url), 'utf8')
+  const editorChromeJsx = fs.readFileSync(new URL('./editor-chrome.jsx', import.meta.url), 'utf8')
+  const editorCss = fs.readFileSync(new URL('./rally-editor.css', import.meta.url), 'utf8')
   const courtCss = fs.readFileSync(new URL('./rally-court.css', import.meta.url), 'utf8')
 
   // 1. Court aim guidance overlay (non-blocking, finite animation, directional)
   assert.match(courtJsx, /className="tt-aim-guide"/)
-  assert.match(diagramJsx, /点击此处选择发球落点/)
+  assert.match(diagramJsx, /tone:\s*'aim',\s*text:\s*'点选落点'/)
   assert.match(courtCss, /\.tt-aim-guide\s*\{[^}]*pointer-events:\s*none/)
   assert.match(courtCss, /prefers-reduced-motion:\s*no-preference/)
 
-  // 2. Upgraded board navigation without raw '待选' pills
-  assert.match(workbenchJsx, /data-state=\{state\}/)
-  assert.match(workbenchJsx, /rally-step-sep/)
-  assert.match(workbenchJsx, /function boardChipLabel\(index\)[\s\S]*?if \(!shot\) return titleAt\(editingDraft, index\)/)
-  assert.match(workbenchJsx, /className="rally-step-guide"/)
+  // 2. Formal 「逐板球台」 board navigation with dual actor/state encoding and court-footer guidance
+  assert.match(editorChromeJsx, /data-state=\{state\}/)
+  assert.match(editorChromeJsx, /data-actor=\{actor\}/)
+  assert.match(editorCss, /\.rally-step-pill::before,\s*\.rally-app\[data-editor\] \.rally-step-pill::after/)
+  assert.match(editorChromeJsx, /export function editorCaption\(/)
+  assert.match(workbenchJsx, /<EditorNav/)
 
   // 3. On-demand tutorial (beginner library practical tutorial + editor spotlight tour) & isolated example session
   assert.match(workbenchJsx, /BeginnerLibrary/)
