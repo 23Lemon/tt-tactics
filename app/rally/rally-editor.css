@@ -1523,20 +1523,6 @@
   margin: 6px 0;
 }
 
-.rally-app[data-editor] .editor-settings-btn {
-  background: var(--mint-quiet);
-  border: 1px solid #b8dace;
-  padding-inline: 10px;
-  border-radius: 14px;
-}
-
-.rally-app[data-editor] .editor-pace {
-  border-right: 1px solid #afcec1;
-  padding-right: 8px;
-  margin-right: 2px;
-  color: var(--text);
-}
-
 .rally-app[data-editor] .rally-serve-settings {
   padding: 0;
   margin: 0;
@@ -3619,11 +3605,6 @@
 }
 
 @media (max-width: 359px) {
-  .rally-app[data-editor] .editor-settings-btn {
-    gap: 4px;
-    font-size: 13px;
-    padding-inline: 6px;
-  }
   .rally-app[data-editor] .rally-topbar-inner:has(.editor-short-exit) .rally-brand-icon {
     display: none;
   }
