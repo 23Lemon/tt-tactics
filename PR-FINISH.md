@@ -16,6 +16,8 @@ node .githooks/finish-pr.mjs 123 --apply
 - 第一次引入此工具时，若原目录尚无脚本，先在干净、无未完成操作的原目录 `main` 上获取 `git fetch origin main`，确认 `git merge-base --is-ancestor HEAD origin/main` 成功，再运行 `git merge --ff-only --no-overwrite-ignore origin/main`。新脚本到位后按本次 PR 编号执行。
 - 预览遇到阻断会以非零状态退出。执行中发生错误，已完成的步骤保持原状。按输出核对已同步的提交、已保留的路径和剩余分支，解决原因后用同一编号重跑。不要改用批量清扫或强制删除。
 
+使用 HTTPS 时，收尾程序为当前 Git 网络命令单独指定 `gh auth git-credential`，沿用查询 PR 的 GitHub CLI，不修改全局凭据配置。SSH 仍走本机 SSH 配置。若 Git 配置中直接引用了待移除目录的绝对路径，先迁移对应入口，确认其他任务仍能使用后再重试。
+
 ## 自动触发的范围
 
 [post-merge](.githooks/post-merge) 在本机原目录的 `main` 快进一个标准 GitHub 合并提交时提示对应编号。默认普通拉取只提醒。只在确认本机负责收尾、无需跨机器保留分支的仓库，可用 `git config --local tt.autoFinish true` 开启自动执行。关闭用 `git config --local tt.autoFinish false`。需要保留任务时，在同步前关闭，或直接用上面的 `--apply --keep`。

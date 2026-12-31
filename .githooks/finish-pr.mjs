@@ -19,6 +19,13 @@ function checkOrigin(root) {
   requireSafe(git(root, 'config', '--get', 'core.hooksPath') === '.githooks', '请先启用 .githooks')
 }
 
+// Use the same GitHub CLI as the PR lookup. A machine's global HTTPS
+// helper can refer to an old checkout that has already been removed.
+function networkGit(root, ...args) {
+  return git(root, '-c', 'credential.https://github.com.helper=',
+    '-c', 'credential.https://github.com.helper=!gh auth git-credential', ...args)
+}
+
 function mergedPR(root, number) {
   const api = query => JSON.parse(run(root, 'gh', ['api', '--hostname', 'github.com',
     `repos/${repo}/pulls${query}`]).stdout)
@@ -42,7 +49,7 @@ function exclusive(pr) {
 }
 
 function remote(root, ref) {
-  const lines = git(root, 'ls-remote', '--heads', 'origin', main, ref).split('\n')
+  const lines = networkGit(root, 'ls-remote', '--heads', 'origin', main, ref).split('\n')
   const refs = new Map()
   for (const line of lines) {
     const [id, name] = line.split('\t')
@@ -71,7 +78,7 @@ function sync(root, pr, apply) {
   if (process.env.TT_FINISH_MERGE) {
     requireSafe(process.env.TT_FINISH_MERGE === pr.merge && git(root, 'rev-parse', 'HEAD') === pr.merge &&
       git(root, 'symbolic-ref', 'HEAD') === main, '钩子与本次合并不匹配')
-  } else if (apply) git(root, 'fetch', '--no-prune', '--no-tags', 'origin', 'main')
+  } else if (apply) networkGit(root, 'fetch', '--no-prune', '--no-tags', 'origin', 'main')
   const tip = remote(root, pr.ref).get(main)
   requireSafe(git(root, 'rev-parse', upstream) === tip, '本地引用已过期，请先 git fetch origin main 后重试')
   requireSafe(ancestor(root, pr.merge, tip), '合并提交不在 origin/main 历史中')
@@ -192,7 +199,7 @@ function finish(root, number, { apply, keep, archive }) {
     exclusive(pr)
     checkMain(root, tip, true)
     requireSafe(checkRemote() && !task(root, pr, false).dir, '远端或工作树状态已变')
-    git(root, 'push', '--no-follow-tags', '--force-with-lease=' + pr.ref + ':' + pr.head, 'origin', ':' + pr.ref)
+    networkGit(root, 'push', '--no-follow-tags', '--force-with-lease=' + pr.ref + ':' + pr.head, 'origin', ':' + pr.ref)
     console.log('已移除远端分支')
   }
   requireSafe(!checkRemote(), '远端分支仍存在')

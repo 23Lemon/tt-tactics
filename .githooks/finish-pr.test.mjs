@@ -166,7 +166,7 @@ test('post-merge only acts on an opted-in checkout for the matching PR', t => {
 })
 
 test('default hook only reminds, links and hidden changes block removal', t => {
-  const { root, dir, env, at, finish, tmp } = fixture(t)
+  const { root, dir, env, git, at, finish, tmp } = fixture(t)
   const result = spawnSync('git', ['merge', '--ff-only', 'origin/main'], { cwd: root, env, encoding: 'utf8' })
   assert.equal(result.status, 0)
   assert.match(result.stdout + result.stderr, /待收尾 #42/)
@@ -176,6 +176,9 @@ test('default hook only reminds, links and hidden changes block removal', t => {
   fs.symlinkSync(path.join(dir, 'file'), link)
   assert.match(finish(1), /外部软链接/)
   fs.unlinkSync(link)
+  git('config', '--local', 'credential.https://github.com.helper', dir + '/gh')
+  assert.match(finish(1), /Git 配置依赖/)
+  git('config', '--local', '--unset', 'credential.https://github.com.helper')
   at(dir, 'update-index', '--assume-unchanged', 'file')
   fs.writeFileSync(path.join(dir, 'file'), 'hidden changes')
   assert.match(finish(1, '--apply'), /索引含隐藏状态/)

@@ -14,8 +14,9 @@ export function run(cwd, command, args, allowed = [0]) {
       GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
   })
   if (result.error) throw result.error
+  const action = args[0] === '-c' ? args[args.lastIndexOf('-c') + 2] : args[0]
   requireSafe(allowed.includes(result.status),
-    `${command} ${args[0]} 失败 (${result.status}) ${result.stderr.trim()}`)
+    `${command} ${action} 失败 (${result.status}) ${result.stderr.trim()}`)
   return result
 }
 
@@ -49,6 +50,9 @@ export function clean(dir) {
 // and other computers cannot be discovered by a local Git command.
 function checkUsage(root, dir) {
   requireSafe(['darwin', 'linux'].includes(process.platform), '当前平台无法自动核验进程和路径依赖')
+  // Do not print configuration values, which can include authentication data.
+  const config = git(root, 'config', '--null', '--list', '--show-origin')
+  requireSafe(!config.includes(dir), 'Git 配置依赖任务目录，需先迁移入口')
   const open = run(root, 'lsof', ['-nP', '-Fn', '+D', dir], [0, 1])
   requireSafe(open.status === 1 && !open.stdout && !open.stderr, '工作树有进程占用或 lsof 无法完整检查')
   for (const base of [root, path.join(root, 'work'), '.local/bin', '.local/share/tt-deploy', 'Applications', 'Desktop']) {
