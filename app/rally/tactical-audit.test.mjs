@@ -204,6 +204,9 @@ test("已编好的下一板以所选方案为准，倒板反胶拨与原面长�
   assert.match(getShotExplanation(primary, 2).nextBoardWatch, /长胶.*反手磕/)
   const text = getShotExplanation(secondary, 2).nextBoardWatch
   assert.match(text, /我方.*倒板.*反胶.*反手拨/)
+  const how = getShotExplanation(secondary, 3).whenAndWhat
+  assert.match(how, /提前倒板.*反胶.*上升期.*反手拨/)
+  assert.doesNotMatch(how, /期倒板/)
   assert.doesNotMatch(text, /长胶|磕/)
   assert.match(getShotExplanation(secondary, 1).nextBoardWatch, /对手.*高吊.*我方反手长.*上旋/)
 })
@@ -284,4 +287,18 @@ test("自选摆短复查备用时机和同区外侧，贴网有条件，未解�
   const trial = chooseStroke(unresolved, 1, { tech: "fhTouch" })
   assert.equal(getStatus(trial).invalidIndex, 1)
   assert.equal(getAnalysis(trial)[1].status, "unresolved")
+})
+
+test("台内回摆只给一次进退提示，中路双面长胶按实际下旋准备拱刮", async () => {
+  const { getShotExplanation } = await import("./rally-domain.mjs")
+  const start = updateServe(createDraft(), serveShot("plain", "under", "mid-short"))
+  const next = chooseStroke(start, 1, "bhTouch", "mid-short")
+  const end = chooseStroke(next, 2, "fhTouch", "mid-short")
+  const text = getShotExplanation(end, 2).nextBoardWatch
+  assert.match(text, /近台|回摆/)
+  assert.ok((text.match(/退半步/g) || []).length <= 1)
+  const long = { ...next, rubbers: { me: { fh: "longOx", bh: "longOx" } } }
+  const reply = getShotExplanation(long, 1)
+  assert.match(reply.nextBoardWatch, /拱|刮/)
+  assert.doesNotMatch(reply.nextBoardWatch, /搓或摆短/)
 })
