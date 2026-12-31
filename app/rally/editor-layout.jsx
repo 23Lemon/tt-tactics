@@ -83,12 +83,13 @@ export function EditorDetails({ draft, results, explanation, preview }) {
   const i = draft.steps[active] ? active : active - 1
   const ball = resultForDisplay(results, i)
   if (i < 0 || !ball?.valid) return null
+  const heading = i !== active ? '上一板来球' : !explanation ? '待调整出球' : preview ? '预览出球' : '本板出球'
   const v = ball.points?.[0]?.v
   const height = ball.net?.clearance
   return (
     <aside className="editor-details" aria-label="模拟球路数据">
       <h2>
-        {i === active ? (preview ? '预览出球' : '本板出球') : '上一板来球'}
+        {heading}
         <span>第 {i + 1} 板 · 模拟值</span>
       </h2>
       <dl>

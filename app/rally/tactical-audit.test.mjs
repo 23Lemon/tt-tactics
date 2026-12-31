@@ -216,7 +216,8 @@ test("下旋发反手长，长胶拱回，第三板改打生胶正手后不再�
   assert.doesNotMatch(changed, /长胶|拨|反手弹/)
 })
 
-test("调整上游落点后，明确重选时机才修复失效的拨球，保留拍面、叫法和连续点", () => {
+test("调整上游落点后，明确重选时机才修复失效的拨球，保留拍面、叫法和连续点", async () => {
+  const { getShotExplanation } = await import("./rally-domain.mjs")
   for (const hand of ["right", "left"]) for (const tech of ["fhDrive", "bhDrive"]) {
     const face = tech.startsWith("bh") ? "fh" : "bh"
     const draft = updateServe(createDraft("receive", hand, hand, { me: { [face === "fh" ? "bh" : "fh"]: "longOx" } }),
@@ -232,12 +233,15 @@ test("调整上游落点后，明确重选时机才修复失效的拨球，保�
     const status = getStatus(changed)
     assert.equal(status.invalidIndex, 1)
     assert.equal(status.invalidKind, "timing")
+    // A physical return can still be drawn with a stroke that misses its usable window.
+    assert.equal(getShotExplanation(changed, 1), null)
     assert.match(status.error, /时机/)
     assert.equal(goTo(changed, 2), changed)
     assert.throws(() => chooseStroke(changed, 1, { tech, contactTime: reply.steps[1].contactTime }))
     for (const choice of [tech, status.retimedStep]) {
       const fixed = chooseStroke(changed, 1, choice)
       assert.equal(getStatus(fixed).invalidIndex, -1)
+      assert.ok(getShotExplanation(fixed, 1)?.nextBoardWatch)
       assert.notEqual(getAnalysis(fixed)[1].contactTime, reply.steps[1].contactTime)
       assert.deepEqual({ ...fixed.steps[1], contactTime: undefined }, { ...reply.steps[1], contactTime: undefined })
     }
@@ -248,6 +252,7 @@ test("调整上游落点后，明确重选时机才修复失效的拨球，保�
     const wrong = { ...changed, steps: [changed.steps[0], { ...changed.steps[1], face: undefined }] }
     assert.equal(getStatus(wrong).invalidKind, "technique")
     assert.ok(!getStatus(wrong).retimedStep)
+    assert.equal(getShotExplanation(wrong, 1), null)
     assert.throws(() => chooseStroke(wrong, 1, tech))
   }
 })

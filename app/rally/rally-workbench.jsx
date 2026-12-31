@@ -396,7 +396,7 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
   </section>
 }
 
-function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
+function DecisionEditor({ draft, baseDraft, retimedStep, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
   const incoming = results[draft.active - 1]
   const shot = draft.steps[draft.active]
   const actor = actorAt(draft, draft.active)
@@ -407,7 +407,7 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
   [more, expandReceive, incoming, draft, preferences, options])
   const observations = suggestions[0]?.observationSummary
   const selected = suggestions.find(option => sameStrokeFace(shot, option))
-  const exactRoute = matchesSuggestedRoute(shot, selected)
+  const exactRoute = !retimedStep && matchesSuggestedRoute(shot, selected)
   const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const candidates = finalRoutes
     ? suggestions.filter(option => !finalRoutes.some(item => sameStrokeFace(item.shot, option)))
@@ -415,7 +415,7 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
   const rows = candidates.filter((option, index) => more || index < 3 || selected === option)
   if (aiming && !rows.some(option => sameStrokeFace(shot, option))) rows.unshift(shot)
 
-  const showWhy = shot && <EditorWhy selected={exactRoute ? selected : null} syncedExplanation={syncedExplanation} shot={shot} draft={draft} results={results}/>
+  const showWhy = shot && syncedExplanation && <EditorWhy selected={exactRoute ? selected : null} syncedExplanation={syncedExplanation} shot={shot} draft={draft} results={results}/>
   const selectedRoutes = finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} active={aiming ? null : draft.routeIndex}
     draft={draft} onChoose={onChoose} onRemove={onRemove} onReorder={!aiming ? onReorder : undefined}/>
 
@@ -428,13 +428,14 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
       {rows.map(option => {
         const picking = aiming && sameStrokeFace(shot, option)
         const chosen = !finalRoutes && sameStrokeFace(shot, option) ? shot : null
+        const retry = chosen && retimedStep
         const display = picking ? shot : chosen || option
         const edited = (picking || chosen) && !exactRoute
         const title = edited ? shotName(display, actor, draft) : display.label || STROKES[option.tech].name
         const target = zoneName(display.zone)
         return <div key={option.tech + (option.face ?? '')} className="rally-option-row" data-current={Boolean(chosen)} data-preview={picking || undefined}>
           <button type="button" className="rally-option" aria-pressed={Boolean(chosen || picking)}
-            onClick={() => { if (!picking) onChoose(chosen || option) }}>
+            onClick={() => { if (!picking) onChoose(retry || chosen || option) }}>
             <ZoneMark draft={draft} display={display}/>
             <span className="rally-option-copy">
               <span className="rally-option-headline">
@@ -442,7 +443,8 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
               </span>
               <span className="rally-option-meta">
                 <span className="editor-target">{target}</span>
-                {option.effort && <span className="rally-tag">{option.effort}</span>}
+                {retry ? <span className="rally-tag rally-conditional">重选时机</span>
+                  : option.effort && <span className="rally-tag">{option.effort}</span>}
                 {!edited && option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
                 {!edited && !option.priority && option.tied && <span className="rally-tag">{actor === 'me' ? '并列可选' : '实战次数并列'}</span>}
                 {(edited ? syncedExplanation?.conditional : option.conditional) && <span className="rally-tag rally-conditional">有条件</span>}
@@ -476,7 +478,7 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
   </>
 }
 
-function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBoard }) {
+function CustomTechnique({ draft, results, retimedStep, close, choose, startTwiddled, finalBoard }) {
   const existing = draft.steps[draft.active]
   const [query, setQuery] = useState(''), [all, setAll] = useState(false), [tech, setTech] = useState(existing?.tech || ''), [label, setLabel] = useState(existing?.label || '')
   const [twiddle, setTwiddle] = useState(startTwiddled || Boolean(existing?.face && existing.face !== strokeFace(existing.tech)))
@@ -487,6 +489,9 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   const assessments = useMemo(() => manualChoices(draft, draft.active, results, twiddle && hasMixedRubbers),
     [results, draft, twiddle, hasMixedRubbers])
   const include = id => (all || (strokeFitsRubber(id, actor, draft, faceFor(id)) && assessments[id].allowed)) && matchesStroke(id, query)
+  const selection = { tech, label, face: faceFor(tech) }
+  const retry = sameStrokeFace(selection, retimedStep)
+  const applyLabel = retry ? (finalBoard ? '预览新时机' : '重选触球时机') : (finalBoard ? '预览球路' : '选用这板')
   const empty = !STROKE_GROUPS.some(group => group.strokes.some(include))
   const unavailable = empty && !all && STROKE_GROUPS.some(group => group.strokes.some(id => matchesStroke(id, query)))
   return <Modal title="自选技术" close={close} wide>
@@ -512,7 +517,7 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
           })}</section> : null
         })}
       </div>
-      {tech && include(tech) && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose({ tech, label, face: faceFor(tech) })}>{finalBoard ? '预览球路' : '选用这板'}</button></>}
+      {tech && include(tech) && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose(retry ? { ...retimedStep, label } : selection)}>{applyLabel}</button></>}
     </div>
   </Modal>
 }
@@ -838,6 +843,7 @@ export default function RallyWorkbench({
   const editingDraft = aiming ?? draft
   const editingResults = aiming ? getAnalysis(aiming) : results
   const editingStatus = aiming ? getStatus(aiming, editingResults) : status
+  const retimedStep = status.invalidIndex === draft.active ? status.retimedStep : null
   const routeActionIndex = count - 1
   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
   const preferences = usePreferences(dialog === 'players', !signIn && !preferencesAdapter, preferencesAdapter)
@@ -2349,6 +2355,7 @@ export default function RallyWorkbench({
                     key={`${mode}-${draft.active}`}
                     draft={editingDraft}
                     baseDraft={draft}
+                    retimedStep={aiming ? null : retimedStep}
                     panelHeading={panelHeading}
                     results={editingResults}
                     options={options}
@@ -2487,7 +2494,7 @@ export default function RallyWorkbench({
       </div>
     </Modal>}
 
-    {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
+    {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique retimedStep={retimedStep} finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
     {dialog === 'players' && <PlayerSettings draft={playersModalDraft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} beginnerMode={inLibrary} simplification={inLibrary ? defaultSimplification : null} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {

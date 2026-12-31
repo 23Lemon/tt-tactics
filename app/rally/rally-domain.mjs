@@ -294,9 +294,12 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   const result = results[index]
   if (!incoming?.valid) return null
   const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext, shot.contactTime)
+  // Keep the simulated flight for diagnosis, but do not build tactical
+  // advice on a rejected stroke, contact window or landing.
+  if (!result?.valid || !assessment.allowed || placementIssue(draft, index, results)) return null
   const next = draft.steps[index + 1]
   const reply = results[index + 1]
-  const checked = next && reply?.valid && result?.valid && assessment.allowed
+  const checked = next && reply?.valid
     ? assessChoice(draft, index + 1, next.tech, results, next.face, playerContext, next.contactTime) : null
   const plannedReply = checked?.allowed && !placementIssue(draft, index + 1, results)
     ? { step: next, result: reply, assessment: checked,
