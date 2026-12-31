@@ -302,3 +302,25 @@ test("台内回摆只给一次进退提示，中路双面长胶按实际下旋�
   assert.match(reply.nextBoardWatch, /拱|刮/)
   assert.doesNotMatch(reply.nextBoardWatch, /搓或摆短/)
 })
+
+test("推荐开局比较不同回合，换器材后不沿用另一套胶皮的去重记录", async () => {
+  const { getIdeas, applySteps } = await import("./rally-domain.mjs")
+  for (const hand of ["right", "left"]) {
+    const start = createDraft("serve", hand, hand)
+    const { openers } = getIdeas(start)
+    const chains = openers.map(o => o.steps.slice(1).map(s => [s.tech, s.zone].join("/")).join("|"))
+    assert.equal(new Set(chains).size, chains.length)
+    assert.ok(new Set(openers.map(o => o.steps[0].zone)).size >= 2)
+    const other = openers.map(o => ({ ...start, steps: [{ ...o.steps[0], rubbers: { me: { bh: "short" } } }, ...o.steps.slice(1)] }))
+    for (const item of other) delete item.rubbers
+    assert.deepEqual(getIdeas(start, other).openers, openers)
+    const mixed = createDraft("serve", hand, hand, { opponent: { bh: "longOx" } })
+    const rehearsals = getIdeas(mixed).openers
+    const outcomes = rehearsals.map(o => getStatus(applySteps(mixed, o.steps)))
+    assert.ok(outcomes.every(o => o.complete))
+    assert.ok(outcomes.some(o => o.results[1].rubber === "longOx"))
+    assert.ok(getIdeas(mixed, [], ["none"]).openers.length === 0)
+    const knock = getIdeas(mixed, [], ["pipKnock"]).openers
+    assert.ok(knock.length && knock.every(o => o.steps[1].tech === "bhKnock"))
+  }
+})
