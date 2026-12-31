@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { RotateCw } from "lucide-react"
-import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber } from "../../lib/table-tennis/catalog.mjs"
+import { STROKES, STROKE_GROUPS, ZONES, strokeFace, strokeFitsRubber, zoneName } from "../../lib/table-tennis/catalog.mjs"
 import { maxSummaryLength, readReviewEntry, resolveReviewRouteMatch, reviewKinds, reviewOptions, reviewEntryKey, reviewShotKey, reviewShotLabel, summarizeReviewHistory } from "../../lib/table-tennis/round-review.mjs"
 import { QUICK_RATING_LABELS, buildQuickLogPayload, canSubmitQuickLog, describeQuickLogAction, describeQuickLogFeedback, isQuickLogDirty, resolveQuickLogTargets } from "./quick-log.mjs"
 import { summarizeHistoricalEstimate } from "./practice-review-model.mjs"
@@ -235,7 +235,7 @@ export function QuickLogPanel({ item, draft, hidden = false, busy, setBusy, onBu
           >
             {branchTargets.map((target, idx) => (
               <option key={target.board} value={idx}>
-                第 {target.board} 板 · {reviewShotLabel(target)}
+                {target.board}板·{reviewKinds[target.kind].side}{zoneName(target.zone)}·{target.planName}
               </option>
             ))}
           </select>
@@ -245,7 +245,7 @@ export function QuickLogPanel({ item, draft, hidden = false, busy, setBusy, onBu
             disabled={busy}
             onChange={event => { onEdit?.(); setCustomTech(event.target.value); setFeedback(""); setError("") }}
           >
-            <option value="">沿用：{STROKES[selectedTarget.tech].name}</option>
+            <option value="">沿用：{selectedTarget.planName}</option>
             {STROKE_GROUPS.map(group => {
               const actor = reviewKinds[selectedTarget.kind].actor
               const shots = group.strokes.filter(tech =>
@@ -288,7 +288,7 @@ export function QuickLogPanel({ item, draft, hidden = false, busy, setBusy, onBu
             {primaryLabel}
           </button>
         </div>
-        <small className="notebook-quicklog-hint">预填和感受标签不计入实际次数、落点或对手预判，需统计次数请在下方详细记录保存。</small>
+        <small className="notebook-quicklog-hint">{selectedTarget.planName !== STROKES[selectedTarget.tech].name && "快记按技术名保存，不区分叫法和拍面。"}感受标签不计入实际次数、落点或对手预判。要统计次数，请填下方的详细记录。</small>
       </div>
     )}
 

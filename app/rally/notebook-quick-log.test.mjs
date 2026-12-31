@@ -351,3 +351,16 @@ test('第三批结构契约：统一防丢提交、并发锁、2D回放减动效
   assert.equal(studioRules.includes('[data-library]'), false)
   assert.equal(studioRules.includes('[data-editor]'), false)
 })
+
+test('快记预填显示所选分支的倒板和叫法，感受记录不反推击球面', () => {
+  const normal = { tech: 'bhDrive', zone: 'mid-long' }
+  const item = { mode: 'receive', steps: [{}, normal] }
+  const draft = { steps: [{}, { ...normal, face: 'fh', label: '迎前拨' }] }
+  const [target] = resolveQuickLogTargets(item, draft).targets
+  assert.equal(target.planName, '迎前拨（倒板）')
+  assert.equal(resolveQuickLogTargets(item, null).targets[0].planName, '反手拨')
+  const input = { id: '11111111-1111-4111-8111-111111111111', recordedAt: 1000, rating: '高', target }
+  const { entry } = buildQuickLogPayload(input)
+  assert.deepEqual(entry, { ...normal, kind: 'response', rating: '高' })
+  assert.deepEqual(buildQuickLogPayload({ ...input, customTech: 'bhBlock' }).entry, { ...entry, tech: 'bhBlock' })
+})

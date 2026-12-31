@@ -172,7 +172,7 @@ test("自选保留建议的备用触球时刻，倒板摆短用本板胶面找�
 })
 
 test("同来球同技术换胶面，可留作不同的末板方案并分别重开", async () => {
-  const { previewFinalShot, addFinalShot, finalShotRoutes, buildRoutineSteps, fromRoutine } = await import("./rally-domain.mjs")
+  const { previewFinalShot, addFinalShot, finalShotRoutes, buildRoutineSteps, fromRoutine, switchRoute } = await import("./rally-domain.mjs")
   const start = updateServe(createDraft("serve", "right", "right", { me: { fh: "raw" } }),
     serveShot("plain", "dead", "bh-long"))
   const receive = chooseStroke(start, 1, "bhLoopTop", "bh-long")
@@ -184,6 +184,11 @@ test("同来球同技术换胶面，可留作不同的末板方案并分别重�
   const item = { ...hands, title: "两面挡", status: "practice", mode: "serve", steps: buildRoutineSteps(both) }
   const reopened = fromRoutine(importRoutine(exportRoutine(item)))
   assert.deepEqual(finalShotRoutes(reopened, 2).map(x => x.shot.face), [undefined, "fh"])
+  const changed = goTo(switchRoute(reopened, 1), 2)
+  assert.equal(changed.active, 2)
+  assert.equal(getAnalysis(changed)[2].rubber, "raw")
+  assert.deepEqual(changed.steps[2], trial.steps[2])
+  assert.deepEqual(goTo(switchRoute(changed, 0), 2).steps[2], normal.steps[2])
 })
 
 test("已编好的下一板以所选方案为准，倒板反胶拨与原面长胶磕不能互相借用提示", async () => {

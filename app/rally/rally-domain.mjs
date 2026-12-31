@@ -679,10 +679,20 @@ export function previewFinalShot(draft, option, preferredRoute = draft.routeInde
     const next = selectTail(draft, routeTails(draft), existing.route, index)
     return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, ...option }) : next
   }
-  if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES)
+  if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES && getStatus(draft).invalidIndex !== index)
     throw new TypeError(`每个套路最多保存 ${MAX_SERVE_ROUTES} 条线路。`)
   return chooseStroke({ ...draft, steps: draft.steps.slice(0, index),
     pendingStep: index >= defaultStepCount(draft.mode) }, index, option)
+}
+
+// A bad last shot would keep blocking the whole routine after a valid
+// alternative was appended. Offer to replace that one shot on confirmation.
+// Nothing is removed by previewing it or by reading a saved routine.
+export function planFinalShot(draft, option, status = getStatus(draft)) {
+  const trial = previewFinalShot(draft, option)
+  const repairing = status.invalidIndex === draft.active && draft.active > 0 && trial.routeIndex === draft.routeIndex
+  const replacing = repairing || finalShotRoutes(draft).some(item => sameStrokeFace(item.shot, option))
+  return { base: draft, trial, repairing, replacing }
 }
 
 export function addFinalShot(draft, trial) {

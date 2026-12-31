@@ -12,7 +12,7 @@ import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, manualChoices, matchesSuggestedRoute, sameStrokeFace, moveLanding, previewFinalShot, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, manualChoices, matchesSuggestedRoute, sameStrokeFace, moveLanding, planFinalShot, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, routeWarning, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ExamplesModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
@@ -342,7 +342,7 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, sett
   </>
 }
 
-function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }) {
+function SelectedRoutes({ routes, routeChecks, active, draft, onChoose, onRemove, onReorder }) {
   const [menu, setMenu] = useState(null)
   const actor = actorAt(draft, draft.active)
   const label = item => playLabel(item.shot, actor, draft)
@@ -362,14 +362,16 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
     </div>
     {routes.map((item, idx) => {
       const current = item.route === active
-      const isPrimary = showPriority && item.route === primaryGroupRoute
+      const invalid = routeChecks[item.route]?.invalidIndex >= 0
+      const isPrimary = !invalid && showPriority && item.route === primaryGroupRoute
       return <div key={item.route} className="rally-option-row" data-current={current}>
         <button type="button" className="rally-option" aria-current={current || undefined}
-          onClick={() => onChoose({ tech: item.shot.tech }, item.route)}>
+          onClick={() => onChoose(item.shot, item.route)}>
           <span className="rally-option-headline">
             {showPriority && <span className="route-plan-rank" data-primary={isPrimary ? 'true' : undefined}>{idx + 1}</span>}
             <strong>{label(item)}</strong>
             {isPrimary && <span className="route-plan-tag is-primary">首选</span>}
+            {invalid && <span className="rally-tag rally-conditional">待调整</span>}
             {current && <span className="rally-state-pill is-editing">编辑中</span>}
           </span>
         </button>
@@ -396,7 +398,7 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
   </section>
 }
 
-function DecisionEditor({ draft, baseDraft, retimedStep, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
+function DecisionEditor({ draft, baseDraft, editingStatus, routeChecks, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
   const incoming = results[draft.active - 1]
   const shot = draft.steps[draft.active]
   const actor = actorAt(draft, draft.active)
@@ -407,6 +409,7 @@ function DecisionEditor({ draft, baseDraft, retimedStep, panelHeading, results, 
   [more, expandReceive, incoming, draft, preferences, options])
   const observations = suggestions[0]?.observationSummary
   const selected = suggestions.find(option => sameStrokeFace(shot, option))
+  const retimedStep = !aiming && editingStatus.invalidIndex === draft.active ? editingStatus.retimedStep : null
   const exactRoute = !retimedStep && matchesSuggestedRoute(shot, selected)
   const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const candidates = finalRoutes
@@ -416,13 +419,13 @@ function DecisionEditor({ draft, baseDraft, retimedStep, panelHeading, results, 
   if (aiming && !rows.some(option => sameStrokeFace(shot, option))) rows.unshift(shot)
 
   const showWhy = shot && syncedExplanation && <EditorWhy selected={exactRoute ? selected : null} syncedExplanation={syncedExplanation} shot={shot} draft={draft} results={results}/>
-  const selectedRoutes = finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} active={aiming ? null : draft.routeIndex}
+  const selectedRoutes = finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} routeChecks={routeChecks} active={aiming ? null : draft.routeIndex}
     draft={draft} onChoose={onChoose} onRemove={onRemove} onReorder={!aiming ? onReorder : undefined}/>
 
   return <>
     {panelHeading(<EditorCompare draft={baseDraft} currentDraft={draft} current={shot} choices={candidates} last={Boolean(finalRoutes)} results={results} onChoose={onChoose}/>)}
     <IncomingLine draft={draft} results={results}/>
-    {selectedRoutes && <EditorReady draft={draft} results={results} finalRoutes={finalRoutes} aiming={aiming} showWhy={showWhy}>{selectedRoutes}</EditorReady>}
+    {selectedRoutes && <EditorReady draft={draft} results={results} invalidIndex={editingStatus.invalidIndex} finalRoutes={finalRoutes} aiming={aiming} showWhy={showWhy}>{selectedRoutes}</EditorReady>}
     {shot && !selected && !finalRoutes && <div className="editor-custom">{playLabel(shot, actor, draft)}{showWhy}</div>}
     <div className="rally-decisions" role="group" aria-label={`${roleName(actor)}第${draft.active + 1}板接法`}>
       {rows.map(option => {
@@ -1424,13 +1427,12 @@ export default function RallyWorkbench({
   function choose(option, preferredRoute) {
     try {
       if (finalBoard) {
-        const trial = previewFinalShot(draft, option, preferredRoute)
         if (preferredRoute != null) {
-          update(() => trial)
+          // Switch to the recorded branch intact, even when its face, custom
+          // name or contact time differs from another line for the same stroke.
+          update(value => goTo(switchRoute(value, preferredRoute), draft.active))
         } else {
-          // A custom name edits the same stroke. Another face is a separate line.
-          const replacing = finalRoutes.some(item => sameStrokeFace(item.shot, option))
-          setPendingFinal({ base: draft, trial, replacing })
+          setPendingFinal(planFinalShot(draft, option, status))
           setToast(null)
         }
       } else {
@@ -2072,11 +2074,11 @@ export default function RallyWorkbench({
   const errorActions = editingStatus.error && <div className="rally-inline-error" role="alert">
     <div className="rally-inline-error-head">
       <AlertCircle size={16} aria-hidden="true"/>
-      <p>{editingStatus.error}</p>
+      <p>{invalidDirectionLabel ? routeWarning(editingStatus) : editingStatus.error}</p>
     </div>
     <div className="rally-inline-error-actions">
-      {!aiming && editingStatus.retimedStep && editingStatus.invalidIndex === draft.active &&
-        <button type="button" onClick={() => reviseStep(chooseStroke(draft, draft.active, editingStatus.retimedStep))}>重选触球时机</button>}
+      {!aiming && retimedStep &&
+        <button type="button" onClick={() => reviseStep(chooseStroke(draft, draft.active, retimedStep))}>重选触球时机</button>}
       {invalidDirectionLabel && <button type="button" onClick={() => visitStep(editingStatus.invalidIndex)}>{invalidDirectionLabel}</button>}
       {undoSnapshot && <button type="button" onClick={() => restoreUndo(undoSnapshot)}><RotateCcw size={13} aria-hidden="true"/>撤销微调</button>}
     </div>
@@ -2301,7 +2303,7 @@ export default function RallyWorkbench({
                 if (canCycle && currentInfo) return <EditorLineSummary info={currentInfo} against={nextLine} difference={differs}/>
                 return currentInfo ? (
                   <div className="current-route-strip" aria-label="当前查看线路">
-                    <span className="current-route-badge">{currentInfo.rankLabel}</span>
+                    <span className="current-route-badge">{status.error ? `线路 ${draft.routeIndex + 1} 待调整` : currentInfo.rankLabel}</span>
                     <strong>{currentInfo.summaryText}</strong>
                   </div>
                 ) : null
@@ -2319,13 +2321,6 @@ export default function RallyWorkbench({
                 ))}
               </ol>
               {canCycle && <EditorLinePicker draft={draft} tails={tails} onPick={selectRoute} label={playLabel}/>}
-              {status.error && <div className="rally-inline-error" role="alert">
-                <div className="rally-inline-error-head">
-                  <AlertCircle size={16} aria-hidden="true"/>
-                  <p>{status.error}</p>
-                </div>
-                {status.invalidIndex >= 0 && <button type="button" onClick={() => visitStep(status.invalidIndex)}>前往调整第 {status.invalidIndex + 1} 板</button>}
-              </div>}
             </div> : <div className="rally-panel-body">
               {draft.active === 0 ? (
                 <div data-tour="editor-serve">
@@ -2355,7 +2350,8 @@ export default function RallyWorkbench({
                     key={`${mode}-${draft.active}`}
                     draft={editingDraft}
                     baseDraft={draft}
-                    retimedStep={aiming ? null : retimedStep}
+                    editingStatus={editingStatus}
+                    routeChecks={routeChecks}
                     panelHeading={panelHeading}
                     results={editingResults}
                     options={options}
@@ -2391,7 +2387,7 @@ export default function RallyWorkbench({
             {aiming ? <div className="rally-bottom-bar-inner" data-tour="editor-final-confirm">
               <button type="button" className="rally-button" onClick={() => { setPendingFinal(null); setToast(null) }}>取消预览</button>
               <button type="button" className="rally-button primary rally-grow" disabled={!editingStatus.complete} onClick={confirmPreview}>
-                {pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
+                {pendingFinal.repairing ? '替换待调整方案' : pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
                 <Check size={20} aria-hidden="true"/>
               </button>
             </div> : draft.active >= 0 && draft.active + 1 < count ? <div className="rally-bottom-bar-inner">

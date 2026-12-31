@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, fromRoutine,
   getAnalysis, getFlightReview, getIdeas, getLandingView, getStatus, routeWarning, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
-  moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
+  moveLanding, planFinalShot, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, routeTails, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
 import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../../lib/table-tennis/catalog.mjs'
 import { optionsFor } from '../../lib/table-tennis/tactics.mjs'
@@ -677,6 +677,18 @@ test('原线路能模拟上台但技术已不合适，提示改技术并保留�
   assert.match(routeWarning(status), /第 3 板.*来球近似不转.*上旋/)
   assert.equal(getFlightReview(draft, 2).warning, routeWarning(status))
   assert.equal(getFlightReview(draft, 2).fixed, undefined)
+  const edit = goTo(draft, 2)
+  const option = getSuggestions(edit, 2).find(o => o.tech !== 'bhKnock')
+  const proposal = planFinalShot(edit, option)
+  assert.ok(proposal.repairing && proposal.replacing)
+  assert.equal(routeTails(proposal.trial).length, 1)
+  assert.equal(getStatus(proposal.trial).complete, true)
+  assert.equal(proposal.trial.steps[2].tech, option.tech)
+  assert.deepEqual(proposal.trial.steps.slice(0, 2), draft.steps.slice(0, 2))
+  assert.equal(proposal.base.steps[2].tech, 'bhKnock')
+  const different = getSuggestions(proposal.trial, 2).find(o => o.tech !== option.tech)
+  const another = planFinalShot(proposal.trial, different)
+  assert.ok(!another.repairing && !another.replacing)
   assert.equal(routeWarning(getStatus(finish(opening()))), '')
   assert.equal(JSON.stringify(item), before)
   assert.equal(hasUnsavedWork(draft), false)

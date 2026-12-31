@@ -36,14 +36,17 @@ export function IncomingLine({ draft, results }) {
   )
 }
 
-export function EditorReady({ draft, results, finalRoutes, aiming, showWhy, children }) {
+export function EditorReady({ draft, results, invalidIndex, finalRoutes, aiming, showWhy, children }) {
   const active = draft.steps[draft.active]
+  const pending = invalidIndex >= 0
+  const heading = pending ? `第 ${invalidIndex + 1} 板需调整`
+    : aiming || !active ? `已选方案 ${finalRoutes.length}` : `已连成 ${draft.steps.length} 板`
   return (
     <div className="editor-won">
       <details className="editor-done" key={String(Boolean(aiming))}>
         <summary>
-          {aiming ? <CircleDashed size={18} aria-hidden="true"/> : <Check size={18} aria-hidden="true"/>}
-          <strong>{aiming || !active ? `已选方案 ${finalRoutes.length}` : `已连成 ${draft.steps.length} 板`}</strong>
+          {aiming || pending ? <CircleDashed size={18} aria-hidden="true"/> : <Check size={18} aria-hidden="true"/>}
+          <strong>{heading}</strong>
           <ChevronDown size={16} aria-hidden="true"/>
           {!aiming && active && <span>{boardShotLabel(draft, draft.active, results)} → {zoneName(active.zone)}</span>}
         </summary>
