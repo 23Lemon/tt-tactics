@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GitHub Pages | [静态版](https://23lemon.github.io/tt-tactics/)。无需账号。套路存 IndexedDB，按站点路径命名；对手偏好和个人默认存 localStorage。跨浏览器或设备搬迁套路可导出、导入 JSON。 | [pages/main.jsx](pages/main.jsx) → [app/rally/rally-workbench.jsx](app/rally/rally-workbench.jsx)。GitHub `main /docs` 发布。 |
 | ChatGPT Site | [账号同步版](https://tt-serve-receive-lab.lemonade23.chatgpt.site)。匿名可分析；登录后套路、对手偏好和个人默认按账号进 D1。匿名数据保存在本机，个人默认与账号设置分别保留。访客从保存窗口登录，返回同一标签页后可继续保存。同模式已有账号草稿时，由用户选择保留账号草稿或采用访客线路。 | [app/page.tsx](app/page.tsx) → [app/site-workbench.jsx](app/site-workbench.jsx) → 同一工作台，通过 [Site 存储适配](app/site-routine-storage.mjs) 调用账号 API。项目 ID 为 `appgprj_6af9845eedd481918309c9918898a5e9`。 |
-| 独立自托管站 | [独立站](https://lemonlab.me/)已进入邀请内测。游客在本机使用，账号数据通过同源 `/api` 同步。 | [前端入口](web/src/main.jsx) → [工作台与账号界面](web/src/web-app.jsx) → [后端](server/README.md)。[部署规范与上线记录](DEPLOYMENT.md)。 |
+| 独立自托管站 | [独立站](https://lemonlab.me/)支持开放、仅限邀请和关闭注册，当前模式以站点为准。游客在本机使用，账号数据通过同源 `/api` 同步。 | [前端入口](web/src/main.jsx) → [工作台与账号界面](web/src/web-app.jsx) → [后端](server/README.md)。[部署规范与上线记录](DEPLOYMENT.md)。 |
 
 [23Lemon/tt-tactics](https://github.com/23Lemon/tt-tactics) 的 `main` 是三端业务源码。三端独立存储，跨站搬迁套路用 JSON。Sites 托管仓库从已审查提交接收源码，保留现有项目的 `.openai/hosting.json`。各端发布版本可能不同，核对时分别记录实际版本。
 
@@ -104,7 +104,7 @@
 
 ## 本地开发和发布
 
-先执行 `git fetch origin main`，从最新 `origin/main` 新建工作分支。每次 PR 获准并合入后，按 [AGENTS.md 的原目录同步步骤](AGENTS.md#每次-pr-合并后同步原目录)更新本机 `main`。两台电脑接力同一任务时，检出 GitHub 上同一个工作分支。首次克隆或换机开发时，启用仓库身份校验钩子并按 [AGENTS.md](AGENTS.md) 配置 GitHub noreply 提交身份：
+分支与工作树按[实际平台命名](AGENTS.md#变更流程)。两台电脑接力时沿用同一工作分支，交接结束前保留它。PR 合入后执行[单个 PR 收尾](PR-FINISH.md)，分别核对原目录同步、资料保留和分支清理。首次克隆或换机开发时，启用仓库身份校验钩子并按 [AGENTS.md](AGENTS.md) 配置 GitHub noreply 提交身份：
 
 ```sh
 git config --local core.hooksPath .githooks

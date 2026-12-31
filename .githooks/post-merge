@@ -1,0 +1,17 @@
+#!/bin/sh
+# Only consider a single ordinary GitHub merge fast-forwarded into local main.
+# A hook cannot observe a merge on github.com until this checkout is updated.
+set -eu
+[ "${TT_FINISH_RUNNING:-}" != 1 ] && [ "$1" = 0 ] || exit 0
+[ "$(git symbolic-ref -q HEAD)" = refs/heads/main ] || exit 0
+[ "$(git rev-parse HEAD)" = "$(git rev-parse --verify refs/remotes/origin/main)" ] || exit 0
+[ "$(git rev-parse ORIG_HEAD)" = "$(git rev-parse HEAD^1)" ] || exit 0
+number=$(git log -1 --format=%s | sed -nE 's@^Merge pull request #([1-9][0-9]*) from 23Lemon/.*$@\1@p')
+[ -n "$number" ] || exit 0
+if [ "$(git config --local --bool --get tt.autoFinish || :)" != true ]; then
+  echo "待收尾 #$number · node .githooks/finish-pr.mjs $number --dry-run"
+  exit 0
+fi
+# Avoid carrying this checkout's index into a linked worktree.
+unset $(git rev-parse --local-env-vars)
+TT_FINISH_MERGE=$(git rev-parse HEAD) node .githooks/finish-pr.mjs "$number" --apply || echo "main 已更新，#$number 收尾未完成，请核对上方原因。" >&2

@@ -59,15 +59,17 @@ tt-deploy help
 - macOS 双击 `~/Applications/TT-Tactics-Deploy.command`。可在 Finder 用 ⇧⌘G 输入 `~/Applications`。若曾给旧菜单创建替身或固定到程序坞，需改用这个新入口。
 - 只有工具代码变化时才需重新安装。安装版本决定本机运行的工具代码。实际发布仍从官方仓库获取最新 `main` 并核验该提交的 push CI，保留人工确认和迁移审批。
 
-### 3. 验证与清理工作树
+### 3. 验证安装与旧入口
 
 ```sh
 command -v tt-deploy
 ls -l ~/.local/bin/tt-deploy ~/.local/share/tt-deploy/current
-tt-deploy status
+tt-deploy help
 ```
 
-确认命令指向 `~/.local/share/tt-deploy/current/deploy/scripts/tt-deploy`，且 `current` 指向独立版本目录。在项目外验证只读状态，macOS 可用新菜单的选项 1。再检查其他软链接和 Finder 替身。仍有依赖时保留工作树。
+[合并后收尾](../PR-FINISH.md)在本机已有独立安装且工具文件变化时自动刷新并离线验证。首次安装及旧入口迁移按上节执行。
+
+确认命令指向 `~/.local/share/tt-deploy/current/deploy/scripts/tt-deploy`，且 `current` 指向独立版本目录。需另行核对线上状态时，在项目外运行 `tt-deploy status`，macOS 可用新菜单的选项 1。再检查其他软链接和 Finder 替身。仍有依赖时保留工作树。
 
 ## 三、常用命令
 

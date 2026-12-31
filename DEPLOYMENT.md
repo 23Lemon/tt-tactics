@@ -74,7 +74,7 @@
 
 ### 4.1 变更与发布前置规则
 
-- 所有涉及后端代码、容器编排、数据库迁移与部署文档的仓库变更，均遵循 [AGENTS.md](AGENTS.md) 的 PR 流程，从最新 `origin/main` 建立 `codex/` 分支，经审阅并合入 `main` 后再执行线上部署。
+- 所有涉及后端代码、容器编排、数据库迁移与部署文档的仓库变更，均遵循 [AGENTS.md](AGENTS.md) 的 PR 流程，从最新 `origin/main` 按实际平台命名分支。审阅合入后执行[本机收尾](PR-FINISH.md)，生产部署另行审批。
 - 低内存服务器优先在本地或 CI 完成镜像构建与静态资源编译，避免在生产机上同时运行重型构建任务与线上服务。
 - 后续更新可按[本机部署工具说明](deploy/LOCAL-DEPLOY.md)先用 `tt-deploy status` 和 `tt-deploy preview` 只读核对线上前后端版本、目标提交与待发布范围。合并 PR、同步本机目录和发布生产是三个独立操作。生产发布、回滚及实际写库迁移须分别获得明确批准。
 - 独立站使用 [server/drizzle/](server/drizzle/)（如 `0005_username_and_optional_email.sql`）。仓库根目录 [drizzle/](drizzle/) 下的 `0005_player_profile_defaults.sql` 属于 ChatGPT Site D1，勿在独立站执行。
