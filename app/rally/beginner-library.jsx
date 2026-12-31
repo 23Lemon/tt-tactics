@@ -332,7 +332,6 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   const touchState = useRef(null)
   const blockClick = useRef(false)
   const blockClickTimer = useRef(null)
-  const pendingDeltaRef = useRef(null)
   const pendingDragResetRef = useRef(false)
 
   const [track, setTrack] = useState(() => ({
@@ -343,8 +342,7 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   if (track.lastPreview !== previewIndex || track.lastCount !== count) {
     const nextVirtual = track.lastCount !== count
       ? previewIndex
-      : resolveLibraryTrackStep(track.virtualIndex, previewIndex, count, pendingDeltaRef.current)
-    pendingDeltaRef.current = null
+      : resolveLibraryTrackStep(track.virtualIndex, previewIndex, count)
     setTrack({ virtualIndex: nextVirtual, lastPreview: previewIndex, lastCount: count })
   }
   const virtualIndex = track.virtualIndex
@@ -357,19 +355,22 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
       if (fromDrag) clearDragVisuals(deckRef.current)
       return
     }
-    pendingDeltaRef.current = delta > 0 ? 1 : -1
     if (fromDrag) pendingDragResetRef.current = true
-    onPreviewIndex(next)
+    pickIndex(next, delta > 0 ? 1 : -1)
   }
   const pickIndex = (index, preferredDelta = null) => {
     if (index === previewIndex) return
-    pendingDeltaRef.current = preferredDelta
+    // Keep the gesture's direction with the preview update. A render can
+    // be replayed, so it must not consume or clear a pending gesture.
+    setTrack(current => ({
+      virtualIndex: resolveLibraryTrackStep(current.virtualIndex, index, count, preferredDelta),
+      lastPreview: index,
+      lastCount: count,
+    }))
     onPreviewIndex(index)
   }
 
-  const latestRef = useRef({ count, previewIndex, atEdge, stepBy })
-  latestRef.current = { count, previewIndex, atEdge, stepBy }
-
+  const latestRef = useRef(null)
   useLayoutEffect(() => {
     if (!pendingDragResetRef.current) return
     pendingDragResetRef.current = false
@@ -409,12 +410,16 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
     }
   }
 
+  useLayoutEffect(() => {
+    latestRef.current = { count, previewIndex, atEdge, stepBy, abortAllGestures }
+  })
+
   useEffect(() => {
     function onWindowBlur() {
-      abortAllGestures()
+      latestRef.current.abortAllGestures()
     }
     function onVisibilityChange() {
-      if (document.hidden) abortAllGestures()
+      if (document.hidden) latestRef.current.abortAllGestures()
     }
     window.addEventListener('blur', onWindowBlur)
     document.addEventListener('visibilitychange', onVisibilityChange)
