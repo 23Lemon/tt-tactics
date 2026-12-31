@@ -336,6 +336,15 @@ export function manualChoices(draft, index, results = getAnalysis(draft), twiddl
     const face = twiddle ? (strokeFace(tech) === 'fh' ? 'bh' : 'fh') : undefined
     const plan = plans.get(tech)
     const choice = plan ? { ...plan, reason: plan.condition } : assessChoice(draft, index, tech, results, face)
+    // A legal window alone is not a solved line. Keep manual coordinates
+    // available, but warn before a player accepts the unsolved default.
+    if (!plan && choice.allowed && !STROKES[tech].legacy && !STROKES[tech].menuTech) {
+      const summary = STROKES[tech].kind === 'short'
+        ? '暂未算出合适的摆短落点，可手调或改搓。'
+        : '常用落点暂未算出合适球路，可手调落点或换接法。'
+      const hint = [summary, choice.reason].filter(Boolean).join(' ')
+      return [tech, { ...choice, conditional: true, needsPlacement: true, reason: hint, summary, hint }]
+    }
     return [tech, { ...choice, ...manualHint(tech, choice) }]
   }))
 }

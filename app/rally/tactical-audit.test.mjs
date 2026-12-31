@@ -251,3 +251,27 @@ test("调整上游落点后，明确重选时机才修复失效的拨球，保�
     assert.throws(() => chooseStroke(wrong, 1, tech))
   }
 })
+
+test("自选摆短复查备用时机和同区外侧，贴网有条件，未解出常用落点时提前告知", async () => {
+  const { manualChoices } = await import("./rally-domain.mjs")
+  const { beginnerServesFor } = await import("../../lib/table-tennis/beginner-serves.mjs")
+  const base = rubber => createDraft("receive", "right", "right", { me: { fh: rubber } })
+  const raw = base("raw")
+  const feed = key => updateServe(raw, beginnerServesFor("receive", raw).find(c => c.key === key).shot)
+  const short = updateServe(base("short"), serveShot("pendulum", "sideUnder", "mid-short", "heavy", 0, undefined, "fast"))
+  const choice = manualChoices(short, 1).fhTouch
+  const touched = chooseStroke(short, 1, { tech: "fhTouch" })
+  const b = getAnalysis(touched)[1]
+  assert.ok(b.valid && b.short && b.top < -10 && b.zone === choice.zone)
+  assert.ok(b.contactTime === choice.contactTime && !choice.needsPlacement)
+  const tight = manualChoices(feed("plaindf"), 1).fhTouch
+  assert.ok(tight.lineQuality?.requiresPrecision && tight.conditional && !tight.priority)
+  assert.match(tight.hint, /贴网/)
+  const unresolved = feed("plaindc")
+  const entry = manualChoices(unresolved, 1).fhTouch
+  assert.ok(entry.allowed && entry.needsPlacement && entry.conditional)
+  assert.match(entry.summary, /落点.*手调/)
+  const trial = chooseStroke(unresolved, 1, { tech: "fhTouch" })
+  assert.equal(getStatus(trial).invalidIndex, 1)
+  assert.equal(getAnalysis(trial)[1].status, "unresolved")
+})
