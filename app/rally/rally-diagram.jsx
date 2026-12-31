@@ -9,6 +9,7 @@ import {
   secondLanding,
   serveOrigin,
   spinDescription,
+  spinProfile,
   spinStages,
   targetPoint,
 } from '../../lib/table-tennis/physics.mjs'
@@ -350,7 +351,9 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
           <div><dt>{stages.referenceOnly ? '接球参考点' : '下板触球时'}</dt>
             <dd>{stages.reception ? spinDescription(stages.reception) : '时刻待核对'}</dd></div>
         </dl>
-        {selected.isServe && <p className="rally-flight-distance">离拍旋转由发球预设反推，实际球质还要看触球和胶面。</p>}
+        {selected.isServe && <p className="rally-flight-distance">
+          {chosen?.spin === 'dead' && '“不转”指发球动作。'}模型用发方弹后的目标反推离拍旋转，未验证这面胶能否发出。
+        </p>}
       </>}
       {next?.floor && (
         <p className="rally-flight-distance">
@@ -368,7 +371,7 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
               按来球调整拍形
             </button>
             <button type="button" aria-pressed={adjustment === 'fixed'} onClick={() => compare('fixed')}>
-              {Math.abs(results[focus - 1]?.side || 0) >= 50 ? '不补偿侧旋' : '当不转球接'}
+              {spinProfile(selected?.provenance?.actual?.incomingSpin ?? results[focus - 1]).hasSide ? '不补偿侧旋' : '当不转球接'}
             </button>
           </div>
           <p aria-live="polite">

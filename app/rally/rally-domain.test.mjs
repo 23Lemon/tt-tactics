@@ -359,23 +359,29 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
   }
 })
 
-test('手动点选的回球跨区且偏差过大时，不能推进或保存旧线路', () => {
-  const opening = updateServe(createDraft(), {
-    family: 'topspin', spin: 'top', zone: 'bh-long', point: { lateral: -.63, depth: .825 },
-  })
-  const block = chooseStroke(opening, 1, 'bhBlock', 'mid-long')
-  const missedPoint = { lateral: .32, depth: .49 }
-  const miss = moveLanding(block, 1, 1 - missedPoint.depth, (1 + missedPoint.lateral) / 2)
+test('手调挡球能命中原先跨区的点，另一个实际跨区的推接仍不能推进或保存', () => {
+  const aim = (patch, tech, depth) => {
+    const opening = updateServe(createDraft(), {
+      ...patch, zone: 'bh-long', position: -1, point: { lateral: -.63, depth: .825 },
+    })
+    const reply = chooseStroke(opening, 1, tech, 'mid-long')
+    return moveLanding(reply, 1, 1 - depth, (1 + .32) / 2)
+  }
+  const block = aim({ family: 'topspin', spin: 'top' }, 'bhBlock', .49)
+  assert.equal(getAnalysis(block)[1].zone, 'mid-short')
+  assert.ok(getAnalysis(block)[1].targetError < .004)
+  assert.ok(getStatus(block).ready)
+  const miss = aim({ family: 'hook', spin: 'sideTop', strength: 'light', pace: 'slow' }, 'bhFlatPush', .48)
   const outcome = getAnalysis(miss)[1]
   assert.equal(outcome.zone, 'fh-short')
-  assert.ok(outcome.targetError > .4)
+  assert.ok(outcome.targetError > .05)
   assert.match(getStatus(miss).error, new RegExp(`中间短.*正手短.*${Math.round(outcome.targetError * 100)} cm`))
   assert.equal(canVisit(miss, 2), false)
 
   const saved = fromRoutine({ ...miss, steps: [...miss.steps, { tech: 'fhFlip', zone: 'mid-long' }] })
   assert.equal(getStatus(saved).invalidIndex, 1)
   assert.throws(() => toRoutinePayload(saved, form), /有效的整条线路/)
-  assert.ok(getStatus(chooseStroke(miss, 1, 'bhBlock', 'mid-long')).ready)
+  assert.ok(getStatus(chooseStroke(miss, 1, 'bhFlatPush', 'mid-long')).ready)
 })
 
 test('只修改或清除第二板叫法时，保留精确落点和后续球路', () => {
