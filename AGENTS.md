@@ -5,36 +5,22 @@
 ## 变更流程
 
 - 本项目的所有更新都必须通过 Pull Request（PR）合入 `main`，包括代码、测试、配置、依赖、文档（含本文件）、数据库迁移和构建产物。此规则适用于新对话，无需用户每次重申。禁止直接提交或推送到 `main`。
-- 新任务先执行 `git fetch origin main`，从最新 `origin/main` 建立独立工作分支，保留用户已有改动。分支名和新建的额外工作树相对路径均以实际开展工作的平台名称小写加 `/` 为前缀，例如 `gemini/`、`antigravity/`、`codex/`。协作双方在当次授权范围内均可执行开发、审查、测试、本地提交、推送同名工作分支与创建/更新以 `main` 为目标的草稿 PR，并进行交叉复核；模型选择由用户按任务指定，不在文档中写死。交付时提供 PR 链接。合并与发布须由用户另行明确授权。
+- 新任务先执行 `git fetch origin main`，从最新 `origin/main` 建立独立工作分支。以**实际开展工作的平台**小写命名，分支为 `<平台>/<任务>`，额外工作树在原目录的 `work/<平台>/<任务>`。例如 Codex 用 `codex/`、Antigravity 用 `antigravity/`、Gemini 用 `gemini/`。接力已有任务沿用原分支。截图、验证脚本和报告默认放在**原目录**的 `outputs/<平台>/<任务>/`，与待移除的工作树分开，勿写入凭据或生产数据。
+- 协作双方在当次授权范围内均可执行开发、审查、测试、本地提交、推送同名工作分支与创建/更新以 `main` 为目标的草稿 PR，并进行交叉复核；模型选择由用户按任务指定，不在文档中写死。交付时提供 PR 链接。合并与发布须由用户另行明确授权。
 - GitHub Pages、ChatGPT Site 与独立自托管后端的仓库内更新均适用此流程。独立后端严格串行，每批经审查合入 `main` 后再开下一批；涉及发布时，先将对应变更纳入 PR，合并后再按 [PROJECT.md](PROJECT.md) 或 [DEPLOYMENT.md](DEPLOYMENT.md) 发布。
 - 本仓库提交须使用公开 GitHub 身份与 noreply 邮箱（维护者统一使用 `23Lemon` 与 `30022861+23Lemon@users.noreply.github.com`），禁止使用本机系统实名、`*.local` 本机邮箱或私人邮箱，也禁止在提交说明、PR 内容或受控文件中写入个人敏感信息、服务器真实 IP、密码、私钥、Token 或运行时 `.env` 密钥（实际连接信息通过本机 SSH 配置管理）。提交前须通过 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 核验实际生效身份，并保持仓库钩子 `.githooks` 启用，不得使用 `--no-verify` 跳过检查。
 
 ### 每次 PR 合并后同步原目录
 
-1. 确认 PR 已合入 GitHub `main`，包括纯文档 PR。即使任务在其他 worktree 完成，也要用 `git worktree list --porcelain` 找到本机原项目目录（主工作树，通常为 `tt-tactics app`）。以下操作在原目录执行。若无法确定目录，先报告，避免改错工作树。
-2. 运行 `git fetch origin main`，获取失败立即停止并报告。检查 `git status --untracked-files=all`。确认没有未完成的 Git 操作、暂存、未提交或未跟踪的文件。若仍在本次已合并的任务分支，确认没有额外提交且无人使用后执行 `git switch main`。若任务分支还有额外提交或仍在使用、当前在其他分支或分离 HEAD、`main` 被别处占用或存在本地改动，保留现场并报告。
-3. 在 `main` 上先用 `git merge-base --is-ancestor HEAD origin/main` 确认可以快进，再执行 `git merge --ff-only origin/main`。任一步失败即停止并说明原因，禁止为同步而自动丢弃、收起（`git stash`）、重置或改写本地工作。
-4. 用 `git rev-parse HEAD origin/main` 核对提交相同，用 `git status -sb` 确认工作区干净。交付时说明原目录的分支、短 SHA 与同步结果，便于 Gemini 等工具读取。同步成功后依次处理工具更新与本次任务清理。生产部署仍须单独授权。
-
-### 工具更新与工作树清理
-
-- **部署工具更新**。若本次合并变更了 `deploy/local/` 或 `deploy/scripts/tt-deploy`，同步后检查本机是否已安装。已采用独立安装的机器按[本机部署工具](deploy/LOCAL-DEPLOY.md)刷新并用 `tt-deploy help` 验证。未安装时无需自动安装。此步骤不执行生产部署。
-
-#### 同步后默认清理本次 PR
-
-每次确认 PR 已合入 `main` 并完成上述同步及适用的工具更新后，按以下流程清理本次任务，无需逐次询问。纯文档 PR 同样适用。用户明确要求保留时遵从用户指示。
-
-1. **锁定范围**。核对 GitHub PR 的合并状态、目标分支、来源仓库、源分支和合并时的源提交 SHA。仅处理本仓库该 PR 的专用工作分支（按上述平台前缀规则核对）和对应的额外工作树。保留原目录、`main`、外部仓库、共享分支及其他任务。分支仍被其他 PR 或任务使用时暂停清理。
-2. **核对提交**。确认合并提交已在本地 `main` 历史中。对仍存在的本地分支、工作树 HEAD 和 GitHub 分支，分别核对与 PR 源提交 SHA 一致。普通合并用 `git merge-base --is-ancestor` 核验源提交已进入 `main`。压缩或变基合并需另行核实改动完整纳入，例如比对源提交与该 PR 合并时的文件树。出现额外提交或无法确认时保留并报告。
-3. **检查工作树**。从原目录用 `git worktree list --porcelain` 确认路径和分支，检查目标目录的 `git status --porcelain --ignored`、未完成操作、锁、运行进程、软链接和 Finder 替身。仅可随目录移除已确认可再生成的依赖、缓存和构建产物。若有未提交改动、截图、本地数据库等需保留的资料或仍有路径依赖，暂停并说明原因。尤其检查旧部署入口。
-4. **按顺序清理**。从原目录执行 `git worktree remove <目标路径>`，不用强制选项。再用 `git push --force-with-lease=refs/heads/<分支>:<源SHA> origin :refs/heads/<分支>` 删除指定远端分支，防止误删刚推送的新提交。最后复核本地分支 SHA，在 `main` 上用 `git branch -d <分支>` 删除。仅当压缩或变基合并已经第 2 步核实、且仅因祖先关系检查失败时，允许对该分支使用 `-D`。没有额外工作树或分支已删除时跳过对应项。操作失败即停止，不批量清扫。
-5. **验收**。复查工作树列表、本地分支、`git ls-remote --heads origin` 和原目录的 `git status -sb`。报告本次已清理、已不存在和保留的项目及原因。
+1. 合并执行者负责收尾，包括纯文档 PR。确认 GitHub 已合入后，通过 `git worktree list --porcelain` 找到第一项原目录，退出任务目录并关闭相关预览。在原目录执行 `node .githooks/finish-pr.mjs <PR号> --apply`，无需再问。用户要求保留、跨机器接力未结束或仍有路径依赖时加 `--keep`。仅计划或审查时用 `--dry-run`。
+2. 命令核对同仓库 PR、快进同步原目录、按需更新已独立安装的本机部署工具，再核验并移除本次额外工作树、带 SHA 租约删除远端任务分支、最后删除本地分支。普通合并核对祖先与源父提交，压缩或变基须证明合并时文件树相同。不得清理其他任务或按“已合并”列表批量删除。
+3. 遇到未提交工作、独有资料、占用、锁、身份或提交不符等情况，停止相应操作，按[收尾与恢复说明](PR-FINISH.md)处理。禁止用 stash、reset、clean、强制移除工作树或跳过钩子解决。报告原目录分支、短 SHA、同步结果、工具更新及工作树和两端分支各自的状态、保留路径和原因。同步成功但清理受阻时明确分开报告。合并、收尾均不授权生产发布。
 
 ## 1. 找准要改的入口
 
 - GitHub Pages 从 `pages/main.jsx` 启动，ChatGPT Site 从 `app/page.tsx` 和 `app/site-workbench.jsx` 启动，独立站从 `web/src/main.jsx` 启动。三端共用 `app/rally/` 的工作台、笔记本和交互。
 - GitHub `main` 是业务源码。Pages 产物在 `docs/`。Site 按 [PROJECT.md](PROJECT.md) 从已合入的 GitHub 提交准备托管源码，保留账号存储适配和现有托管配置。
-- 独立站已进入邀请内测，生产环境有真实用户数据。[前端](web/README.md)使用 Vite，产物 `web/dist/` 不入库。[后端](server/README.md)使用独立依赖与锁文件，Caddy 将同源 `/api` 请求反代至仅监听回环的服务。验证使用隔离环境，发布和回滚按 [部署规范](DEPLOYMENT.md) 与[人工清单](deploy/RELEASE-CHECKLIST.md)执行。
+- 独立站首次上线为邀请内测，当前注册方式以实际配置为准。生产环境有真实用户数据。[前端](web/README.md)使用 Vite，产物 `web/dist/` 不入库。[后端](server/README.md)使用独立依赖与锁文件，Caddy 将同源 `/api` 请求反代至仅监听回环的服务。验证使用隔离环境，发布和回滚按 [部署规范](DEPLOYMENT.md) 与[人工清单](deploy/RELEASE-CHECKLIST.md)执行。
 - 规则集中在 `lib/table-tennis/`。界面用共享的技术目录、推荐、落点、分析和校验，避免另建一套近似规则。三端通过各自的适配连接浏览器或账号存储。
 - 新增功能、数据格式变更和扩大线上发布范围，以用户在当前任务中的授权为准。
 
