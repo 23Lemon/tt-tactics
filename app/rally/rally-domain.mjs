@@ -3,7 +3,8 @@ import {
   defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, strokeMeta, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
-import { COURT, analyze, spinDescription, spinStages, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { COURT, analyze, simulateReturn, spinDescription, spinStages, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { classifyRouteFailure, evaluateLineQuality } from '../../lib/table-tennis/line-quality.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
 import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
@@ -353,7 +354,12 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const plan = !keepPlacement && zone == null && value.zone == null && !value.point && value.contactTime == null
     ? manualOptions(draft, index, results, Boolean(twiddledFace)).find(option => option.tech === value.tech)
     : null
-  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : plan?.contactTime)
+  // Re-selecting the same technique is an explicit action. Merely opening
+  // a saved line, editing its name or supplying an explicit time isn't.
+  const status = keepPlacement && previous.contactTime != null && typeof techOrOption === 'string'
+    ? getStatus(draft, results) : null
+  const retained = status?.invalidIndex === index && status.retimedStep ? status.retimedStep : previous
+  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? retained.contactTime : plan?.contactTime)
   if (rawContactT != null && (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT))) {
     throw new TypeError('指定的触球时刻无效。')
   }
@@ -464,17 +470,46 @@ export function goTo(draft, index) {
   return canVisit(draft, index) && draft.active !== index ? { ...draft, active: index } : draft
 }
 
+// Suggest a replacement time only when that alone fixes the original
+// target. Never rewrite stored steps during validation, or switch faces.
+function retimeStep(draft, index, results, checked) {
+  const step = draft.steps[index]
+  const incoming = results[index - 1]
+  if (step?.contactTime == null || !incoming?.valid) return null
+  const times = new Set([undefined, ...(checked?.contactEval?.windows ?? []).map(w => w.t)])
+  for (const time of times) {
+    const contactTime = time == null ? undefined : normalizeContactTime(time)
+    if (contactTime === step.contactTime) continue
+    const check = assessChoice(draft, index, step.tech, results, step.face, undefined, contactTime)
+    if (!check.allowed || check.positioning.reachStatus !== 'reachable' ||
+        check.clearanceStatus === 'unconfirmed' || check.facts.lateKnock || check.facts.marginalHit) continue
+    const shot = { ...step, contactTime }
+    const result = simulateReturn(incoming, shot, actorAt(draft, index), draft)
+    if (classifyRouteFailure(shot, result, step.zone).kind !== 'none' || strokePlacementIssue(shot, result)) continue
+    const quality = evaluateLineQuality(incoming, shot, result, draft, { positioning: check.positioning })
+    if (quality && !quality.isPoorQuality && !quality.kinematics.softBlockNeedsDrive) return shot
+  }
+  return null
+}
+
 export function getStatus(draft, results = getAnalysis(draft)) {
   const assessment = draft.active > 0 && draft.steps[draft.active]
     ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face, undefined, draft.steps[draft.active].contactTime) : null
   let invalidIndex = -1
   let invalidKind = null
+  let retimedStep = null
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
     const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face, undefined, draft.steps[i].contactTime) : null
     const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
     if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
+      retimedStep = retimeStep(draft, i, results, checked)
+      if (retimedStep) {
+        invalidKind = 'timing'
+        error = '原触球时机已不合适。可保留接法和落点，重新选时机。'
+        break
+      }
       invalidKind = checked && !checked.allowed ? 'technique' : placementError ? 'placement' : 'flight'
       error = checked && !checked.allowed ? checked.reason : placementError || results[i]?.issue || '当前线路预计下网或出界，请调整落点或接法。'
       break
@@ -483,7 +518,7 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
     results[draft.active]?.valid && (!assessment || assessment.allowed) && invalidIndex !== draft.active)
   const complete = draft.steps.length >= routeMinimum(draft) && !draft.pendingStep && invalidIndex === -1
-  return { ready, complete, results, assessment, error, invalidIndex, invalidKind }
+  return { ready, complete, results, assessment, error, invalidIndex, invalidKind, retimedStep }
 }
 
 // A stored plan and a current simulation have different lifetimes. Preserve

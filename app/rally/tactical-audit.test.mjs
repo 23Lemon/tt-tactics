@@ -5,7 +5,7 @@ import { simulateServe, simulateReturn } from "../../lib/table-tennis/physics.mj
 import { assessStroke, optionsFor } from "../../lib/table-tennis/tactics.mjs"
 import { validateRoundReview } from "../../lib/table-tennis/round-review.mjs"
 import { exportRoutine, importRoutine } from "../../lib/table-tennis/sharing.mjs"
-import { chooseStroke, createDraft, getAnalysis, getStatus, getSuggestions, goTo, moveLanding, updateServe } from "./rally-domain.mjs"
+import { chooseStroke, createDraft, getAnalysis, getLandingView, getStatus, getSuggestions, goTo, moveLanding, updateServe } from "./rally-domain.mjs"
 
 const hands = { myHand: "right", hand: "right" }
 
@@ -214,4 +214,40 @@ test("下旋发反手长，长胶拱回，第三板改打生胶正手后不再�
   const changed = getShotExplanation(d, 2).nextBoardWatch
   assert.match(changed, /快带|快攻/)
   assert.doesNotMatch(changed, /长胶|拨|反手弹/)
+})
+
+test("调整上游落点后，明确重选时机才修复失效的拨球，保留拍面、叫法和连续点", () => {
+  for (const hand of ["right", "left"]) for (const tech of ["fhDrive", "bhDrive"]) {
+    const face = tech.startsWith("bh") ? "fh" : "bh"
+    const draft = updateServe(createDraft("receive", hand, hand, { me: { [face === "fh" ? "bh" : "fh"]: "longOx" } }),
+      serveShot("topspin", "top", tech.slice(0, 2) + "-long", "medium", -1, undefined, "fast"))
+    const plain = { ...draft, rubbers: {} }
+    const original = getSuggestions(plain, 1).find(o => o.tech === tech)
+    const reply = chooseStroke(draft, 1, { ...original, face, label: "我练的拨", point: { lateral: -.55, depth: .78 } })
+    assert.ok(reply.steps[1].contactTime > 0)
+    assert.equal(getStatus(reply).invalidIndex, -1)
+    const move = depth => moveLanding(reply, 0, 1 - depth, getLandingView(reply, 0).v)
+    const changed = move(.55)
+    const before = JSON.stringify(changed)
+    const status = getStatus(changed)
+    assert.equal(status.invalidIndex, 1)
+    assert.equal(status.invalidKind, "timing")
+    assert.match(status.error, /时机/)
+    assert.equal(goTo(changed, 2), changed)
+    assert.throws(() => chooseStroke(changed, 1, { tech, contactTime: reply.steps[1].contactTime }))
+    for (const choice of [tech, status.retimedStep]) {
+      const fixed = chooseStroke(changed, 1, choice)
+      assert.equal(getStatus(fixed).invalidIndex, -1)
+      assert.notEqual(getAnalysis(fixed)[1].contactTime, reply.steps[1].contactTime)
+      assert.deepEqual({ ...fixed.steps[1], contactTime: undefined }, { ...reply.steps[1], contactTime: undefined })
+    }
+    assert.equal(JSON.stringify(changed), before)
+    const valid = move(.92)
+    assert.equal(getStatus(valid).invalidIndex, -1)
+    assert.equal(chooseStroke(valid, 1, tech).steps[1].contactTime, reply.steps[1].contactTime)
+    const wrong = { ...changed, steps: [changed.steps[0], { ...changed.steps[1], face: undefined }] }
+    assert.equal(getStatus(wrong).invalidKind, "technique")
+    assert.ok(!getStatus(wrong).retimedStep)
+    assert.throws(() => chooseStroke(wrong, 1, tech))
+  }
 })

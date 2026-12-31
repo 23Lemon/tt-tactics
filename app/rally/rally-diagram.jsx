@@ -141,11 +141,12 @@ export function WorkbenchLanding({
   const needsLanding = Boolean(canAim && !shot.zone)
   const aimHint = needsLanding
     ? { tone: 'aim', text: '点选落点' }
-    : canAim && hasError && invalidKind !== 'technique'
+    : canAim && hasError && !['technique', 'timing'].includes(invalidKind)
       ? { tone: 'adjust' }
       : null
   const label = hasError && canAim
-    ? invalidKind === 'technique' ? '当前接法不合适，请在下方改选技术' : `当前落点不可行，点${halfName}重新选点`
+    ? invalidKind === 'timing' ? '可保留落点，在下方重选触球时机'
+      : invalidKind === 'technique' ? '当前接法不合适，请在下方改选技术' : `当前落点不可行，点${halfName}重新选点`
     : shot.zone
       ? [preview ? '预览' : shot.approx && '建议落点', zoneName(shot.zone), bounceStatus].filter(Boolean).join(' · ')
       : !draft.setup.family

@@ -2069,6 +2069,8 @@ export default function RallyWorkbench({
       <p>{editingStatus.error}</p>
     </div>
     <div className="rally-inline-error-actions">
+      {!aiming && editingStatus.retimedStep && editingStatus.invalidIndex === draft.active &&
+        <button type="button" onClick={() => reviseStep(chooseStroke(draft, draft.active, editingStatus.retimedStep))}>重选触球时机</button>}
       {invalidDirectionLabel && <button type="button" onClick={() => visitStep(editingStatus.invalidIndex)}>{invalidDirectionLabel}</button>}
       {undoSnapshot && <button type="button" onClick={() => restoreUndo(undoSnapshot)}><RotateCcw size={13} aria-hidden="true"/>撤销微调</button>}
     </div>

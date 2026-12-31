@@ -320,7 +320,10 @@ export function editorCaption(draft, results, status, preview) {
   const i = draft.active
   const shot = draft.steps[i]
   if (i < 0) return `全程 · ${draft.steps.length} 板`
-  if (i === status.invalidIndex && status.error) return status.invalidKind === 'technique' ? '接法待调整' : '落点待调整'
+  if (i === status.invalidIndex && status.error) {
+    if (status.invalidKind === 'timing') return '触球时机待调整'
+    return status.invalidKind === 'technique' ? '接法待调整' : '落点待调整'
+  }
   if (!shot && i > 0) {
     return i === draft.steps.length && i + 1 >= (draft.mode === 'serve' ? 3 : 4)
       ? '选一种接法，预览新线路'
