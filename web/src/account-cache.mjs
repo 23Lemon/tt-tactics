@@ -80,7 +80,7 @@ export function createIndexedDbAccountBackend({
 
   function openDatabase() {
     const idb = indexedDBImpl()
-    if (!idb) throw new Error("当前浏览器不支持 IndexedDB，无法启用账号离线缓存。")
+    if (!idb) throw new Error("当前浏览器不支持本地数据存储，无法启用账号离线缓存，请关闭隐私模式限制或更换常用浏览器。")
     return new Promise((resolve, reject) => {
       const request = idb.open(dbName, ACCOUNT_DB_VERSION)
       request.onupgradeneeded = () => {

@@ -4,10 +4,12 @@ import test from 'node:test'
 import {
   advanceLibraryTutorial,
   applyMyDefaultsToLibraryState,
+  buildLibraryDeckSlots,
   classifyLibraryHandoffConflict,
   clearLibrarySavedRecord,
   confirmLibraryCard,
   createLibraryState,
+  decideDeckGestureAxis,
   describeBeginnerRubberSimplification,
   describeLibrarySetup,
   getLibraryStepView,
@@ -17,12 +19,14 @@ import {
   prepareLibrarySaveAttempt,
   reconcileLibrarySavedRecord,
   resetLibraryRoute,
+  resolveLibraryTrackStep,
   restoreLibraryState,
   rewindLibraryStep,
   selectLibraryFamily,
   selectLibraryMode,
   serializeLibrarySession,
   setLibraryPreview,
+  shouldCommitDeckSwipe,
   shouldHandleLibraryArrowKey,
   skipLibraryTutorial,
   stepLibraryCardIndex,
@@ -986,7 +990,7 @@ test('我接发开局明确对手发球与第三批文案/样式/占位回归检
   assert.match(wbJsx, /修改会保留在当前套路库练习中（不覆盖「自己编」草稿）/)
   assert.match(wbJsx, /player-simplification-note/)
   assert.match(wbJsx, /inPractice && !libraryDone/)
-  assert.match(catJsx, /placeholder = "对手、比赛或日期（选填）"/)
+  assert.match(catJsx, /placeholder = "选填"/)
 })
 
 test('套路库删除已保存记录后消除虚假已保存并允许新 ID 重存；异步未刷新或加载失败不误清', () => {
@@ -1138,5 +1142,130 @@ test('刷新完成页后回退各板按真实匹配恢复非首卡索引（覆�
     assert.equal(rw.step, step)
     assert.equal(rw.previewIndex, chosenIndices[step], `receive step ${step} should restore exact index`)
     assert.equal(getLibraryStepView(rw).activeCard.title, chosenTitles[step])
+  }
+})
+
+test('套路库手势轴锁与提交判定：死区放行轻点、斜滑模糊偏纵、已滚动/不可取消必锁纵、仅横锁超阈值提交', () => {
+  // 1. Small tap jitter stays unlocked (null) so light taps work
+  assert.equal(decideDeckGestureAxis(0, 0, { pointerType: 'touch' }), null)
+  assert.equal(decideDeckGestureAxis(4, 4, { pointerType: 'touch' }), null)
+  assert.equal(decideDeckGestureAxis(8, 2, { pointerType: 'touch' }), null)
+  assert.equal(decideDeckGestureAxis(3, 3, { pointerType: 'mouse' }), null)
+
+  // 2. Touch ambiguous diagonals (45° and ~38°) bias toward vertical ('y')
+  assert.equal(decideDeckGestureAxis(8, 8, { pointerType: 'touch' }), 'y')
+  assert.equal(decideDeckGestureAxis(-10, -10, { pointerType: 'touch' }), 'y')
+  assert.equal(decideDeckGestureAxis(10, 8, { pointerType: 'touch' }), 'y')
+  assert.equal(decideDeckGestureAxis(-11, 8, { pointerType: 'touch' }), 'y')
+  assert.equal(decideDeckGestureAxis(0, 10, { pointerType: 'touch' }), 'y')
+
+  // 3. Touch decisive horizontal swipes lock to 'x'
+  assert.equal(decideDeckGestureAxis(10, 0, { pointerType: 'touch' }), 'x')
+  assert.equal(decideDeckGestureAxis(-12, 4, { pointerType: 'touch' }), 'x')
+  assert.equal(decideDeckGestureAxis(14, -9, { pointerType: 'touch' }), 'x')
+
+  // 4. Touch already scrolled vertically or latched non-cancelable MUST lock to 'y' even with large dx (mutual exclusion)
+  assert.equal(decideDeckGestureAxis(30, 2, { pointerType: 'touch', scrolledY: true }), 'y')
+  assert.equal(decideDeckGestureAxis(-40, 0, { pointerType: 'touch', cancelable: false, startedCancelable: true }), 'y')
+  // Momentum-halting touchstart (startedCancelable: false, not scrolled) waits for cancelable: true on horizontal swipe, locks 'y' on vertical
+  assert.equal(decideDeckGestureAxis(-26, -3, { pointerType: 'touch', cancelable: false, startedCancelable: false, scrolledY: false }), null)
+  assert.equal(decideDeckGestureAxis(-4, -18, { pointerType: 'touch', cancelable: false, startedCancelable: false, scrolledY: false }), 'y')
+
+  // 5. Mouse distinguishes horizontal drag vs vertical drag
+  assert.equal(decideDeckGestureAxis(7, 2, { pointerType: 'mouse' }), 'x')
+  assert.equal(decideDeckGestureAxis(3, 8, { pointerType: 'mouse' }), 'y')
+
+  // 6. Commit rule: requires locked === 'x', not at edge, and |dx| >= threshold
+  assert.equal(shouldCommitDeckSwipe(-50, { locked: 'x', atEdge: false }), true)
+  assert.equal(shouldCommitDeckSwipe(38, { locked: 'x', atEdge: false }), true)
+  assert.equal(shouldCommitDeckSwipe(37, { locked: 'x', atEdge: false }), false)
+  assert.equal(shouldCommitDeckSwipe(-80, { locked: 'x', atEdge: true }), false)
+  assert.equal(shouldCommitDeckSwipe(-100, { locked: 'y', atEdge: false }), false)
+  assert.equal(shouldCommitDeckSwipe(-100, { locked: 'cancelled', atEdge: false }), false)
+  assert.equal(shouldCommitDeckSwipe(-100, { locked: null, atEdge: false }), false)
+})
+
+test('套路库虚拟轨道与槽位窗口：覆盖 1/2/3/4/5 张、首尾循环不横穿中央、快切反向与页码跳切', () => {
+  // 1. Single card: only active slot 0
+  assert.deepEqual(buildLibraryDeckSlots(0, 1), [{ slot: 0, cardIndex: 0, offset: 0, stage: 'active' }])
+  assert.equal(resolveLibraryTrackStep(0, 0, 1, 1), 0)
+
+  // 2. Two cards: bounded, no wrapping, both cards always mounted
+  assert.deepEqual(
+    buildLibraryDeckSlots(0, 2).map(s => [s.slot, s.cardIndex, s.offset, s.stage]),
+    [[0, 0, 0, 'active'], [1, 1, 1, 'side']],
+  )
+  assert.deepEqual(
+    buildLibraryDeckSlots(1, 2).map(s => [s.slot, s.cardIndex, s.offset, s.stage]),
+    [[0, 0, -1, 'side'], [1, 1, 0, 'active']],
+  )
+  assert.equal(resolveLibraryTrackStep(0, 1, 2, 1), 1)
+  assert.equal(resolveLibraryTrackStep(1, 1, 2, 1), 1)
+  assert.equal(resolveLibraryTrackStep(1, 0, 2, -1), 0)
+
+  // 3. Three cards (e.g. tutorial 3-pick-1): wrapping forward keeps every slot monotonic, never jumping -1 -> +1!
+  let v3 = 0
+  const s3Before = new Map(buildLibraryDeckSlots(v3, 3).map(s => [s.slot, s]))
+  assert.equal(s3Before.get(0).cardIndex, 0)
+  assert.equal(s3Before.get(1).cardIndex, 1)
+  assert.equal(s3Before.get(-1).cardIndex, 2)
+  assert.equal(s3Before.get(2).cardIndex, 2)
+  assert.equal(s3Before.get(2).stage, 'outer')
+
+  // Step right 0 -> 1 -> 2 -> 0 (full wrap) and reverse 0 -> 2
+  for (const [target, dir, expectedV] of [[1, 1, 1], [2, 1, 2], [0, 1, 3], [2, -1, 2], [1, -1, 1]]) {
+    const prevSlots = new Map(buildLibraryDeckSlots(v3, 3).map(s => [s.slot, s]))
+    v3 = resolveLibraryTrackStep(v3, target, 3, dir)
+    assert.equal(v3, expectedV)
+    const nextSlots = buildLibraryDeckSlots(v3, 3)
+    for (const cur of nextSlots) {
+      const prev = prevSlots.get(cur.slot)
+      if (prev) {
+        assert.equal(cur.offset - prev.offset, -dir, '同一槽位每次单步位移必须严格为 ±1，绝不横穿中央')
+      }
+    }
+    // Entering side card MUST already have existed in prevSlots at outer stage (no abrupt pop-in!)
+    const enteringOffset = dir > 0 ? 1 : -1
+    const entering = nextSlots.find(s => s.offset === enteringOffset)
+    assert.equal(prevSlots.get(entering.slot)?.stage, 'outer', '新进入侧卡必须提前在 outer 槽位就绪')
+  }
+
+  // 4. Five cards (e.g. pendulum opening deck): forward, backward wrap (0 -> 4), and pill jumps (0 -> 2, 0 -> 3)
+  let v5 = 0
+  // Backward wrap 0 -> 4 uses -1 (never +4)
+  v5 = resolveLibraryTrackStep(v5, 4, 5, null)
+  assert.equal(v5, -1)
+  const slotsAtNeg1 = buildLibraryDeckSlots(v5, 5)
+  assert.equal(slotsAtNeg1.find(s => s.offset === 0).cardIndex, 4)
+  assert.equal(slotsAtNeg1.find(s => s.offset === 1).cardIndex, 0)
+  assert.equal(slotsAtNeg1.find(s => s.offset === -1).cardIndex, 3)
+  assert.equal(slotsAtNeg1.find(s => s.offset === -2).cardIndex, 2)
+  assert.equal(slotsAtNeg1.find(s => s.offset === 2).cardIndex, 1)
+
+  // Pill jump from 0 -> 2 (+2) and 0 -> 3 (-2): new side card (+1 or -1) was ALREADY mounted at ±3!
+  const prev5 = new Map(buildLibraryDeckSlots(0, 5).map(s => [s.slot, s]))
+  const vJumpRight = resolveLibraryTrackStep(0, 2, 5, null)
+  assert.equal(vJumpRight, 2)
+  const afterJumpRight = buildLibraryDeckSlots(vJumpRight, 5)
+  for (const s of afterJumpRight.filter(x => Math.abs(x.offset) <= 1)) {
+    assert.ok(prev5.has(s.slot), `2 步跳切后可见槽位 ${s.slot} 必须已提前挂载`)
+  }
+  const vJumpLeft = resolveLibraryTrackStep(0, 3, 5, null)
+  assert.equal(vJumpLeft, -2)
+  const afterJumpLeft = buildLibraryDeckSlots(vJumpLeft, 5)
+  for (const s of afterJumpLeft.filter(x => Math.abs(x.offset) <= 1)) {
+    assert.ok(prev5.has(s.slot), `左向 2 步跳切后可见槽位 ${s.slot} 必须已提前挂载`)
+  }
+
+  // 5. Four cards: symmetric wrap in both directions without center crossing
+  let v4 = 0
+  for (const dir of [1, 1, 1, 1, -1, -1]) {
+    const target = ((v4 + dir) % 4 + 4) % 4
+    const prev = new Map(buildLibraryDeckSlots(v4, 4).map(s => [s.slot, s]))
+    v4 = resolveLibraryTrackStep(v4, target, 4, dir)
+    const next = buildLibraryDeckSlots(v4, 4)
+    for (const s of next) {
+      if (prev.has(s.slot)) assert.equal(s.offset - prev.get(s.slot).offset, -dir)
+    }
   }
 })

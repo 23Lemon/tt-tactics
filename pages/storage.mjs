@@ -12,7 +12,7 @@ function failure(error) {
 }
 
 function checkStorage() {
-  if (typeof indexedDB === "undefined") throw new Error("当前浏览器不支持套路保存，请换用支持 IndexedDB 的浏览器。")
+  if (typeof indexedDB === "undefined") throw new Error("当前浏览器不支持本地数据存储，无法保存套路，请关闭隐私模式限制或更换常用浏览器。")
 }
 
 function notify() {

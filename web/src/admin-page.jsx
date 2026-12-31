@@ -10,6 +10,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   RefreshCw,
   Settings,
   Share2,
@@ -88,11 +89,56 @@ function inviteStatusLabel(status) {
   }
 }
 
-function userStatusBadge(user) {
-  if (user.disabled) return { text: "已停用", tone: "danger" }
-  if (user.deletionStatus === "pending") return { text: "注销冷静期", tone: "warm" }
-  if (!user.emailVerified) return { text: "未验证邮箱", tone: "muted" }
+function accountStatusBadge(user) {
+  if (user.disabled || user.accountStatus === "disabled") return { text: "已停用", tone: "danger" }
+  if (user.deletionStatus === "pending" || user.accountStatus === "pending_deletion") {
+    return { text: "注销中", tone: "warm" }
+  }
   return { text: "正常", tone: undefined }
+}
+
+function emailStatusBadge(user) {
+  const emailStatus =
+    user.emailStatus ??
+    (user.emailVerified ? "verified" : user.pendingEmailMasked || user.emailMasked ? "pending" : "unbound")
+  if (emailStatus === "verified") return { text: "邮箱已验证", tone: undefined }
+  if (emailStatus === "pending") return { text: "邮箱待验证", tone: "warm" }
+  return { text: "未绑定邮箱", tone: "muted" }
+}
+
+function formatMailFailureHint(code) {
+  switch (code) {
+    case "MAIL_QUOTA_EXCEEDED":
+      return "发信已达保护上限"
+    case "MAIL_RATE_LIMITED":
+      return "发信频率受限"
+    case "MAIL_TIMEOUT":
+      return "发信超时"
+    case "MAIL_PROVIDER_AUTH_FAILED":
+      return "发信配置异常"
+    default:
+      return "邮件通道暂不可用"
+  }
+}
+
+function mailQuotaStatusBadge(mailQuota) {
+  if (!mailQuota || !mailQuota.available) {
+    if (mailQuota?.reason === "mock_provider") {
+      return { text: "模拟邮件模式（未计真实额度）", tone: "muted" }
+    }
+    return { text: "额度状态不可用", tone: "danger" }
+  }
+  const dayExhausted = mailQuota.dayLimit > 0 && mailQuota.dayUsed >= mailQuota.dayLimit
+  const monthExhausted = mailQuota.monthLimit > 0 && mailQuota.monthUsed >= mailQuota.monthLimit
+  if (dayExhausted || monthExhausted) {
+    return { text: dayExhausted ? "已达日保护上限" : "已达月保护上限", tone: "danger" }
+  }
+  const dayHigh = mailQuota.dayLimit > 0 && mailQuota.dayUsed / mailQuota.dayLimit >= 0.8
+  const monthHigh = mailQuota.monthLimit > 0 && mailQuota.monthUsed / mailQuota.monthLimit >= 0.8
+  if (dayHigh || monthHigh) {
+    return { text: "接近保护上限", tone: "warm" }
+  }
+  return { text: "额度正常", tone: undefined }
 }
 
 function backupStatusBadge(backup) {
@@ -149,6 +195,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   const [invitesData, setInvitesData] = useState(null)
   const [userQuery, setUserQuery] = useState("")
   const [userStatusFilter, setUserStatusFilter] = useState("all")
+  const [userEmailStatusFilter, setUserEmailStatusFilter] = useState("all")
   const [userOffset, setUserOffset] = useState(0)
   const [inviteStatusFilter, setInviteStatusFilter] = useState("all")
   const [inviteOffset, setInviteOffset] = useState(0)
@@ -429,6 +476,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     async ({
       q = userQuery,
       uStatus = userStatusFilter,
+      uEmailStatus = userEmailStatusFilter,
       uOffset = userOffset,
       iStatus = inviteStatusFilter,
       iOffset = inviteOffset,
@@ -449,6 +497,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
           adminClient.listUsers({
             q,
             status: uStatus,
+            emailStatus: uEmailStatus,
             limit: USER_PAGE_SIZE,
             offset: uOffset,
             expectedAccountId,
@@ -506,6 +555,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       adminClient,
       userQuery,
       userStatusFilter,
+      userEmailStatusFilter,
       userOffset,
       inviteStatusFilter,
       inviteOffset,
@@ -669,7 +719,12 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     await evaluateGate({ reason: "admin-logout" })
   }
 
-  async function fetchUsersPage({ q = userQuery, status = userStatusFilter, offset = 0 } = {}) {
+  async function fetchUsersPage({
+    q = userQuery,
+    status = userStatusFilter,
+    emailStatus = userEmailStatusFilter,
+    offset = 0,
+  } = {}) {
     const expectedAccountId = parentUserIdRef.current
     if (!expectedAccountId || isLockedRef.current || gateStatusRef.current !== "authenticated") return
     abortAndBumpDataRequests()
@@ -682,6 +737,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       const next = await adminClient.listUsers({
         q,
         status,
+        emailStatus,
         limit: USER_PAGE_SIZE,
         offset,
         expectedAccountId,
@@ -721,7 +777,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
   async function handleSearchUsers(event) {
     event?.preventDefault?.()
     setUserOffset(0)
-    await fetchUsersPage({ q: userQuery, status: userStatusFilter, offset: 0 })
+    await fetchUsersPage({ q: userQuery, status: userStatusFilter, emailStatus: userEmailStatusFilter, offset: 0 })
   }
 
   async function handleDisableUser(targetUserId) {
@@ -749,8 +805,12 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       }
       setPendingDisableUserId("")
       setDisableReason("")
+      const mailNote =
+        res.notification?.attempted && !res.notification?.sent
+          ? `；安全通知邮件暂未送达（${formatMailFailureHint(res.notification.code)}），不影响停用生效`
+          : ""
       setPanelNotice(
-        `已停用账号并立即撤销 ${res.revokedSessions ?? 0} 个用户会话与 ${res.revokedAdminSessions ?? 0} 个管理会话（已写入独立撤销账本防复活）。`,
+        `已停用账号并立即撤销 ${res.revokedSessions ?? 0} 个用户会话与 ${res.revokedAdminSessions ?? 0} 个管理会话（已写入独立撤销账本防复活）${mailNote}。`,
       )
       await refreshAll()
     } catch (problem) {
@@ -770,7 +830,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
     setPanelError("")
     setPanelNotice("")
     try {
-      await adminClient.enableUser(targetUserId, { expectedAccountId })
+      const res = await adminClient.enableUser(targetUserId, { expectedAccountId })
       if (
         !isResponseFresh({
           requestSeq: reqSeq,
@@ -782,7 +842,11 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
       ) {
         return
       }
-      setPanelNotice("已恢复启用该账号（停用前被撤销的旧会话不会复活，用户须重新登录）。")
+      const mailNote =
+        res?.notification?.attempted && !res?.notification?.sent
+          ? `；安全通知邮件暂未送达（${formatMailFailureHint(res.notification.code)}），不影响启用生效`
+          : ""
+      setPanelNotice(`已恢复启用该账号（停用前被撤销的旧会话不会复活，用户须重新登录）${mailNote}。`)
       await refreshAll()
     } catch (problem) {
       if (reqSeq === dataReqSeqRef.current) {
@@ -1340,6 +1404,7 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
 
   // Authenticated Admin Dashboard
   const backupBadge = backupStatusBadge(overview?.backup)
+  const mailQuotaBadge = mailQuotaStatusBadge(overview?.mailQuota)
   const userPagination = computePagination({
     totalMatched: usersData?.totalMatched ?? 0,
     limit: usersData?.limit ?? USER_PAGE_SIZE,
@@ -1439,7 +1504,10 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   <span>总账号数</span>
                   <strong>{overview?.accounts?.totalUsers ?? "—"}</strong>
                   <small>
-                    已验证 {overview?.accounts?.verifiedUsers ?? 0} · 已停用 {overview?.accounts?.disabledUsers ?? 0}
+                    账号：正常 {overview?.accounts?.activeUsers ?? 0} · 停用 {overview?.accounts?.disabledUsers ?? 0} · 注销中 {overview?.accounts?.pendingDeletionUsers ?? 0}
+                  </small>
+                  <small>
+                    邮箱：已验证 {overview?.accounts?.verifiedUsers ?? 0} · 待验证 {overview?.accounts?.pendingEmailUsers ?? 0} · 未绑定 {overview?.accounts?.unboundEmailUsers ?? 0}
                   </small>
                 </div>
                 <div className="admin-kpi">
@@ -1536,6 +1604,68 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
             </div>
 
             <div className="admin-card">
+              <h2>
+                <Mail size={16} aria-hidden="true"/>系统邮件发信额度（仅聚合计数，不含收件人信息）
+              </h2>
+              <div className="admin-badges">
+                <span className="admin-badge" data-tone={mailQuotaBadge.tone}>
+                  {mailQuotaBadge.text}
+                </span>
+                {overview?.mailQuota?.provider && (
+                  <span className="admin-badge">通道：{overview.mailQuota.provider}</span>
+                )}
+              </div>
+              {overview?.mailQuota?.available ? (
+                <>
+                  <div className="admin-kpi-grid" style={{ marginTop: 10 }}>
+                    <div className="admin-kpi">
+                      <span>当日已用 / 上限（UTC {overview.mailQuota.dayKey}）</span>
+                      <strong>
+                        {overview.mailQuota.dayUsed} / {overview.mailQuota.dayLimit}
+                      </strong>
+                      <small>
+                        已计发 {overview.mailQuota.daySent} · 预留/在途 {overview.mailQuota.dayReserved}
+                      </small>
+                    </div>
+                    <div className="admin-kpi">
+                      <span>当月已用 / 上限（UTC {overview.mailQuota.monthKey}）</span>
+                      <strong>
+                        {overview.mailQuota.monthUsed} / {overview.mailQuota.monthLimit}
+                      </strong>
+                      <small>
+                        已计发 {overview.mailQuota.monthSent} · 预留/在途 {overview.mailQuota.monthReserved}
+                      </small>
+                    </div>
+                  </div>
+                  {(overview.mailQuota.uncertainCount > 0 || overview.mailQuota.activePendingCount > 0) && (
+                    <div className="admin-meta-line" style={{ marginTop: 8 }}>
+                      <span>当前在途：{overview.mailQuota.activePendingCount ?? 0}</span>
+                      {overview.mailQuota.uncertainCount > 0 && (
+                        <span>
+                          超时对账（结果未知已保守计发）：{overview.mailQuota.uncertainCount}
+                          {overview.mailQuota.lastReconciledAt
+                            ? ` · 最近对账：${formatTime(overview.mailQuota.lastReconciledAt)}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ marginTop: 8 }}>
+                  <p className="admin-card-sub">
+                    {overview?.mailQuota?.message || "邮件额度状态暂不可用。"}
+                  </p>
+                  {(overview?.mailQuota?.dayLimit != null || overview?.mailQuota?.monthLimit != null) && (
+                    <div className="admin-meta-line">
+                      <span>配置保护上限：日 {overview.mailQuota.dayLimit ?? "—"} / 月 {overview.mailQuota.monthLimit ?? "—"}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="admin-card">
               <h2>功能使用聚合次数</h2>
               <p className="admin-card-sub">
                 累计事件：{overview?.featureUsage?.totalEvents ?? 0} · 近 7 天：{overview?.featureUsage?.last7dEvents ?? 0} · 近 30 天：{overview?.featureUsage?.last30dEvents ?? 0}（仅聚合计数，不含个人明细）
@@ -1573,13 +1703,13 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                 <Users size={16} aria-hidden="true"/>账号启停控制（仅账号状态，不展示私人数据或逐人业务统计）
               </h2>
               <p className="admin-card-sub">
-                共 {usersData?.summary?.total ?? 0} 个账号 · 正常 {usersData?.summary?.active ?? 0} · 已停用 {usersData?.summary?.disabled ?? 0} · 冷静期注销中 {usersData?.summary?.pendingDeletion ?? 0} · 未验证 {usersData?.summary?.unverified ?? 0}
+                共 {usersData?.summary?.total ?? 0} 个账号 · 账号状态：正常 {usersData?.summary?.active ?? 0} / 已停用 {usersData?.summary?.disabled ?? 0} / 注销中 {usersData?.summary?.pendingDeletion ?? 0} · 邮箱状态：已验证 {usersData?.summary?.emailVerified ?? 0} / 待验证 {usersData?.summary?.emailPending ?? 0} / 未绑定 {usersData?.summary?.emailUnbound ?? 0}
               </p>
 
               <form className="admin-filter-row" onSubmit={handleSearchUsers}>
                 <input
                   type="search"
-                  placeholder="按用户名、昵称、邮箱或账号 ID 检索"
+                  placeholder="按用户名、昵称、邮箱（含待验证）或账号 ID 检索"
                   value={userQuery}
                   onChange={(e) => setUserQuery(e.target.value)}
                 />
@@ -1590,14 +1720,38 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                     const nextStatus = e.target.value
                     setUserStatusFilter(nextStatus)
                     setUserOffset(0)
-                    void fetchUsersPage({ q: userQuery, status: nextStatus, offset: 0 })
+                    void fetchUsersPage({
+                      q: userQuery,
+                      status: nextStatus,
+                      emailStatus: userEmailStatusFilter,
+                      offset: 0,
+                    })
                   }}
                 >
-                  <option value="all">全部状态</option>
+                  <option value="all">全部账号状态</option>
                   <option value="active">正常</option>
                   <option value="disabled">已停用</option>
-                  <option value="pending_deletion">注销冷静期</option>
-                  <option value="unverified">未验证邮箱</option>
+                  <option value="pending_deletion">注销中</option>
+                </select>
+                <select
+                  aria-label="按邮箱状态筛选"
+                  value={userEmailStatusFilter}
+                  onChange={(e) => {
+                    const nextEmailStatus = e.target.value
+                    setUserEmailStatusFilter(nextEmailStatus)
+                    setUserOffset(0)
+                    void fetchUsersPage({
+                      q: userQuery,
+                      status: userStatusFilter,
+                      emailStatus: nextEmailStatus,
+                      offset: 0,
+                    })
+                  }}
+                >
+                  <option value="all">全部邮箱状态</option>
+                  <option value="verified">已验证</option>
+                  <option value="pending">待验证</option>
+                  <option value="unbound">未绑定</option>
                 </select>
                 <button type="submit" className="rally-button primary" disabled={Boolean(panelBusy)}>
                   检索
@@ -1609,21 +1763,32 @@ export default function AdminPage({ authClient: customAuthClient = null, adminCl
                   <p className="admin-card-sub">没有匹配的账号记录。</p>
                 ) : (
                   (usersData?.items ?? []).map((u) => {
-                    const badge = userStatusBadge(u)
+                    const acctBadge = accountStatusBadge(u)
+                    const mailBadge = emailStatusBadge(u)
                     const isSelf = u.id === parentUser?.id
                     const confirmingDisable = pendingDisableUserId === u.id
+                    const emailDisplay = u.emailVerified && u.emailMasked
+                      ? u.emailMasked
+                      : u.pendingEmailMasked
+                        ? `待验证：${u.pendingEmailMasked}`
+                        : u.emailMasked
+                          ? `待验证：${u.emailMasked}`
+                          : "未绑定邮箱"
                     return (
                       <div key={u.id} className="admin-row-card">
                         <div className="admin-row-head">
                           <div className="admin-row-identity">
                             <strong>{u.name || "未命名球友"}</strong>
                             <small>
-                              {u.username ? `@${u.username} · ` : ""}{u.emailMasked || "未绑定邮箱"} · ID: {u.id}
+                              {u.username ? `@${u.username} · ` : ""}{emailDisplay} · ID: {u.id}
                             </small>
                           </div>
                           <div className="admin-badges">
-                            <span className="admin-badge" data-tone={badge.tone}>
-                              {badge.text}
+                            <span className="admin-badge" data-tone={acctBadge.tone}>
+                              {acctBadge.text}
+                            </span>
+                            <span className="admin-badge" data-tone={mailBadge.tone}>
+                              {mailBadge.text}
                             </span>
                             {u.isAdmin && <span className="admin-badge">管理员</span>}
                           </div>

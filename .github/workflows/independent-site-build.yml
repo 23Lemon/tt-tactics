@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Verify post-merge cleanup in disposable repositories
+        run: node --test .githooks/finish-pr.test.mjs
+
       - name: Verify local deployment CI gate offline
         run: node --test deploy/test/git-ci.test.mjs
 

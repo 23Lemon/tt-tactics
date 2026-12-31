@@ -4,7 +4,7 @@
 
 | 入口 | 数据保存位置 |
 | --- | --- |
-| [独立站](https://lemonlab.me/)（邀请内测） | 游客保存在本机，登录后可用独立站账号同步。 |
+| [独立站](https://lemonlab.me/)（注册方式以站点为准） | 游客保存在本机，登录后可用独立站账号同步。 |
 | [GitHub Pages](https://23lemon.github.io/tt-tactics/) | 无需账号，保存在当前浏览器。 |
 | [ChatGPT Site](https://tt-serve-receive-lab.lemonade23.chatgpt.site) | 登录后按 ChatGPT 账号同步。 |
 
@@ -13,7 +13,7 @@
 ## 开发导航
 
 - [产品流程与代码地图](PROJECT.md) · [球路模型与依据](docs/model-and-design.md)
-- [协作、PR 与合并后同步](AGENTS.md) · [分端构建和发布](PROJECT.md#本地开发和发布)
+- [协作与 PR 规则](AGENTS.md) · [合并后同步、清理与恢复](PR-FINISH.md) · [分端构建和发布](PROJECT.md#本地开发和发布)
 - 独立站的[前端](web/README.md)、[后端](server/README.md)、[架构方案](BACKEND-PLAN.md)与[验收记录](BACKEND-ROADMAP.md)
 - [部署规范](DEPLOYMENT.md) · [本机部署工具](deploy/LOCAL-DEPLOY.md) · [发布与回滚清单](deploy/RELEASE-CHECKLIST.md)
 

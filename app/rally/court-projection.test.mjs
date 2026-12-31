@@ -24,6 +24,23 @@ test('editor clips on the outgoing segment, details preserve endpoints in both o
   assert.equal(clipRebound([[240,70],[280,80]],box).clipped, false)
 })
 
+test('放大接球半台保留台内二跳，左右底线与侧边出界显示方向，全程仍保留落地点', () => {
+  for (const side of ['me', 'opponent']) {
+    const x = side === 'me' ? 20 : 254
+    const box = flightInsets([], false, side)
+    const short = [[x, 70], [x, 82]]
+    assert.equal(clipRebound(short, box).clipped, false)
+    for (const end of [[side === 'me' ? -80 : 354, 80], [x, -70], [x, 210]]) {
+      const path = [[x, 70], end]
+      const near = clipRebound(path, box)
+      assert.ok(near.clipped)
+      const [u, v] = near.points.at(-1)
+      assert.ok(u < 0 || u > 274 || v < 0 || v > 152.5)
+      assert.equal(clipRebound(path, flightInsets([path])).clipped, false)
+    }
+  }
+})
+
 test('编辑保留当前及前两板，详情与总览保留完整板序', () => {
   for (let active = 0; active < 8; active++) {
     const options = { editing: true, active, placed: true, aiming: true }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Play, Route } from 'lucide-react'
+import { ChevronDown, ChevronUp, Play, Route, ZoomIn, ZoomOut } from 'lucide-react'
 import { zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import {
@@ -17,6 +17,9 @@ import { latestRatedRally } from '../../lib/table-tennis/round-review.mjs'
 import { actorAt, focusedStep, fromRoutine, getAnalysis, getFlightReview, getLandingView, getStatus, pointToHalf, routeWarning } from './rally-domain.mjs'
 import { projectedTracks, rallyTimeline, replayPosition } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
+import { EditorDragNote, useEditorDrag } from './editor-drag.jsx'
+import { useEditorGuides } from './editor-guides.jsx'
+import { EditorPlay } from './editor-play.jsx'
 
 export function draftShots(draft) {
   return Array.from({ length: Math.max(1, draft.steps.length, draft.active + 1) }, (_, i) => {
@@ -99,17 +102,45 @@ export function StartingCourt({ draft, onPick, header }) {
   </section>
 }
 
-export function WorkbenchLanding({ draft, index, onPoint, results, showStance, preview, onReview, hasError = false, invalidKind }) {
-  const shots = draftShots(draft).slice(0, index + 1)
-  const shot = shots[index]
-  const actor = actorAt(draft, index)
+// A new shot or preview remounts this control so the new path is always visible.
+function CourtFold() {
+  const [expanded, setExpanded] = useState(true)
+  return <button type="button" className="editor-court-fold" aria-expanded={expanded}
+    aria-label={expanded ? '收起球台' : '展开球台'} onClick={() => setExpanded(value => !value)}>
+    {expanded ? <ChevronUp size={19} aria-hidden="true"/> : <>展开球台<ChevronDown size={17} aria-hidden="true"/></>}
+  </button>
+}
+
+export function WorkbenchLanding({
+  draft,
+  index,
+  onPoint,
+  results,
+  showStance,
+  foldable,
+  preview,
+  onReview,
+  hasError = false,
+  invalidKind,
+  inspector,
+  caption,
+  captionTone,
+}) {
   const ready = index === draft.active && (index === 0 ? draft.setup.family && draft.setup.spin : draft.steps[index])
   const canAim = ready && !showStance
+  const { drag, events } = useEditorDrag(Boolean(canAim), draft, index, onPoint)
+  const onCourt = drag?.draft ?? draft
+  const flights = drag?.results ?? results
+  const courtRef = useEditorGuides(true, onCourt, index, flights, preview, showStance)
+  const shots = draftShots(onCourt).slice(0, index + 1)
+  const shot = shots[index]
+  const actor = actorAt(draft, index)
+  const playIndex = draft.steps[index] ? index : index - 1
   const bounceStatus = results[index]?.valid && secondBounceDescription(results[index])
   const halfName = shot.receiver === 'opponent' ? '右侧对手半台' : '左侧我方半台'
   const needsLanding = Boolean(canAim && !shot.zone)
   const aimHint = needsLanding
-    ? { tone: 'aim', text: index === 0 ? '点击此处选择发球落点' : '点击此处选择落点' }
+    ? { tone: 'aim', text: '点选落点' }
     : canAim && hasError && invalidKind !== 'technique'
       ? { tone: 'adjust' }
       : null
@@ -129,28 +160,48 @@ export function WorkbenchLanding({ draft, index, onPoint, results, showStance, p
     onPoint(index, u, v)
   }
   return (
-    <div className="rally-destination" data-receiver={shot.receiver}>
+    <div
+      className="rally-destination"
+      ref={courtRef}
+      {...events}
+      data-receiver={shot.receiver}
+      data-caption-tone={captionTone || undefined}
+    >
       <RallyCourt
         hands={draft}
         shots={shots}
         active={index}
         origin={draftOrigin(draft)}
-        tracks={projectedTracks(results.slice(0, index + 1))}
-        rebound={pathOf(results[index]?.follow?.states)}
-        bounce={index === 0 && results[0]?.serviceBounce ? projectWorld(results[0].serviceBounce) : null}
+        tracks={projectedTracks(flights.slice(0, index + 1))}
+        rebound={pathOf(flights[index]?.follow?.states)}
+        bounce={index === 0 && flights[0]?.serviceBounce ? projectWorld(flights[0].serviceBounce) : null}
         presentation="editor"
-        preview={preview}
-        footAction={onReview && <button type="button" className="rally-flight-open" onClick={onReview}>
-          <Route size={17} aria-hidden="true"/>球路详情
-        </button>}
+        preview={preview || Boolean(drag?.draft)}
+        footAction={<>
+          {inspector}
+          {onReview && <button type="button" className="rally-flight-open" onClick={onReview}>
+            <Route size={17} aria-hidden="true"/>球路详情
+          </button>}
+          {foldable && !needsLanding && !hasError && <CourtFold
+            key={`${draft.mode}:${index}:${draft.routeIndex}:${draft.setup.family}:${draft.setup.spin}:${draft.steps[index]?.tech}:${preview}`}/>}
+          {drag && <EditorDragNote sample={drag}/>}
+        </>}
         stance={showStance}
         overview={draft.active < 0}
         labelSides={false}
-        label={label}
-        aimHint={aimHint}
+        label={caption || label}
+        aimHint={drag ? null : aimHint}
         flightMargin
         onAim={canAim ? aim : undefined}
       />
+      {!drag && !showStance && playIndex >= 0 && (
+        <EditorPlay
+          key={`${draft.active}-${JSON.stringify(draft.steps[playIndex])}`}
+          result={results[playIndex]}
+          number={playIndex + 1}
+          sequence={draft.active < 0 ? results.slice(0, draft.steps.length) : undefined}
+        />
+      )}
     </div>
   )
 }
@@ -181,6 +232,7 @@ export function FlightReview({ draft, initialFocus = focusedStep(draft) }) {
 }
 
 function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shiftCm, adjustment, setAdjustment }) {
+  const [near, setNear] = useState(false)
   const [frame, setFrame] = useState(null)
   const animation = useRef(null)
   useEffect(() => () => cancelAnimationFrame(animation.current), [])
@@ -215,15 +267,18 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
   function compare(value) {
     cancelAnimationFrame(animation.current)
     setFrame(null)
+    setNear(false)
     setAdjustment(value)
   }
   function replay() {
     const frames = rallyTimeline(results, next?.states ?? [])
     if (!frames.length || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return
-    const start = performance.now(),
-      flightSeconds = frames.at(-1).t,
-      duration = Math.max(1100, flightSeconds * 1800)
+    if (near) setNear(false)
+    const flightSeconds = frames.at(-1).t
+    const duration = Math.max(1100, flightSeconds * 1800)
+    let start
     function tick(now) {
+      start ??= now
       const f = Math.min(1, (now - start) / duration)
       setFrame(f < 1 ? replayPosition(frames, f * flightSeconds) : null)
       if (f < 1) animation.current = requestAnimationFrame(tick)
@@ -231,9 +286,34 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
     cancelAnimationFrame(animation.current)
     animation.current = requestAnimationFrame(tick)
   }
+  const replayButton = (
+    <button type="button" className="rally-button rally-flight-replay" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
+      <Play size={15} aria-hidden="true"/>回放球路
+    </button>
+  )
   return (
     <section className="notebook-flight" aria-label="球台和球路">
+      <div className="editor-court-tools">
+        <button
+          type="button"
+          className="editor-zoom"
+          aria-pressed={near}
+          disabled={!selected?.valid}
+          onClick={() => {
+            cancelAnimationFrame(animation.current)
+            setFrame(null)
+            setNear(value => !value)
+          }}
+        >
+          {near ? <ZoomOut size={17} aria-hidden="true"/> : <ZoomIn size={17} aria-hidden="true"/>}
+          {near ? '显示全程' : '放大台面'}
+        </button>
+        {replayButton}
+      </div>
       <RallyCourt
+        view={near ? 'half' : 'full'}
+        presentation={near ? 'editor' : 'overview'}
+        overview={near}
         hands={draft}
         shots={shots}
         active={focus}
@@ -253,14 +333,11 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
         <span className="is-current">当前板（加粗）</span>
         {rebound && <span className="is-extension">弹起后</span>}
       </div>
-      <button type="button" className="rally-button rally-flight-replay" onClick={replay} disabled={!tracks.some((t) => t?.length)}>
-        <Play size={15} aria-hidden="true"/>回放球路
-      </button>
       {(bounceLabel || clearance != null) && <dl className="rally-flight-facts">
         {bounceLabel && <div><dt>第二跳</dt><dd>{bounceLabel.replace(/^二跳/, '')}
           {selected.exit?.edge === 'side' && (selected.contactLane === 'fh' ? '（正手侧）' : '（反手侧）')}
         </dd></div>}
-        {clearance != null && <div><dt>过网高度</dt><dd>
+        {clearance != null && <div><dt>过网余量</dt><dd>
           {selected.net.blocked ? '未过网' : `${(clearance * 100).toFixed(1)} cm · ${clearanceDescription(selected)}`}
         </dd></div>}
       </dl>}
@@ -276,7 +353,7 @@ function FlightDetails({ draft, focus, results, nextContactTime, canCompare, shi
       </>}
       {next?.floor && (
         <p className="rally-flight-distance">
-          空心点为落地点，距台边约 {Math.round(100 * Math.hypot(
+          {near ? '切回全程查看落地点，距台边约' : '空心点为落地点，距台边约'} {Math.round(100 * Math.hypot(
             Math.max(0, Math.abs(next.point[0]) - COURT.halfWidth),
             Math.max(0, Math.abs(next.point[1]) - COURT.halfLength)
           ))} cm

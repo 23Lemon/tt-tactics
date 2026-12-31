@@ -11,10 +11,13 @@ function measureSelector(selector, vw, vh) {
   if (!el) return null
   const box = el.getBoundingClientRect()
   if (box.width === 0 && box.height === 0) return null
-  const top = Math.max(4, box.top - PAD)
+  const panel = el.closest('.rally-panel')?.getBoundingClientRect()
+  // The serve settings button sits in the panel heading, above the choices.
+  const start = el.dataset.tour === 'editor-serve' && panel ? panel.top : box.top
+  const top = Math.max(4, start - PAD, panel ? panel.top - PAD : 0)
   const left = Math.max(4, box.left - PAD)
   const right = Math.min(vw - 4, box.right + PAD)
-  const bottom = Math.min(vh - 4, box.bottom + PAD)
+  const bottom = Math.min(vh - 4, box.bottom + PAD, panel ? panel.bottom + PAD : vh)
   return {
     el,
     top,
@@ -54,7 +57,9 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [step, onClose])
 
-  const targetSelector = step?.target ?? null
+  const targetSelector = step?.id === 'landing'
+    ? '[data-tour="editor-landing"] .starting-court'
+    : step?.target ?? null
   const secondarySelector = step?.secondaryTarget ?? null
   const stepId = step?.id ?? null
 
@@ -97,7 +102,11 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
     const secondaryEl = secondarySelector ? document.querySelector(secondarySelector) : null
     if (el) {
       const box = el.getBoundingClientRect()
-      if (box.top < 12 || box.bottom > window.innerHeight - 12) {
+      const panel = el.closest('.rally-panel')
+      if (panel) {
+        const r = panel.getBoundingClientRect()
+        if (box.top < r.top - 2 || box.top >= r.bottom - 30) panel.scrollTo({ top: 0, behavior: 'instant' })
+      } else if (box.top < 8 || box.top > window.innerHeight - 44) {
         const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
         el.scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' })
       }
@@ -149,6 +158,36 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
   const totalSteps = tour.steps.length
   const isLast = stepNum >= totalSteps
   const pos = computePopoverPlacement(rect, viewport, popoverHeight)
+  if (rect && viewport.width >= 640 && viewport.height < 550) {
+    const spaceLeft = rect.left - 16
+    const spaceRight = viewport.width - rect.right - 16
+    if (secondaryRect && rect.width > 240) {
+      pos.width = Math.min(330, rect.width)
+      pos.left = rect.left + (rect.width - pos.width) / 2
+      pos.top = Math.max(8, rect.top - popoverHeight - 12)
+    } else if (Math.max(spaceLeft, spaceRight) > 244) {
+      pos.width = Math.min(330, Math.max(spaceLeft, spaceRight) - 6)
+      pos.left = spaceLeft > spaceRight ? 10 : viewport.width - pos.width - 10
+      pos.top = Math.max(8, (viewport.height - popoverHeight) / 2)
+    }
+  }
+  const hints = {
+    landing: ['谁先发球？', '点左半台练我发球，点右半台练我接发。'],
+    players: ['先看双方球拍', '点球员名能改持拍手和胶皮。换手后，正反手位置和侧旋会跟着变。'],
+    serve: ['选手法和旋转', '先点发球手法，再选旋转。站位、触球距离和球速在标题右侧的「发球设置」里。'],
+    court: ['定下第一个落点', '点亮起的半台，球台会画出第一跳和后面的走向。'],
+    next: ['接着编第二板', '点底部按钮，换到接球方。'],
+    decisions: ['挑一种接法', '点建议直接选用。「对比」能试两种接法，「自选技术」能查完整目录。'],
+    final: ['看看最后一板', '点一种技术，先看虚线预览的球路。'],
+    save: [
+      '保存到我的笔记',
+      tour.sandboxed
+        ? '这里可以保存线路。点「完成」退出练习，回到原来的草稿。'
+        : '教程结束后，点「保存套路」。以后可以再编辑、分享或记实战。',
+    ],
+  }
+  const custom = !step.resolve?.(ctx) && hints[step.id]
+  const showNext = !step.interactive
 
   const blockClick = event => {
     event.preventDefault()
@@ -216,9 +255,9 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
             <X size={14} aria-hidden="true"/>
           </button>
         </div>
-        <h3 className="tour-title">{step.title}</h3>
-        <p className="tour-body">{step.body}</p>
-        <div className="tour-popover-foot">
+        <h3 className="tour-title">{custom?.[0] || step.title}</h3>
+        <p className="tour-body">{custom?.[1] || step.body}</p>
+        {showNext && <div className="tour-popover-foot">
           <span className="tour-hint">
             {step.interactive ? '可直接点高亮区域体验' : '看完可点右侧继续'}
           </span>
@@ -230,7 +269,7 @@ export function SpotlightTour({ tour, ctx = null, onAdvance, onClose }) {
             <span>{isLast ? '完成' : '下一步'}</span>
             {!isLast && <ArrowRight size={14} aria-hidden="true"/>}
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   )

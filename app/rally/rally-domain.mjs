@@ -259,6 +259,16 @@ export function assessChoice(draft, index, tech, results = getAnalysis(draft), f
   })
 }
 
+// Labels on a selected route use the next stroke's actual contact. Leave
+// the stored trajectory and the engine's unreturned reference untouched.
+export function resultForDisplay(results, index) {
+  const current = results?.[index]
+  const next = results?.[index + 1]
+  if (!current?.valid || !next?.valid || next.contactTime == null) return current
+  const at = spinStages(current, next.contactTime)?.reception
+  return at ? { ...current, top: at.top, side: at.side, pace: at.horizontalSpeed } : current
+}
+
 // Synchronized explanation for any selected or manually re-targeted shot on the workbench
 // (uses the exact same engine judgment as suggestions and continuation boards).
 // An edited landing in the same zone may still have a different margin or
@@ -310,13 +320,13 @@ function manualOptions(draft, index, results, twiddle) {
 }
 
 function manualHint(tech, choice) {
-  if (!choice.allowed || choice.reason) return choice.reason
+  if (!choice.allowed || choice.reason) return { hint: choice.reason, summary: choice.reason }
   const meta = strokeMeta(tech)
   const location = { inTable: '台内', edge: '台边', offTable: '台外' }[choice.contactRegime]
   const timing = { rising: '上升期', apex: '高点期', falling: '下降期' }[choice.contactState?.verticalPhase]
   const steps = ['pivot', 'retreat'].includes(meta.footwork) && meta.footworkLabel
   const cues = [steps, location, timing || meta.timingLabel, meta.contactLabel].filter(Boolean).join(' · ')
-  return (cues ? cues + '。' : '') + techniqueDescription(tech)
+  return { hint: (cues ? cues + '。' : '') + techniqueDescription(tech), summary: cues || techniqueDescription(tech) }
 }
 
 export function manualChoices(draft, index, results = getAnalysis(draft), twiddle = false) {
@@ -325,7 +335,7 @@ export function manualChoices(draft, index, results = getAnalysis(draft), twiddl
     const face = twiddle ? (strokeFace(tech) === 'fh' ? 'bh' : 'fh') : undefined
     const plan = plans.get(tech)
     const choice = plan ? { ...plan, reason: plan.condition } : assessChoice(draft, index, tech, results, face)
-    return [tech, { ...choice, hint: manualHint(tech, choice) }]
+    return [tech, { ...choice, ...manualHint(tech, choice) }]
   }))
 }
 

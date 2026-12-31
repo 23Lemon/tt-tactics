@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, MessageSquareText, Play, Settings2, Target } from 'lucide-react'
 import { SERVES } from '../../lib/table-tennis/catalog.mjs'
 import { secondLanding } from '../../lib/table-tennis/physics.mjs'
@@ -7,9 +7,13 @@ import { clipRebound, flightInsets, projectedTracks, rallyTimeline, replayPositi
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 import { actorAt } from './rally-domain.mjs'
 import {
+  buildLibraryDeckSlots,
+  decideDeckGestureAxis,
   describeLibrarySetup,
   getLibraryStepView,
   libraryServeCardCaption,
+  resolveLibraryTrackStep,
+  shouldCommitDeckSwipe,
   shouldHandleLibraryArrowKey,
   stepLibraryCardIndex,
 } from './beginner-library.mjs'
@@ -238,9 +242,10 @@ function CompletionView({
   )
 }
 
-function Ticket({ view, card, offset, tone, onPick }) {
+function Ticket({ view, card, offset, stage, tone, onPick }) {
   const { state, previewResults, previewDraft, tutorialInfo } = view
-  const active = offset === 0
+  const active = stage === 'active'
+  const outer = stage === 'outer'
   const results = active ? previewResults : [...previewResults.slice(0, state.step), card.outcome ?? card.simBall]
   const [frame, replay] = useReplay(results, false, active)
   const serve = card.kind === 'serve'
@@ -250,8 +255,16 @@ function Ticket({ view, card, offset, tone, onPick }) {
   const name = serve ? card.cardHeading ?? card.spinLabel : card.name
   const showOrientation = Boolean(tutorialInfo?.active && state.step === 0 && active)
   return (
-    <article className="blib-card" data-tone={tone} data-active={active} data-testid={active ? 'blib-active-card' : undefined}
-      style={{ '--offset': offset, '--distance': Math.abs(offset) }}>
+    <article
+      className="blib-card"
+      data-tone={tone}
+      data-active={active}
+      data-stage={stage}
+      data-offset={offset}
+      aria-hidden={outer || undefined}
+      data-testid={active ? 'blib-active-card' : undefined}
+      style={{ '--offset': offset, '--distance': Math.abs(offset) }}
+    >
       <div className="blib-card-surface">
         <div className="blib-card-top">
           <span data-testid={active ? 'blib-card-caption' : undefined}>{caption}</span>
@@ -272,17 +285,43 @@ function Ticket({ view, card, offset, tone, onPick }) {
           <span className="blib-play" aria-hidden="true"><Play size={17} fill="currentColor"/></span>
         </div>
       </div>
-      <button type="button" className="blib-hit" tabIndex={active ? 0 : -1} draggable={false}
-        aria-label={(active ? '回放' : '预览') + card.title} onClick={active ? replay : onPick}/>
+      {!outer && (
+        <button type="button" className="blib-hit" tabIndex={active ? 0 : -1} draggable={false}
+          aria-label={(active ? '回放' : '预览') + card.title} onClick={active ? replay : onPick}/>
+      )}
     </article>
   )
 }
 
-function cardOffset(index, current, count) {
-  const delta = index - current
-  if (delta > count / 2) return delta - count
-  if (delta < -count / 2) return delta + count
-  return delta
+function clearDragVisuals(deck) {
+  if (!deck) return
+  delete deck.dataset.dragging
+  deck.style.removeProperty('--drag')
+  deck.style.removeProperty('--drag-left')
+  deck.style.removeProperty('--drag-right')
+}
+
+function applyDragVisuals(deck, dx, isEdge) {
+  if (!deck) return
+  deck.dataset.dragging = 'true'
+  const limit = Math.min(deck.clientWidth * .68, 300)
+  const clamped = Math.max(-limit, Math.min(limit, dx * (isEdge ? .16 : .86)))
+  deck.style.setProperty('--drag', clamped + 'px')
+  if (isEdge) {
+    deck.style.setProperty('--drag-left', '0')
+    deck.style.setProperty('--drag-right', '0')
+    return
+  }
+  const activeEl = deck.querySelector('.blib-card[data-active="true"]')
+  const cardW = activeEl?.offsetWidth || Math.min(deck.clientWidth * .8, 360)
+  const spread = Math.max(120, cardW * (typeof window !== 'undefined' && window.innerWidth >= 740 ? .84 : .91))
+  const progress = Math.max(-1, Math.min(1, clamped / spread))
+  deck.style.setProperty('--drag-left', Math.max(0, -progress).toFixed(3))
+  deck.style.setProperty('--drag-right', Math.max(0, progress).toFixed(3))
+}
+
+function hasNativeTouchEvents() {
+  return typeof window !== 'undefined' && ('ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0)
 }
 
 function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
@@ -290,50 +329,247 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   const count = cards.length
   const deckRef = useRef(null)
   const pointer = useRef(null)
+  const touchState = useRef(null)
   const blockClick = useRef(false)
   const blockClickTimer = useRef(null)
-  const goRef = useRef(null)
+  const pendingDeltaRef = useRef(null)
+  const pendingDragResetRef = useRef(false)
+
+  const [track, setTrack] = useState(() => ({
+    virtualIndex: previewIndex,
+    lastPreview: previewIndex,
+    lastCount: count,
+  }))
+  if (track.lastPreview !== previewIndex || track.lastCount !== count) {
+    const nextVirtual = track.lastCount !== count
+      ? previewIndex
+      : resolveLibraryTrackStep(track.virtualIndex, previewIndex, count, pendingDeltaRef.current)
+    pendingDeltaRef.current = null
+    setTrack({ virtualIndex: nextVirtual, lastPreview: previewIndex, lastCount: count })
+  }
+  const virtualIndex = track.virtualIndex
+  const slots = useMemo(() => buildLibraryDeckSlots(virtualIndex, count), [virtualIndex, count])
+
   const atEdge = dx => count === 2 && (previewIndex === 0 ? dx > 0 : dx < 0)
-  const go = delta => {
+  const stepBy = (delta, { fromDrag = false } = {}) => {
     const next = stepLibraryCardIndex(previewIndex, delta, count)
-    if (next !== previewIndex) onPreviewIndex(next)
+    if (next === previewIndex) {
+      if (fromDrag) clearDragVisuals(deckRef.current)
+      return
+    }
+    pendingDeltaRef.current = delta > 0 ? 1 : -1
+    if (fromDrag) pendingDragResetRef.current = true
+    onPreviewIndex(next)
+  }
+  const pickIndex = (index, preferredDelta = null) => {
+    if (index === previewIndex) return
+    pendingDeltaRef.current = preferredDelta
+    onPreviewIndex(index)
   }
 
-  useEffect(() => {
-    goRef.current = delta => {
-      const next = stepLibraryCardIndex(previewIndex, delta, count)
-      if (next !== previewIndex) onPreviewIndex(next)
-    }
-  }, [previewIndex, count, onPreviewIndex])
+  const latestRef = useRef({ count, previewIndex, atEdge, stepBy })
+  latestRef.current = { count, previewIndex, atEdge, stepBy }
+
+  useLayoutEffect(() => {
+    if (!pendingDragResetRef.current) return
+    pendingDragResetRef.current = false
+    clearDragVisuals(deckRef.current)
+  }, [virtualIndex])
 
   function armBlockClick() {
     blockClick.current = true
     clearTimeout(blockClickTimer.current)
-    blockClickTimer.current = setTimeout(() => { blockClick.current = false }, 240)
+    blockClickTimer.current = setTimeout(() => { blockClick.current = false }, 360)
   }
 
-  function releasePointer(deck, start) {
+  function releaseCapture(deck, start) {
     if (start?.captured && deck?.hasPointerCapture?.(start.id)) {
       try { deck.releasePointerCapture(start.id) } catch { /* ignore synthetic capture state */ }
     }
-    if (deck) {
-      delete deck.dataset.dragging
-      deck.style.removeProperty('--drag')
-    }
+  }
+
+  function releasePointer(deck, start, { clearVisuals = true } = {}) {
+    releaseCapture(deck, start)
+    if (clearVisuals) clearDragVisuals(deck)
     pointer.current = null
+  }
+
+  function abortAllGestures() {
+    const deck = deckRef.current
+    const start = pointer.current
+    if (start) {
+      if (start.locked) armBlockClick()
+      releasePointer(deck, start)
+    }
+    const touch = touchState.current
+    if (touch) {
+      if (touch.locked) armBlockClick()
+      clearDragVisuals(deck)
+      touchState.current = null
+    }
   }
 
   useEffect(() => {
     function onWindowBlur() {
-      const start = pointer.current
-      if (!start) return
-      if (start.locked === 'x') armBlockClick()
-      releasePointer(deckRef.current, start)
+      abortAllGestures()
+    }
+    function onVisibilityChange() {
+      if (document.hidden) abortAllGestures()
     }
     window.addEventListener('blur', onWindowBlur)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.removeEventListener('blur', onWindowBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       clearTimeout(blockClickTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    const deck = deckRef.current
+    if (!deck) return
+
+    function findTouch(touchList, id) {
+      for (let i = 0; i < touchList.length; i++) {
+        if (touchList[i].identifier === id) return touchList[i]
+      }
+      return null
+    }
+
+    function onTouchStart(event) {
+      const { count: currentCount } = latestRef.current
+      if (currentCount < 2) return
+      if (event.touches.length > 1) {
+        const cur = touchState.current
+        if (cur?.locked === 'x') {
+          armBlockClick()
+          clearDragVisuals(deck)
+        }
+        touchState.current = {
+          id: null,
+          x: 0,
+          y: 0,
+          lastX: 0,
+          scrollY: window.scrollY || 0,
+          vvScale: window.visualViewport?.scale ?? 1,
+          locked: 'cancelled',
+        }
+        return
+      }
+      if (touchState.current || pointer.current) return
+      const touch = event.touches[0]
+      if (!touch) return
+      clearTimeout(blockClickTimer.current)
+      blockClick.current = false
+      touchState.current = {
+        id: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        lastX: touch.clientX,
+        scrollY: window.scrollY || 0,
+        vvScale: window.visualViewport?.scale ?? 1,
+        startedCancelable: event.cancelable,
+        locked: null,
+      }
+    }
+
+    function onTouchMove(event) {
+      const state = touchState.current
+      if (!state) return
+      if (event.touches.length > 1) {
+        if (state.locked === 'x') {
+          armBlockClick()
+          clearDragVisuals(deck)
+        }
+        state.locked = 'cancelled'
+        return
+      }
+      const curScale = window.visualViewport?.scale ?? 1
+      if (Math.abs(curScale - state.vvScale) > 0.02) {
+        if (state.locked === 'x') {
+          armBlockClick()
+          clearDragVisuals(deck)
+        }
+        state.locked = 'cancelled'
+        return
+      }
+      if (state.locked === 'y' || state.locked === 'cancelled') return
+      const touch = findTouch(event.touches, state.id)
+      if (!touch) return
+      const dx = touch.clientX - state.x
+      const dy = touch.clientY - state.y
+      state.lastX = touch.clientX
+      if (event.cancelable) state.startedCancelable = true
+      const scrolledY = Math.abs((window.scrollY || 0) - state.scrollY) > 1
+
+      if (!state.locked) {
+        const axis = decideDeckGestureAxis(dx, dy, {
+          pointerType: 'touch',
+          scrolledY,
+          cancelable: event.cancelable,
+          startedCancelable: state.startedCancelable,
+        })
+        if (!axis) return
+        state.locked = axis
+        if (axis === 'y') return
+        blockClick.current = true
+      }
+
+      if (!event.cancelable || Math.abs((window.scrollY || 0) - state.scrollY) > 2) {
+        armBlockClick()
+        clearDragVisuals(deck)
+        state.locked = 'cancelled'
+        return
+      }
+      event.preventDefault()
+      applyDragVisuals(deck, dx, latestRef.current.atEdge(dx))
+    }
+
+    function onTouchEnd(event) {
+      const state = touchState.current
+      if (!state) return
+      if (event.touches.length > 0) {
+        if (state.id !== null && findTouch(event.changedTouches, state.id)) {
+          if (state.locked === 'x') armBlockClick()
+          clearDragVisuals(deck)
+          state.locked = 'cancelled'
+        }
+        return
+      }
+      const touch = state.id !== null ? findTouch(event.changedTouches, state.id) : null
+      const dx = touch ? touch.clientX - state.x : state.lastX - state.x
+      const locked = state.locked
+      touchState.current = null
+      if (locked === 'x') {
+        armBlockClick()
+        if (shouldCommitDeckSwipe(dx, { locked: 'x', atEdge: latestRef.current.atEdge(dx) })) {
+          latestRef.current.stepBy(dx < 0 ? 1 : -1, { fromDrag: true })
+        } else {
+          clearDragVisuals(deck)
+        }
+        return
+      }
+      clearDragVisuals(deck)
+      if (locked === 'y' || locked === 'cancelled') armBlockClick()
+    }
+
+    function onTouchCancel() {
+      const state = touchState.current
+      if (!state) return
+      if (state.locked) armBlockClick()
+      clearDragVisuals(deck)
+      touchState.current = null
+    }
+
+    deck.addEventListener('touchstart', onTouchStart, { passive: true })
+    deck.addEventListener('touchmove', onTouchMove, { passive: false })
+    deck.addEventListener('touchend', onTouchEnd, { passive: true })
+    deck.addEventListener('touchcancel', onTouchCancel, { passive: true })
+    return () => {
+      deck.removeEventListener('touchstart', onTouchStart)
+      deck.removeEventListener('touchmove', onTouchMove)
+      deck.removeEventListener('touchend', onTouchEnd)
+      deck.removeEventListener('touchcancel', onTouchCancel)
     }
   }, [])
 
@@ -345,14 +581,15 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
       if (event.target?.closest?.('.blib-hit')) {
         deckRef.current?.focus({ preventScroll: true })
       }
-      goRef.current?.(event.key === 'ArrowLeft' ? -1 : 1)
+      latestRef.current.stepBy(event.key === 'ArrowLeft' ? -1 : 1)
     }
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [count, blocked])
 
   function handlePointerDown(event) {
-    if (pointer.current) return
+    if (event.pointerType === 'touch' && hasNativeTouchEvents()) return
+    if (pointer.current || touchState.current) return
     clearTimeout(blockClickTimer.current)
     blockClick.current = false
     if (!event.isPrimary || event.button !== 0 || count < 2) return
@@ -371,7 +608,7 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
     if (!start || event.pointerId !== start.id) return
     const deck = deckRef.current
     if (start.type === 'mouse' && event.buttons === 0) {
-      if (start.locked === 'x') armBlockClick()
+      if (start.locked) armBlockClick()
       releasePointer(deck, start)
       return
     }
@@ -379,16 +616,10 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
     const dy = event.clientY - start.y
     if (start.locked === 'y') return
     if (!start.locked) {
-      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
-      if (start.type !== 'mouse' && Math.abs(dy) > Math.abs(dx) * 1.1) {
-        start.locked = 'y'
-        return
-      }
-      if (start.type === 'mouse' && Math.abs(dy) > Math.abs(dx) * 1.4 && Math.abs(dx) < 10) {
-        return
-      }
-      if (Math.abs(dx) < 6) return
-      start.locked = 'x'
+      const axis = decideDeckGestureAxis(dx, dy, { pointerType: start.type })
+      if (!axis) return
+      start.locked = axis
+      if (axis === 'y') return
       blockClick.current = true
       if (start.type !== 'touch') {
         try {
@@ -399,17 +630,13 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
         }
       }
     }
-    if (!deck) return
-    deck.dataset.dragging = 'true'
-    const limit = Math.min(deck.clientWidth * .68, 300)
-    const edge = atEdge(dx)
-    deck.style.setProperty('--drag', Math.max(-limit, Math.min(limit, dx * (edge ? .16 : .86))) + 'px')
+    applyDragVisuals(deck, dx, atEdge(dx))
   }
 
   function handlePointerCancel(event) {
     const start = pointer.current
     if (!start || (event?.pointerId != null && event.pointerId !== start.id)) return
-    if (start.locked === 'x') armBlockClick()
+    if (start.locked) armBlockClick()
     releasePointer(deckRef.current, start)
   }
 
@@ -421,15 +648,21 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   function handlePointerUp(event) {
     const start = pointer.current
     if (!start || event.pointerId !== start.id) return
-    const wasDraggingX = start.locked === 'x'
+    const locked = start.locked
     const dx = event.clientX - start.x
-    const dy = event.clientY - start.y
-    releasePointer(deckRef.current, start)
-    if (wasDraggingX) armBlockClick()
-    if (!wasDraggingX) return
-    if (Math.abs(dx) < 38 || Math.abs(dx) < Math.abs(dy) * 1.2) return
-    if (atEdge(dx)) return
-    go(dx < 0 ? 1 : -1)
+    const deck = deckRef.current
+    if (locked === 'x') {
+      armBlockClick()
+      if (shouldCommitDeckSwipe(dx, { locked: 'x', atEdge: atEdge(dx) })) {
+        releasePointer(deck, start, { clearVisuals: false })
+        stepBy(dx < 0 ? 1 : -1, { fromDrag: true })
+        return
+      }
+      releasePointer(deck, start)
+      return
+    }
+    releasePointer(deck, start)
+    if (locked === 'y') armBlockClick()
   }
 
   function handleClickCapture(event) {
@@ -456,11 +689,11 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
         onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel} onLostPointerCapture={handleLostPointerCapture}
         onClickCapture={handleClickCapture}>
-        {cards.map((card, index) => {
-          const offset = cardOffset(index, previewIndex, count)
-          if (Math.abs(offset) > 1) return null
-          return <Ticket key={card.id} view={view} card={card} tone={index} offset={offset}
-            onPick={() => onPreviewIndex(index)}/>
+        {slots.map(({ slot, cardIndex, offset, stage }) => {
+          const card = cards[cardIndex]
+          if (!card) return null
+          return <Ticket key={slot} view={view} card={card} tone={cardIndex} offset={offset} stage={stage}
+            onPick={() => pickIndex(cardIndex, offset)}/>
         })}
       </div>
       <div aria-live="polite" className="blib-caption">
@@ -468,13 +701,13 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
         {activeCard.tip && <p data-testid="blib-card-tip"><MessageSquareText size={17}/>{activeCard.tip}</p>}
       </div>
       {count > 1 ? <div className="blib-pager">
-        <button type="button" className="blib-nav-arrow" aria-label="上一张卡片" disabled={count === 2 && !previewIndex} onClick={() => go(-1)}><ArrowLeft size={21}/></button>
+        <button type="button" className="blib-nav-arrow" aria-label="上一张卡片" disabled={count === 2 && !previewIndex} onClick={() => stepBy(-1)}><ArrowLeft size={21}/></button>
         <div data-testid="blib-pill-strip" role="group" aria-label="切换预览">
           {cards.map((card, i) => <button key={card.id} type="button" aria-pressed={i === previewIndex}
-            data-index={i} aria-label={card.title} onClick={() => onPreviewIndex(i)}><span/></button>)}
+            data-index={i} aria-label={card.title} onClick={() => pickIndex(i)}><span/></button>)}
         </div>
         <span className="blib-pager-count" aria-hidden="true" data-testid="blib-pager-count">{previewIndex + 1}/{count}</span>
-        <button type="button" className="blib-nav-arrow" aria-label="下一张卡片" disabled={count === 2 && previewIndex === 1} onClick={() => go(1)}><ArrowRight size={21}/></button>
+        <button type="button" className="blib-nav-arrow" aria-label="下一张卡片" disabled={count === 2 && previewIndex === 1} onClick={() => stepBy(1)}><ArrowRight size={21}/></button>
       </div> : <p className="blib-single-note" data-testid="blib-single-note">当前仅 1 项推荐 · 点球卡可回放</p>}
     </div>
     <Primary testId="blib-confirm-btn" onClick={() => onConfirmCard(activeCard)}>

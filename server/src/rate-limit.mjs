@@ -1,5 +1,11 @@
+export const DEFAULT_SIGNUP_IP_WINDOW_SECONDS = 15 * 60
+export const DEFAULT_SIGNUP_IP_MAX = 30
+export const DEFAULT_SIGNUP_GLOBAL_WINDOW_SECONDS = 15 * 60
+export const DEFAULT_SIGNUP_GLOBAL_MAX = 180
+
 export const DEFAULT_RATE_LIMITS = {
-  signUp: { windowMs: 15 * 60 * 1000, max: 10 },
+  signUp: { windowMs: DEFAULT_SIGNUP_IP_WINDOW_SECONDS * 1000, max: DEFAULT_SIGNUP_IP_MAX },
+  signUpGlobal: { windowMs: DEFAULT_SIGNUP_GLOBAL_WINDOW_SECONDS * 1000, max: DEFAULT_SIGNUP_GLOBAL_MAX },
   inviteInvalidIp: { windowMs: 15 * 60 * 1000, max: 5 },
   inviteInvalidIpDaily: { windowMs: 24 * 60 * 60 * 1000, max: 15 },
   inviteInvalidGlobal: { windowMs: 15 * 60 * 1000, max: 40 },
