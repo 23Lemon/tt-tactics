@@ -3621,7 +3621,8 @@
     min-width: 40px;
     width: 40px;
   }
-  .rally-app[data-editor] .editor-why button svg {
+  /* Only the trigger loses its icon. The dialog close control is icon-only. */
+  .rally-app[data-editor] .editor-why > button > svg {
     display: none;
   }
   .rally-app[data-editor] .editor-won .editor-done summary {
