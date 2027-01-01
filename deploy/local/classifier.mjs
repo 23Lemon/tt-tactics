@@ -8,7 +8,10 @@
  * - Local deploy tooling (`deploy/local/**`, `deploy/scripts/tt-deploy`, `deploy/test/**`) is classified as
  *   `tooling` so introducing or updating the tool itself does NOT false-positive as a runtime config change.
  * - Runtime config/infra files (`deploy/docker-compose.yml`, `deploy/caddy/**`, `deploy/env/**`,
- *   `deploy/systemd/**`, `deploy/scripts/backup-cron.sh`, `deploy/scripts/switch-web-release.sh`) STOP deploy.
+ *   `deploy/systemd/**`, `deploy/scripts/backup-cron.sh`, `deploy/scripts/switch-web-release.sh`) STOP deploy
+ *   by default. Only explicitly verified known-compatible diff entries (exact path, regular file mode
+ *   100644 -> 100644, status M, and exact old/new blob hashes) may bypass CONFIG_CHANGED; missing or
+ *   failed evidence always fails closed.
  * - Database migrations (`server/drizzle/**`) trigger backend AND require separate explicit migration approval.
  * - Any unrecognized path is classified as `unknown` and conservatively STOPS deploy.
  */
@@ -218,6 +221,89 @@ export function groupClassifiedFiles(filePaths) {
   return groups
 }
 
+export const KNOWN_COMPATIBLE_CONFIG_CHANGES = Object.freeze([
+  Object.freeze({
+    id: "server-env-example-signup-rate-limit-defaults-pr78",
+    path: "deploy/env/server.env.example",
+    status: "M",
+    oldMode: "100644",
+    newMode: "100644",
+    oldBlob: "34328000e9100c383513442755793c4188c9189b",
+    newBlob: "94e29737a0928cf3509e5b5eb0be80a204ccb090",
+    description:
+      "PR #78 在 deploy/env/server.env.example 中仅新增 4 个带服务端默认值的可选注册限流示例项",
+  }),
+])
+
+export function matchKnownCompatibleConfigChange(entry, { allowReverse = false } = {}) {
+  if (!entry || typeof entry !== "object") return null
+  if (
+    typeof entry.path !== "string" ||
+    typeof entry.status !== "string" ||
+    typeof entry.oldMode !== "string" ||
+    typeof entry.newMode !== "string" ||
+    typeof entry.oldBlob !== "string" ||
+    typeof entry.newBlob !== "string"
+  ) {
+    return null
+  }
+  if (!/^[a-f0-9]{40}$/i.test(entry.oldBlob) || !/^[a-f0-9]{40}$/i.test(entry.newBlob)) {
+    return null
+  }
+  const oldBlob = entry.oldBlob.toLowerCase()
+  const newBlob = entry.newBlob.toLowerCase()
+
+  for (const rule of KNOWN_COMPATIBLE_CONFIG_CHANGES) {
+    if (
+      entry.path !== rule.path ||
+      entry.status !== rule.status ||
+      entry.oldMode !== rule.oldMode ||
+      entry.newMode !== rule.newMode
+    ) {
+      continue
+    }
+    if (oldBlob === rule.oldBlob && newBlob === rule.newBlob) {
+      return rule
+    }
+    if (allowReverse && oldBlob === rule.newBlob && newBlob === rule.oldBlob) {
+      return rule
+    }
+  }
+  return null
+}
+
+function partitionConfigFiles(configFiles, diffEntries, { allowReverse = false } = {}) {
+  const files = Array.isArray(configFiles) ? configFiles : []
+  if (files.length === 0) {
+    return { blocking: [], compatible: [] }
+  }
+  if (!Array.isArray(diffEntries) || diffEntries.length === 0) {
+    return { blocking: [...files].sort(), compatible: [] }
+  }
+
+  const entriesByPath = new Map()
+  for (const entry of diffEntries) {
+    if (!entry || typeof entry !== "object" || typeof entry.path !== "string") continue
+    const list = entriesByPath.get(entry.path)
+    if (list) list.push(entry)
+    else entriesByPath.set(entry.path, [entry])
+  }
+
+  const blocking = []
+  const compatible = []
+  for (const filePath of files) {
+    const matched = entriesByPath.get(filePath) || []
+    if (matched.length === 1 && matchKnownCompatibleConfigChange(matched[0], { allowReverse })) {
+      compatible.push(filePath)
+    } else {
+      blocking.push(filePath)
+    }
+  }
+  blocking.sort()
+  compatible.sort()
+  return { blocking, compatible }
+}
+
 export function planDeploy({
   targetFullSha,
   targetShortSha,
@@ -225,6 +311,8 @@ export function planDeploy({
   currentBackendFullSha,
   webDiffFiles = [],
   backendDiffFiles = [],
+  webDiffEntries = null,
+  backendDiffEntries = null,
   webCommits = [],
   backendCommits = [],
 }) {
@@ -234,7 +322,23 @@ export function planDeploy({
   const webGroups = groupClassifiedFiles(sameWebSha ? [] : webDiffFiles)
   const backendGroups = groupClassifiedFiles(sameBackendSha ? [] : backendDiffFiles)
 
+  const webConfigPartition = partitionConfigFiles(webGroups.config, sameWebSha ? [] : webDiffEntries, {
+    allowReverse: false,
+  })
+  const backendConfigPartition = partitionConfigFiles(backendGroups.config, sameBackendSha ? [] : backendDiffEntries, {
+    allowReverse: false,
+  })
+  webGroups.config = webConfigPartition.blocking
+  webGroups.compatible_config = webConfigPartition.compatible
+  backendGroups.config = backendConfigPartition.blocking
+  backendGroups.compatible_config = backendConfigPartition.compatible
+
   const allConfigFiles = Array.from(new Set([...webGroups.config, ...backendGroups.config])).sort()
+  const compatibleConfigFiles = Array.from(
+    new Set([...webGroups.compatible_config, ...backendGroups.compatible_config]),
+  )
+    .filter((f) => !allConfigFiles.includes(f))
+    .sort()
   const allUnknownFiles = Array.from(new Set([...webGroups.unknown, ...backendGroups.unknown])).sort()
   const migrationFiles = [...backendGroups.migration]
 
@@ -299,8 +403,10 @@ export function planDeploy({
       ...backendGroups.tooling,
       ...webGroups.other_targets,
       ...backendGroups.other_targets,
+      ...compatibleConfigFiles,
     ])
     const onlyDocs =
+      compatibleConfigFiles.length === 0 &&
       nonDeployFiles.size > 0 &&
       [...nonDeployFiles].every((f) => classifyPath(f) === CATEGORIES.DOCS)
     skipReason = onlyDocs ? "docs_only" : "no_runtime_changes"
@@ -324,6 +430,7 @@ export function planDeploy({
     components,
     requiresMigrationApproval,
     migrationFiles,
+    compatibleConfigFiles,
     blockingReasons,
     webGroups,
     backendGroups,
@@ -336,18 +443,23 @@ export function checkRollbackCompatibility({
   currentWebFullSha = null,
   targetWebFullSha = null,
   webDiffFilesBetween = [],
+  webDiffEntriesBetween = null,
   currentBackendFullSha = null,
   targetBackendFullSha = null,
   backendDiffFilesBetween = [],
+  backendDiffEntriesBetween = null,
   rollbackWeb = false,
   rollbackBackend = false,
 }) {
+  const compatibleConfigFiles = new Set()
+
   if (rollbackBackend) {
     if (!currentBackendFullSha || !targetBackendFullSha) {
       return {
         compatible: false,
         reason: "无法解析当前或目标后端提交，禁止执行不确定的回退。",
         blockingFiles: [],
+        compatibleConfigFiles: [],
       }
     }
     if (currentBackendFullSha !== targetBackendFullSha) {
@@ -357,20 +469,27 @@ export function checkRollbackCompatibility({
           compatible: false,
           reason: `后端回退区间包含数据库迁移文件（${groups.migration.join(", ")}），本工具仅允许数据库向后兼容的应用层回退，禁止跨迁移回退；如需回退主库请按 deploy/RELEASE-CHECKLIST.md 场景 B 人工操作并保留撤销账本。`,
           blockingFiles: groups.migration,
+          compatibleConfigFiles: [],
         }
       }
-      if (groups.config.length > 0) {
+      const backendConfigPartition = partitionConfigFiles(groups.config, backendDiffEntriesBetween, {
+        allowReverse: true,
+      })
+      if (backendConfigPartition.blocking.length > 0) {
         return {
           compatible: false,
-          reason: `后端回退区间包含运行时配置/编排变更（${groups.config.join(", ")}），禁止自动跨配置回退，请人工核对。`,
-          blockingFiles: groups.config,
+          reason: `后端回退区间包含运行时配置/编排变更（${backendConfigPartition.blocking.join(", ")}），禁止自动跨配置回退，请人工核对。`,
+          blockingFiles: backendConfigPartition.blocking,
+          compatibleConfigFiles: [],
         }
       }
+      for (const f of backendConfigPartition.compatible) compatibleConfigFiles.add(f)
       if (groups.unknown.length > 0) {
         return {
           compatible: false,
           reason: `后端回退区间包含未分类路径（${groups.unknown.join(", ")}），按保守策略禁止自动回退。`,
           blockingFiles: groups.unknown,
+          compatibleConfigFiles: [],
         }
       }
     }
@@ -382,22 +501,29 @@ export function checkRollbackCompatibility({
         compatible: false,
         reason: "无法解析当前或目标前端提交，禁止执行不确定的回退。",
         blockingFiles: [],
+        compatibleConfigFiles: [],
       }
     }
     if (currentWebFullSha !== targetWebFullSha) {
       const webGroups = groupClassifiedFiles(webDiffFilesBetween)
-      if (webGroups.config.length > 0) {
+      const webConfigPartition = partitionConfigFiles(webGroups.config, webDiffEntriesBetween, {
+        allowReverse: true,
+      })
+      if (webConfigPartition.blocking.length > 0) {
         return {
           compatible: false,
-          reason: `前端回退区间包含运行时配置/编排变更（${webGroups.config.join(", ")}），禁止自动跨配置回退，请人工核对。`,
-          blockingFiles: webGroups.config,
+          reason: `前端回退区间包含运行时配置/编排变更（${webConfigPartition.blocking.join(", ")}），禁止自动跨配置回退，请人工核对。`,
+          blockingFiles: webConfigPartition.blocking,
+          compatibleConfigFiles: [],
         }
       }
+      for (const f of webConfigPartition.compatible) compatibleConfigFiles.add(f)
       if (webGroups.unknown.length > 0) {
         return {
           compatible: false,
           reason: `前端回退区间包含未分类路径（${webGroups.unknown.join(", ")}），按保守策略禁止自动回退。`,
           blockingFiles: webGroups.unknown,
+          compatibleConfigFiles: [],
         }
       }
     }
@@ -407,5 +533,6 @@ export function checkRollbackCompatibility({
     compatible: true,
     reason: null,
     blockingFiles: [],
+    compatibleConfigFiles: [...compatibleConfigFiles].sort(),
   }
 }

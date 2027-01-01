@@ -57,6 +57,57 @@ export function diffFilesInCache(gitCacheDir, fromSha, toSha) {
     .filter(Boolean)
 }
 
+export function parseRawDiffZ(rawOutput) {
+  const text = String(rawOutput ?? "")
+  if (!text) return []
+  if (!text.endsWith("\0")) {
+    throw new Error("git diff --raw -z 输出缺少终止空字节。")
+  }
+  const tokens = text.slice(0, -1).split("\0")
+  if (tokens.length % 2 !== 0) {
+    throw new Error("git diff --raw -z 输出字段不成对。")
+  }
+  const entries = []
+  for (let i = 0; i < tokens.length; i += 2) {
+    const meta = tokens[i]
+    const filePath = tokens[i + 1]
+    const match = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([A-Z])$/.exec(meta)
+    if (!match || !filePath) {
+      throw new Error(`无法解析 git diff --raw 条目：${meta}`)
+    }
+    entries.push({
+      path: filePath,
+      oldMode: match[1],
+      newMode: match[2],
+      oldBlob: match[3].toLowerCase(),
+      newBlob: match[4].toLowerCase(),
+      status: match[5],
+    })
+  }
+  return entries
+}
+
+export function diffFileEntriesInCache(gitCacheDir, fromSha, toSha, paths = null) {
+  const from = String(fromSha || "").trim()
+  const to = String(toSha || "").trim()
+  if (!/^[a-f0-9]{40}$/i.test(from) || !/^[a-f0-9]{40}$/i.test(to)) {
+    throw new Error("无法核验差异取证所需的完整提交 SHA。")
+  }
+  if (from.toLowerCase() === to.toLowerCase()) return []
+  const args = ["diff", "--raw", "--no-abbrev", "--no-renames", "-z", from, to]
+  if (Array.isArray(paths) && paths.length > 0) {
+    args.push("--")
+    for (const p of paths) {
+      if (typeof p !== "string" || !p || p.includes("\0")) {
+        throw new Error("差异取证路径无效。")
+      }
+      args.push(p)
+    }
+  }
+  const out = runGit(args, { cwd: gitCacheDir })
+  return parseRawDiffZ(out)
+}
+
 export function listCommitsInCache(gitCacheDir, fromSha, toSha) {
   if (!fromSha || !toSha || fromSha === toSha) return []
   // Check ancestry: if toSha is not a descendant of fromSha (e.g., rollback or diverged), list symmetric range carefully.
