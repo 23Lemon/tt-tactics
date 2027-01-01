@@ -95,7 +95,7 @@ tt-deploy help
    - `server/drizzle/**` → 触发后端，且要求**单独输入 `APPROVE MIGRATION`** 批准实际写库迁移。
    - `*.md`、`docs/**`、测试文件、CI 工作流、Pages/Site 专属文件 → **跳过发布**。
    - `deploy/local/**`、`deploy/scripts/tt-deploy`、`deploy/test/**` → 归类为本机部署工具，**不会误报运行时配置变更**。
-   - `deploy/docker-compose.yml`、`deploy/caddy/**`、`deploy/env/**`、`deploy/systemd/**`、`deploy/scripts/backup-cron.sh`、`deploy/scripts/switch-web-release.sh` → **阻断发布**，需人工先核对服务器配置。
+   - `deploy/docker-compose.yml`、`deploy/caddy/**`、`deploy/env/**`、`deploy/systemd/**`、`deploy/scripts/backup-cron.sh`、`deploy/scripts/switch-web-release.sh` → 默认**阻断发布与回退**（不泛忽略模板），需人工先核对服务器配置。仅在精确核验路径、普通文件模式（`100644 -> 100644`、`M`）及新旧 Git blob（`3432800` → `94e2973`）完全一致时，放行 `deploy/env/server.env.example` 这次已知兼容差异（PR #78 新增 4 个带服务端默认值的可选注册限流示例项）；取证失败、其他示例改动或任何真实配置变更仍保持阻断。
    - 其他未识别路径 → 按**保守策略阻断发布**。
 4. **成对回退与回退后重发**：
    - 默认 `tt-deploy rollback` 仅从**远端可信部署历史**中匹配与当前线上状态一致的同一条成功（或已核实部分失败）记录，提取成对 `previousWebReleaseId` / `previousBackendSha`（例如刚发纯前端时仅回退前端，不会误撤上一次后端）；显式回退同样校验配置/迁移兼容。

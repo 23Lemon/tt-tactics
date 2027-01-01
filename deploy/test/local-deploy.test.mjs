@@ -6,7 +6,14 @@ import path from "node:path"
 import { PassThrough } from "node:stream"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { CATEGORIES, checkRollbackCompatibility, classifyPath, planDeploy } from "../local/classifier.mjs"
+import {
+  CATEGORIES,
+  KNOWN_COMPATIBLE_CONFIG_CHANGES,
+  checkRollbackCompatibility,
+  classifyPath,
+  matchKnownCompatibleConfigChange,
+  planDeploy,
+} from "../local/classifier.mjs"
 import { runCli } from "../local/cli.mjs"
 import {
   loadDeployConfig,
@@ -16,7 +23,13 @@ import {
   OFFICIAL_WORKFLOW_FILE,
 } from "../local/config.mjs"
 import { findPairedRollbackTarget, readLocalHistory, sanitizeErrorSummary } from "../local/history.mjs"
-import { diffFilesInCache, ensureOfficialGitCache } from "../local/git-ci.mjs"
+import {
+  diffFileEntriesInCache,
+  diffFilesInCache,
+  ensureOfficialGitCache,
+  parseRawDiffZ,
+  resolveCommitInCache,
+} from "../local/git-ci.mjs"
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)))
 const REAL_SWITCH_SCRIPT = path.join(REPO_ROOT, "deploy", "scripts", "switch-web-release.sh")
@@ -404,8 +417,9 @@ function seedRemoteInitialRelease(fakeServer, repo, initialSha) {
   fs.mkdirSync(appDir, { recursive: true })
   const tarBuf = execFileSync("git", ["archive", "--format=tar", initialSha, "deploy", "server", "lib"], {
     cwd: repo.bareDir,
+    maxBuffer: 50 * 1024 * 1024,
   })
-  execFileSync("tar", ["-xf", "-", "-C", appDir], { input: tarBuf })
+  execFileSync("tar", ["-xf", "-", "-C", appDir], { input: tarBuf, maxBuffer: 50 * 1024 * 1024 })
 
   const stageDir = path.join(fakeServer.remoteRoot, "_seed_web")
   fs.mkdirSync(path.join(stageDir, "web-assets"), { recursive: true })
@@ -1005,4 +1019,568 @@ test("macOS .command launcher: valid bash syntax and works with spaces in path",
   const content = fs.readFileSync(REAL_COMMAND_LAUNCHER, "utf8")
   assert.match(content, /SCRIPT_DIR="\$\(cd -- "\$\(dirname -- "\$0"\)" && pwd\)"/)
   assert.doesNotMatch(content, /23Lemon@|root@|\b\d{1,3}(?:\.\d{1,3}){3}\b/)
+})
+
+// ==================== KNOWN-COMPATIBLE server.env.example ALLOWLIST & REAL-RANGE VERIFICATION ====================
+
+const REAL_OLD_COMMIT = "e67355cc7d63a49771d752253ec0fdc83d6d9c9b"
+const REAL_NEW_COMMIT = "9d8378532ac9db5398218373990e7a0be8023dfa"
+const KNOWN_ENV_EXAMPLE_RULE = KNOWN_COMPATIBLE_CONFIG_CHANGES[0]
+
+function makeKnownEnvEntry(overrides = {}) {
+  return {
+    path: KNOWN_ENV_EXAMPLE_RULE.path,
+    status: KNOWN_ENV_EXAMPLE_RULE.status,
+    oldMode: KNOWN_ENV_EXAMPLE_RULE.oldMode,
+    newMode: KNOWN_ENV_EXAMPLE_RULE.newMode,
+    oldBlob: KNOWN_ENV_EXAMPLE_RULE.oldBlob,
+    newBlob: KNOWN_ENV_EXAMPLE_RULE.newBlob,
+    ...overrides,
+  }
+}
+
+test("parseRawDiffZ & diffFileEntriesInCache: parse valid entries strictly and fail closed on malformed or invalid input", () => {
+  const validRaw = `:100644 100644 ${KNOWN_ENV_EXAMPLE_RULE.oldBlob} ${KNOWN_ENV_EXAMPLE_RULE.newBlob} M\0deploy/env/server.env.example\0`
+  assert.deepEqual(parseRawDiffZ(validRaw), [makeKnownEnvEntry()])
+  assert.deepEqual(parseRawDiffZ(""), [])
+
+  // Malformed outputs must throw (fail closed)
+  assert.throws(() => parseRawDiffZ(validRaw.slice(0, -1)), /终止空字节/)
+  assert.throws(() => parseRawDiffZ(":100644 100644 " + KNOWN_ENV_EXAMPLE_RULE.oldBlob + " " + KNOWN_ENV_EXAMPLE_RULE.newBlob + " M\0"), /不成对/)
+  assert.throws(
+    () =>
+      parseRawDiffZ(
+        `:100644 100644 ${KNOWN_ENV_EXAMPLE_RULE.oldBlob} ${KNOWN_ENV_EXAMPLE_RULE.newBlob} R100\0deploy/env/server.env.example\0`,
+      ),
+    /无法解析/,
+  )
+  assert.throws(() => parseRawDiffZ(`:100644 100644 deadbeef deadbeef M\0deploy/env/server.env.example\0`), /无法解析/)
+  assert.throws(() => diffFileEntriesInCache("/nonexistent", "short", REAL_NEW_COMMIT), /完整提交 SHA/)
+  assert.throws(() => diffFileEntriesInCache("/nonexistent", REAL_OLD_COMMIT, REAL_NEW_COMMIT))
+})
+
+test("known-compatible server.env.example exemption: exact positive match, separated baselines, and strict negative rejections", () => {
+  // classifyPath still treats deploy/env/server.env.example as CONFIG (no generic template ignore!)
+  assert.equal(classifyPath("deploy/env/server.env.example"), CATEGORIES.CONFIG)
+  assert.ok(matchKnownCompatibleConfigChange(makeKnownEnvEntry()))
+  assert.equal(
+    matchKnownCompatibleConfigChange(
+      makeKnownEnvEntry({ oldBlob: KNOWN_ENV_EXAMPLE_RULE.newBlob, newBlob: KNOWN_ENV_EXAMPLE_RULE.oldBlob }),
+      { allowReverse: false },
+    ),
+    null,
+  )
+  assert.ok(
+    matchKnownCompatibleConfigChange(
+      makeKnownEnvEntry({ oldBlob: KNOWN_ENV_EXAMPLE_RULE.newBlob, newBlob: KNOWN_ENV_EXAMPLE_RULE.oldBlob }),
+      { allowReverse: true },
+    ),
+  )
+
+  const baseInput = {
+    targetFullSha: "c".repeat(40),
+    targetShortSha: "ccccccc",
+    currentWebFullSha: "a".repeat(40),
+    currentBackendFullSha: "a".repeat(40),
+    webDiffFiles: ["web/src/web-app.jsx", "deploy/env/server.env.example"],
+    backendDiffFiles: ["server/src/config.mjs", "deploy/env/server.env.example"],
+  }
+
+  // Positive: verified exact entry allows deploy
+  const allowed = planDeploy({
+    ...baseInput,
+    webDiffEntries: [makeKnownEnvEntry()],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(allowed.action, "deploy")
+  assert.deepEqual(allowed.components, ["backend", "web"])
+  assert.deepEqual(allowed.compatibleConfigFiles, ["deploy/env/server.env.example"])
+  assert.equal(allowed.blockingReasons.length, 0)
+
+  // Positive: compatible server.env.example + docs only -> skip as no_runtime_changes (not falsely docs_only)
+  const skipNoRuntime = planDeploy({
+    ...baseInput,
+    webDiffFiles: ["README.md", "deploy/env/server.env.example"],
+    backendDiffFiles: ["README.md", "deploy/env/server.env.example"],
+    webDiffEntries: [makeKnownEnvEntry()],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(skipNoRuntime.action, "skip")
+  assert.equal(skipNoRuntime.skipReason, "no_runtime_changes")
+  assert.deepEqual(skipNoRuntime.compatibleConfigFiles, ["deploy/env/server.env.example"])
+
+  // Positive: separated baselines (web already at target, backend behind with compatible diff -> backend-only)
+  const backendOnly = planDeploy({
+    ...baseInput,
+    currentWebFullSha: baseInput.targetFullSha,
+    webDiffFiles: [],
+    webDiffEntries: [],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(backendOnly.action, "deploy")
+  assert.deepEqual(backendOnly.components, ["backend"])
+  assert.deepEqual(backendOnly.compatibleConfigFiles, ["deploy/env/server.env.example"])
+
+  // Positive: separated baselines (backend already at target, web behind with compatible diff -> web-only)
+  const webOnly = planDeploy({
+    ...baseInput,
+    currentBackendFullSha: baseInput.targetFullSha,
+    backendDiffFiles: [],
+    backendDiffEntries: [],
+    webDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(webOnly.action, "deploy")
+  assert.deepEqual(webOnly.components, ["web"])
+  assert.deepEqual(webOnly.compatibleConfigFiles, ["deploy/env/server.env.example"])
+
+  // Negative: separated baselines where backend is compatible but web crosses an older unknown blob -> MUST BLOCK!
+  const separatedBlocked = planDeploy({
+    ...baseInput,
+    currentWebFullSha: "0".repeat(40),
+    webDiffEntries: [makeKnownEnvEntry({ oldBlob: "a10d08ee33a785afb99f471eca51e8242b4ac727" })],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(separatedBlocked.action, "blocked")
+  assert.equal(separatedBlocked.blockingReasons[0].code, "CONFIG_CHANGED")
+  assert.deepEqual(separatedBlocked.compatibleConfigFiles, [])
+
+  // Negative: missing / empty / failed evidence MUST block with CONFIG_CHANGED
+  for (const badEntries of [undefined, null, []]) {
+    const blocked = planDeploy({ ...baseInput, webDiffEntries: badEntries, backendDiffEntries: badEntries })
+    assert.equal(blocked.action, "blocked")
+    assert.equal(blocked.blockingReasons[0].code, "CONFIG_CHANGED")
+  }
+
+  // Negative: wrong blob, wrong mode, symlink/typechange, non-M status, reverse deploy, duplicate entries, wrong path
+  const negativeEntries = [
+    [makeKnownEnvEntry({ newBlob: "f".repeat(40) })],
+    [makeKnownEnvEntry({ oldBlob: "a10d08ee33a785afb99f471eca51e8242b4ac727" })],
+    [makeKnownEnvEntry({ newMode: "100755" })],
+    [makeKnownEnvEntry({ oldMode: "100755" })],
+    [makeKnownEnvEntry({ newMode: "120000", status: "T" })],
+    [makeKnownEnvEntry({ status: "A", oldMode: "000000", oldBlob: "0".repeat(40) })],
+    [makeKnownEnvEntry({ status: "D", newMode: "000000", newBlob: "0".repeat(40) })],
+    [makeKnownEnvEntry({ oldBlob: KNOWN_ENV_EXAMPLE_RULE.newBlob, newBlob: KNOWN_ENV_EXAMPLE_RULE.oldBlob })],
+    [makeKnownEnvEntry(), makeKnownEnvEntry({ newBlob: "f".repeat(40) })],
+    [makeKnownEnvEntry({ path: "deploy/env/other.env.example" })],
+  ]
+  for (const entries of negativeEntries) {
+    const blocked = planDeploy({ ...baseInput, webDiffEntries: entries, backendDiffEntries: entries })
+    assert.equal(blocked.action, "blocked")
+    assert.equal(blocked.blockingReasons[0].code, "CONFIG_CHANGED")
+  }
+
+  // Negative: other real config or other env example alongside compatible change MUST still block
+  for (const extraConfig of [
+    "deploy/docker-compose.yml",
+    "deploy/caddy/Caddyfile.production.template",
+    "deploy/env/other.env.example",
+    "deploy/scripts/backup-cron.sh",
+  ]) {
+    const blocked = planDeploy({
+      ...baseInput,
+      backendDiffFiles: [...baseInput.backendDiffFiles, extraConfig],
+      webDiffEntries: [makeKnownEnvEntry()],
+      backendDiffEntries: [makeKnownEnvEntry()],
+    })
+    assert.equal(blocked.action, "blocked")
+    assert.equal(blocked.blockingReasons[0].code, "CONFIG_CHANGED")
+    assert.deepEqual(blocked.blockingReasons[0].files, [extraConfig])
+  }
+
+  // Other gates preserved: migration approval & unknown-file blocking
+  const withMigration = planDeploy({
+    ...baseInput,
+    backendDiffFiles: [...baseInput.backendDiffFiles, "server/drizzle/0006_new.sql"],
+    webDiffEntries: [makeKnownEnvEntry()],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(withMigration.action, "deploy")
+  assert.equal(withMigration.requiresMigrationApproval, true)
+
+  const withUnknown = planDeploy({
+    ...baseInput,
+    webDiffFiles: [...baseInput.webDiffFiles, "mystery/file.js"],
+    webDiffEntries: [makeKnownEnvEntry()],
+    backendDiffEntries: [makeKnownEnvEntry()],
+  })
+  assert.equal(withUnknown.action, "blocked")
+  assert.equal(withUnknown.blockingReasons[0].code, "UNKNOWN_FILES")
+
+  // Rollback compatibility: positive (both directions) & negative (missing evidence / wrong mode / real config / migration)
+  const rbForward = checkRollbackCompatibility({
+    currentWebFullSha: "c".repeat(40),
+    targetWebFullSha: "a".repeat(40),
+    webDiffFilesBetween: ["web/src/web-app.jsx", "deploy/env/server.env.example"],
+    webDiffEntriesBetween: [makeKnownEnvEntry()],
+    currentBackendFullSha: "c".repeat(40),
+    targetBackendFullSha: "a".repeat(40),
+    backendDiffFilesBetween: ["server/src/config.mjs", "deploy/env/server.env.example"],
+    backendDiffEntriesBetween: [makeKnownEnvEntry()],
+    rollbackWeb: true,
+    rollbackBackend: true,
+  })
+  assert.equal(rbForward.compatible, true)
+  assert.deepEqual(rbForward.compatibleConfigFiles, ["deploy/env/server.env.example"])
+
+  const rbReverse = checkRollbackCompatibility({
+    currentWebFullSha: "a".repeat(40),
+    targetWebFullSha: "c".repeat(40),
+    webDiffFilesBetween: ["web/src/web-app.jsx", "deploy/env/server.env.example"],
+    webDiffEntriesBetween: [
+      makeKnownEnvEntry({ oldBlob: KNOWN_ENV_EXAMPLE_RULE.newBlob, newBlob: KNOWN_ENV_EXAMPLE_RULE.oldBlob }),
+    ],
+    rollbackWeb: true,
+    rollbackBackend: false,
+  })
+  assert.equal(rbReverse.compatible, true)
+
+  const rbNoEvidence = checkRollbackCompatibility({
+    currentWebFullSha: "c".repeat(40),
+    targetWebFullSha: "a".repeat(40),
+    webDiffFilesBetween: ["web/src/web-app.jsx", "deploy/env/server.env.example"],
+    rollbackWeb: true,
+    rollbackBackend: false,
+  })
+  assert.equal(rbNoEvidence.compatible, false)
+  assert.match(rbNoEvidence.reason, /运行时配置/)
+
+  const rbBadMode = checkRollbackCompatibility({
+    currentBackendFullSha: "c".repeat(40),
+    targetBackendFullSha: "a".repeat(40),
+    backendDiffFilesBetween: ["server/src/config.mjs", "deploy/env/server.env.example"],
+    backendDiffEntriesBetween: [makeKnownEnvEntry({ newMode: "100755" })],
+    rollbackWeb: false,
+    rollbackBackend: true,
+  })
+  assert.equal(rbBadMode.compatible, false)
+
+  const rbWithMigration = checkRollbackCompatibility({
+    currentBackendFullSha: "c".repeat(40),
+    targetBackendFullSha: "a".repeat(40),
+    backendDiffFilesBetween: ["server/drizzle/0006_new.sql", "deploy/env/server.env.example"],
+    backendDiffEntriesBetween: [makeKnownEnvEntry()],
+    rollbackWeb: false,
+    rollbackBackend: true,
+  })
+  assert.equal(rbWithMigration.compatible, false)
+  assert.match(rbWithMigration.reason, /数据库迁移/)
+})
+
+test("real-range offline E2E (e67355c -> 9d83785): preview, separated baselines, deploy, paired rollback, redeploy, and fail-closed evidence check", async (t) => {
+  const hasOld = resolveCommitInCache(REPO_ROOT, REAL_OLD_COMMIT)
+  const hasNew = resolveCommitInCache(REPO_ROOT, REAL_NEW_COMMIT)
+  if (!hasOld || !hasNew) {
+    t.skip("shallow clone does not contain e67355c and 9d83785")
+    return
+  }
+
+  // Verify real git diff --raw evidence directly from repo history
+  const realEntries = diffFileEntriesInCache(REPO_ROOT, REAL_OLD_COMMIT, REAL_NEW_COMMIT, [
+    "deploy/env/server.env.example",
+  ])
+  assert.deepEqual(realEntries, [makeKnownEnvEntry()])
+
+  const baseDir = makeTempDir("tt deploy real-range ")
+  try {
+    // Disposable bare shared clone pinned to 9d83785 as official main (read-only against REPO_ROOT)
+    const bareDir = path.join(baseDir, "official-real.git")
+    execFileSync("git", ["clone", "--quiet", "--bare", "--shared", REPO_ROOT, bareDir], { stdio: "pipe" })
+    runGit(bareDir, ["update-ref", "refs/heads/main", REAL_NEW_COMMIT])
+
+    const fakeServer = createFakeServerEnv(baseDir)
+    seedRemoteInitialRelease(fakeServer, { bareDir }, REAL_OLD_COMMIT)
+
+    const ciRunsBySha = new Map()
+    ciRunsBySha.set(REAL_NEW_COMMIT, [
+      {
+        id: 301,
+        run_number: 79,
+        head_sha: REAL_NEW_COMMIT,
+        event: "push",
+        head_branch: "main",
+        status: "completed",
+        conclusion: "success",
+      },
+    ])
+
+    const configPath = path.join(baseDir, "cfg", "deploy.env")
+    fs.mkdirSync(path.dirname(configPath), { recursive: true })
+    const historyPath = path.join(baseDir, "cfg", "history.jsonl")
+    const gitCacheDir = path.join(baseDir, "cache", "official.git")
+    fs.writeFileSync(
+      configPath,
+      [
+        "TT_DEPLOY_SSH_HOST=fake-prod-alias",
+        "TT_DEPLOY_ORIGIN=https://sim.example",
+        `TT_DEPLOY_REMOTE_ROOT=${fakeServer.remoteRoot}`,
+        `TT_DEPLOY_HISTORY_FILE=${historyPath}`,
+        `TT_DEPLOY_GIT_CACHE_DIR=${gitCacheDir}`,
+      ].join("\n") + "\n",
+    )
+
+    const testOverrides = {
+      repoUrl: bareDir,
+      sshBin: fakeServer.sshBin,
+      ciApiBaseUrl: "http://127.0.0.1:9999",
+      webBuildCmd: createFakeWebBuildCmd({ assertNoGithubToken: true }),
+    }
+    const env = { ...process.env, TT_DEPLOY_CONFIG: configPath }
+    const fetchImpl = createMockFetch({ fakeServer, ciRunsBySha })
+    const oldShort = REAL_OLD_COMMIT.slice(0, 7)
+    const newShort = REAL_NEW_COMMIT.slice(0, 7)
+
+    // 1. Preview on real e67355c -> 9d83785 passes without CONFIG_CHANGED
+    const previewRes = await execCli({ argv: ["preview"], env, fetchImpl, testOverrides })
+    assert.equal(previewRes.code, 0, previewRes.stderr)
+    assert.doesNotMatch(previewRes.stdout, /CONFIG_CHANGED/)
+    assert.match(previewRes.stdout, /已知兼容配置示例差异 \(已校验放行\) \(1\)：deploy\/env\/server\.env\.example/)
+    assert.match(previewRes.stdout, /结论：待发布组件 — 后端（热备 -> 镜像构建 -> 容器切换） \+ 前端（隔离构建 -> 原子切换）/)
+
+    // 2. Evidence gathering failure MUST fail closed and block both preview and deploy with CONFIG_CHANGED
+    const brokenEvidenceOverrides = {
+      ...testOverrides,
+      diffFileEntriesInCache: () => {
+        throw new Error("simulated git diff raw failure")
+      },
+    }
+    const previewBroken = await execCli({ argv: ["preview"], env, fetchImpl, testOverrides: brokenEvidenceOverrides })
+    assert.equal(previewBroken.code, 0, previewBroken.stderr)
+    assert.match(previewBroken.stdout, /\[阻断:CONFIG_CHANGED\]/)
+    assert.match(previewBroken.stdout, /结论：阻止发布（STOP）/)
+
+    const deployBroken = await execCli({
+      argv: ["deploy"],
+      env,
+      stdinText: "DEPLOY\n",
+      fetchImpl,
+      testOverrides: brokenEvidenceOverrides,
+    })
+    assert.equal(deployBroken.code, 1)
+    assert.match(deployBroken.stdout, /\[阻断:CONFIG_CHANGED\]/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${oldShort}`)
+
+    // 3. Other safety checks preserved (e.g. ungreen CI still blocks deploy)
+    const badCiFetch = createMockFetch({
+      fakeServer,
+      ciRunsBySha: new Map([
+        [
+          REAL_NEW_COMMIT,
+          [
+            {
+              id: 302,
+              run_number: 80,
+              head_sha: REAL_NEW_COMMIT,
+              event: "push",
+              head_branch: "main",
+              status: "completed",
+              conclusion: "failure",
+            },
+          ],
+        ],
+      ]),
+    })
+    const ciBlocked = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl: badCiFetch, testOverrides })
+    assert.equal(ciBlocked.code, 1)
+    assert.match(ciBlocked.stdout, /CI_NOT_GREEN/)
+
+    // 4. Separated baselines on real range: backend already at 9d83785, web still at e67355c -> web-only preview
+    fakeServer.updateState({
+      containerImage: `tt-tactics-server:${newShort}`,
+      images: [`tt-tactics-server:${oldShort}`, `tt-tactics-server:${newShort}`],
+    })
+    const sepWebPreview = await execCli({ argv: ["preview"], env, fetchImpl, testOverrides })
+    assert.equal(sepWebPreview.code, 0, sepWebPreview.stderr)
+    assert.doesNotMatch(sepWebPreview.stdout, /CONFIG_CHANGED/)
+    assert.match(sepWebPreview.stdout, /纯前端变更，不重启后端容器/)
+    // Restore backend to e67355c for full deploy + paired rollback + redeploy
+    fakeServer.updateState({
+      containerImage: `tt-tactics-server:${oldShort}`,
+      images: [`tt-tactics-server:${oldShort}`],
+    })
+
+    // 5. Full deploy: e67355c -> 9d83785
+    const deployRes = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(deployRes.code, 0, deployRes.stderr)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${newShort}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), newShort)
+
+    // 6. Rollback fails closed when evidence lookup fails
+    const rbBroken = await execCli({
+      argv: ["rollback"],
+      env,
+      stdinText: "ROLLBACK\n",
+      fetchImpl,
+      testOverrides: brokenEvidenceOverrides,
+    })
+    assert.equal(rbBroken.code, 1)
+    assert.match(rbBroken.stderr, /禁止不兼容回退/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${newShort}`)
+
+    // 7. Paired rollback: 9d83785 -> e67355c
+    const rbRes = await execCli({ argv: ["rollback"], env, stdinText: "ROLLBACK\n", fetchImpl, testOverrides })
+    assert.equal(rbRes.code, 0, rbRes.stderr)
+    assert.match(rbRes.stdout, /已知兼容配置示例差异（已校验放行）：deploy\/env\/server\.env\.example/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${oldShort}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), oldShort)
+
+    // 8. Re-deploy after rollback: e67355c -> 9d83785
+    const redeployRes = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(redeployRes.code, 0, redeployRes.stderr)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${newShort}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), newShort)
+
+    // 9. Separated baseline deploy: roll back ONLY web to e67355c, then deploy brings web back to 9d83785 without restarting backend
+    const webOnlyRb = await execCli({
+      argv: ["rollback", "--web", oldShort],
+      env,
+      stdinText: "ROLLBACK\n",
+      fetchImpl,
+      testOverrides,
+    })
+    assert.equal(webOnlyRb.code, 0, webOnlyRb.stderr)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), oldShort)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${newShort}`)
+
+    fakeServer.clearLogs()
+    const webOnlyRedeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(webOnlyRedeploy.code, 0, webOnlyRedeploy.stderr)
+    assert.match(webOnlyRedeploy.stdout, /纯前端变更，不重启后端容器/)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), newShort)
+    assert.doesNotMatch(fakeServer.readLogs(), /"compose".*"up"/)
+
+    // 10. Symmetrical separated baseline: roll back ONLY backend to e67355c, then deploy brings backend back to 9d83785 without switching web
+    const backendOnlyRb = await execCli({
+      argv: ["rollback", "--backend", oldShort],
+      env,
+      stdinText: "ROLLBACK\n",
+      fetchImpl,
+      testOverrides,
+    })
+    assert.equal(backendOnlyRb.code, 0, backendOnlyRb.stderr)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${oldShort}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), newShort)
+
+    fakeServer.clearLogs()
+    const backendOnlyRedeploy = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(backendOnlyRedeploy.code, 0, backendOnlyRedeploy.stderr)
+    assert.match(backendOnlyRedeploy.stdout, /结论：待发布组件 — 后端（热备 -> 镜像构建 -> 容器切换）\n/)
+    assert.equal(fakeServer.readState().containerImage, `tt-tactics-server:${newShort}`)
+    assert.equal(path.basename(fs.readlinkSync(path.join(fakeServer.remoteRoot, "web"))), newShort)
+    assert.doesNotMatch(fakeServer.readLogs(), /switch-web-release\.sh/)
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
+})
+
+test("offline E2E negative cases: other server.env.example edits, executable mode bit, symlink, and real config changes remain blocked", async () => {
+  const baseDir = makeTempDir("tt deploy env-neg ")
+  try {
+    const fakeServer = createFakeServerEnv(baseDir)
+    const repo = createFakeOfficialRepo(baseDir)
+    const oldExampleContent = fs
+      .readFileSync(path.join(REPO_ROOT, "deploy", "env", "server.env.example"), "utf8")
+      .replace(
+        "# 注册限流：单网络出口默认 15 分钟 30 次 + 全站保护默认 15 分钟 180 次（按实际生产容量可调）\n" +
+          "RATE_LIMIT_SIGNUP_IP_WINDOW_SECONDS=900\n" +
+          "RATE_LIMIT_SIGNUP_IP_MAX=30\n" +
+          "RATE_LIMIT_SIGNUP_GLOBAL_WINDOW_SECONDS=900\n" +
+          "RATE_LIMIT_SIGNUP_GLOBAL_MAX=180\n",
+        "",
+      )
+    const newExampleContent = fs.readFileSync(path.join(REPO_ROOT, "deploy", "env", "server.env.example"), "utf8")
+
+    const vBase = repo.commitFiles(
+      { "deploy/env/server.env.example": oldExampleContent },
+      "chore: seed baseline server.env.example",
+    )
+    seedRemoteInitialRelease(fakeServer, repo, vBase.full)
+
+    const ciRunsBySha = new Map()
+    const markCiGreen = (fullSha) => {
+      ciRunsBySha.set(fullSha, [
+        { id: 401, run_number: 40, head_sha: fullSha, event: "push", head_branch: "main", status: "completed", conclusion: "success" },
+      ])
+    }
+
+    const configPath = path.join(baseDir, "cfg", "deploy.env")
+    fs.mkdirSync(path.dirname(configPath), { recursive: true })
+    const historyPath = path.join(baseDir, "cfg", "history.jsonl")
+    const gitCacheDir = path.join(baseDir, "cache", "official.git")
+    fs.writeFileSync(
+      configPath,
+      [
+        "TT_DEPLOY_SSH_HOST=fake-prod-alias",
+        "TT_DEPLOY_ORIGIN=https://sim.example",
+        `TT_DEPLOY_REMOTE_ROOT=${fakeServer.remoteRoot}`,
+        `TT_DEPLOY_HISTORY_FILE=${historyPath}`,
+        `TT_DEPLOY_GIT_CACHE_DIR=${gitCacheDir}`,
+      ].join("\n") + "\n",
+    )
+    const testOverrides = {
+      repoUrl: repo.bareDir,
+      sshBin: fakeServer.sshBin,
+      ciApiBaseUrl: "http://127.0.0.1:9999",
+      webBuildCmd: createFakeWebBuildCmd(),
+    }
+    const env = { ...process.env, TT_DEPLOY_CONFIG: configPath }
+    const fetchImpl = createMockFetch({ fakeServer, ciRunsBySha })
+
+    // Case 1: Other edit to deploy/env/server.env.example (extra variable) -> MUST block
+    const vOtherExample = repo.commitFiles(
+      {
+        "server/src/index.mjs": "export const serverVersion = 2;\n",
+        "deploy/env/server.env.example": `${newExampleContent}\nEXTRA_VAR=1\n`,
+      },
+      "feat: extra env example var",
+    )
+    markCiGreen(vOtherExample.full)
+    const resOther = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(resOther.code, 1)
+    assert.match(resOther.stdout, /\[阻断:CONFIG_CHANGED\]/)
+
+    // Case 2: Exact compatible content, but mode changed from 100644 -> 100755 -> MUST block
+    writeRel(repo.workDir, "deploy/env/server.env.example", newExampleContent)
+    runGit(repo.workDir, ["add", "deploy/env/server.env.example"])
+    runGit(repo.workDir, ["update-index", "--chmod=+x", "deploy/env/server.env.example"])
+    runGit(repo.workDir, ["commit", "-m", "chore: chmod +x server.env.example"])
+    runGit(repo.workDir, ["push", "origin", "main"])
+    const vChmodFull = runGit(repo.workDir, ["rev-parse", "HEAD"])
+    markCiGreen(vChmodFull)
+    const resChmod = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(resChmod.code, 1)
+    assert.match(resChmod.stdout, /\[阻断:CONFIG_CHANGED\]/)
+
+    // Case 3: Symlink replacing deploy/env/server.env.example (mode 120000) -> MUST block
+    fs.unlinkSync(path.join(repo.workDir, "deploy/env/server.env.example"))
+    fs.symlinkSync("../docker-compose.yml", path.join(repo.workDir, "deploy/env/server.env.example"))
+    runGit(repo.workDir, ["add", "deploy/env/server.env.example"])
+    runGit(repo.workDir, ["commit", "-m", "chore: symlink server.env.example"])
+    runGit(repo.workDir, ["push", "origin", "main"])
+    const vSymlinkFull = runGit(repo.workDir, ["rev-parse", "HEAD"])
+    markCiGreen(vSymlinkFull)
+    const resSymlink = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(resSymlink.code, 1)
+    assert.match(resSymlink.stdout, /\[阻断:CONFIG_CHANGED\]/)
+
+    // Case 4: Exact compatible server.env.example (restored regular 100644) PLUS real config change (docker-compose.yml) -> MUST block
+    fs.unlinkSync(path.join(repo.workDir, "deploy/env/server.env.example"))
+    writeRel(repo.workDir, "deploy/env/server.env.example", newExampleContent)
+    writeRel(
+      repo.workDir,
+      "deploy/docker-compose.yml",
+      "services:\n  tt-tactics-api:\n    image: ${TT_SERVER_IMAGE}\n    restart: unless-stopped\n",
+    )
+    runGit(repo.workDir, ["add", "deploy/env/server.env.example", "deploy/docker-compose.yml"])
+    runGit(repo.workDir, ["commit", "-m", "chore: compatible example plus compose change"])
+    runGit(repo.workDir, ["push", "origin", "main"])
+    const vComposeFull = runGit(repo.workDir, ["rev-parse", "HEAD"])
+    markCiGreen(vComposeFull)
+    const resCompose = await execCli({ argv: ["deploy"], env, stdinText: "DEPLOY\n", fetchImpl, testOverrides })
+    assert.equal(resCompose.code, 1)
+    assert.match(resCompose.stdout, /\[阻断:CONFIG_CHANGED\]/)
+    assert.match(resCompose.stdout, /deploy\/docker-compose\.yml/)
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
 })

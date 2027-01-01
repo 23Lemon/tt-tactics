@@ -4,9 +4,16 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import readline from "node:readline"
-import { checkRollbackCompatibility, planDeploy } from "./classifier.mjs"
+import {
+  CATEGORIES,
+  checkRollbackCompatibility,
+  classifyPath,
+  normalizeRepoPath,
+  planDeploy,
+} from "./classifier.mjs"
 import { loadDeployConfig } from "./config.mjs"
 import {
+  diffFileEntriesInCache,
   diffFilesInCache,
   ensureOfficialGitCache,
   extractArchiveFromCache,
@@ -202,6 +209,10 @@ function formatPlanSummary(plan, remote, ciResult, precheckErrors = []) {
     Array.from(new Set([...plan.webGroups.config, ...plan.backendGroups.config])),
   )
   showGroup(
+    "已知兼容配置示例差异 (已校验放行)",
+    plan.compatibleConfigFiles || [],
+  )
+  showGroup(
     "未分类路径 (保守阻断)",
     Array.from(new Set([...plan.webGroups.unknown, ...plan.backendGroups.unknown])),
   )
@@ -381,7 +392,31 @@ function assertSnapshotUnchanged(before, after) {
   }
 }
 
-async function gatherStateAndPlan(config, { fetchImpl = globalThis.fetch } = {}) {
+function inspectConfigDiffEntriesSafe(
+  gitCacheDir,
+  fromSha,
+  toSha,
+  diffFiles,
+  diffEntriesImpl = diffFileEntriesInCache,
+) {
+  if (!fromSha || !toSha || fromSha === toSha) return []
+  const configPaths = Array.from(
+    new Set((diffFiles || []).map(normalizeRepoPath).filter((p) => classifyPath(p) === CATEGORIES.CONFIG)),
+  )
+  if (configPaths.length === 0) return []
+  try {
+    const entries = diffEntriesImpl(gitCacheDir, fromSha, toSha, configPaths)
+    return Array.isArray(entries) ? entries : []
+  } catch {
+    // Fail-closed: if git evidence cannot be obtained or parsed, treat config changes as unverified blockers.
+    return []
+  }
+}
+
+async function gatherStateAndPlan(
+  config,
+  { fetchImpl = globalThis.fetch, diffEntriesImpl = diffFileEntriesInCache } = {},
+) {
   const official = ensureOfficialGitCache({
     repoUrl: config.repoUrl,
     gitCacheDir: config.gitCacheDir,
@@ -404,6 +439,20 @@ async function gatherStateAndPlan(config, { fetchImpl = globalThis.fetch } = {})
   const backendDiffFiles = currentBackendFullSha
     ? diffFilesInCache(config.gitCacheDir, currentBackendFullSha, official.fullSha)
     : []
+  const webDiffEntries = inspectConfigDiffEntriesSafe(
+    config.gitCacheDir,
+    currentWebFullSha,
+    official.fullSha,
+    webDiffFiles,
+    diffEntriesImpl,
+  )
+  const backendDiffEntries = inspectConfigDiffEntriesSafe(
+    config.gitCacheDir,
+    currentBackendFullSha,
+    official.fullSha,
+    backendDiffFiles,
+    diffEntriesImpl,
+  )
   const webCommits = currentWebFullSha
     ? listCommitsInCache(config.gitCacheDir, currentWebFullSha, official.fullSha)
     : []
@@ -418,6 +467,8 @@ async function gatherStateAndPlan(config, { fetchImpl = globalThis.fetch } = {})
     currentBackendFullSha,
     webDiffFiles,
     backendDiffFiles,
+    webDiffEntries,
+    backendDiffEntries,
     webCommits,
     backendCommits,
   })
@@ -511,10 +562,15 @@ export async function runCli(
     return 0
   }
 
+  const diffEntriesImpl =
+    typeof testOverrides?.diffFileEntriesInCache === "function"
+      ? testOverrides.diffFileEntriesInCache
+      : diffFileEntriesInCache
+
   // ==================== STATUS / PREVIEW (Read-only) ====================
   if (command === "status" || command === "preview" || command === "plan") {
     try {
-      const { ciResult, remote, plan } = await gatherStateAndPlan(config, { fetchImpl })
+      const { ciResult, remote, plan } = await gatherStateAndPlan(config, { fetchImpl, diffEntriesImpl })
       const precheckErrors =
         plan.action === "deploy"
           ? validatePrechecks(config, remote, {
@@ -540,7 +596,7 @@ export async function runCli(
     const runId = createRunId()
     let gathered
     try {
-      gathered = await gatherStateAndPlan(config, { fetchImpl })
+      gathered = await gatherStateAndPlan(config, { fetchImpl, diffEntriesImpl })
     } catch (error) {
       errorOutput.write(`[预检失败] ${sanitizeErrorSummary(error.message)}\n`)
       return 1
@@ -939,14 +995,36 @@ export async function runCli(
       rollbackBackend && currentBackendFullSha && targetBackendFullSha
         ? diffFilesInCache(config.gitCacheDir, targetBackendFullSha, currentBackendFullSha)
         : []
+    const webDiffEntriesBetween =
+      rollbackWeb && currentWebFullSha && targetWebFullSha
+        ? inspectConfigDiffEntriesSafe(
+            config.gitCacheDir,
+            targetWebFullSha,
+            currentWebFullSha,
+            webDiffBetween,
+            diffEntriesImpl,
+          )
+        : []
+    const backendDiffEntriesBetween =
+      rollbackBackend && currentBackendFullSha && targetBackendFullSha
+        ? inspectConfigDiffEntriesSafe(
+            config.gitCacheDir,
+            targetBackendFullSha,
+            currentBackendFullSha,
+            backendDiffBetween,
+            diffEntriesImpl,
+          )
+        : []
 
     const compat = checkRollbackCompatibility({
       currentWebFullSha,
       targetWebFullSha,
       webDiffFilesBetween: webDiffBetween,
+      webDiffEntriesBetween,
       currentBackendFullSha,
       targetBackendFullSha,
       backendDiffFilesBetween: backendDiffBetween,
+      backendDiffEntriesBetween,
       rollbackWeb,
       rollbackBackend,
     })
@@ -999,6 +1077,9 @@ export async function runCli(
       `前端回退：${rollbackWeb ? `${remote.webShortSha} (${remote.webReleaseId}) -> ${targetWebSha} (${targetWebReleaseId})` : "不变"}\n`,
     )
     output.write(`后端回退：${rollbackBackend ? `${remote.backendShortSha} -> ${normalizedBackendSha}` : "不变"}\n`)
+    if (compat.compatibleConfigFiles?.length > 0) {
+      output.write(`已知兼容配置示例差异（已校验放行）：${compat.compatibleConfigFiles.join(", ")}\n`)
+    }
     output.write("安全边界：仅切换兼容的前后端应用版本，绝不恢复数据库、绝不触碰撤销账本、绝不修改 env/Caddy/systemd。\n")
     output.write("========================================\n")
 
