@@ -2,6 +2,8 @@
 
 最新专项复核包括[总报告和风险](../research/physics-coaching/README.md)、[分胶面物理](../research/physics-coaching/physics.md)、[证据适用范围](../research/physics-coaching/evidence.md)、[24 个实战问题](../research/physics-coaching/cases.md)与[复现方法](../research/physics-coaching/validation.md)。数值是模型对照，比赛建议和新手课程另列依据。
 
+长区普通挡、磕和扫动削球的反求会比较弧线与拍面额外前送，防止过度追求低净空。运行 `node scripts/defense-audit.mjs` 可比较默认长区与固定深点、固定时刻的解，再冻结拍速做俯仰角扰动。代表点、时机和代价权重是教学预设。上台次数只描述这组扰动。见[防守与起板复核](../research/physics-coaching/recheck.md)。
+
 ## 对照比赛与实验研究修订的规则
 
 | 证据及适用范围 | 对推荐的具体影响 |
