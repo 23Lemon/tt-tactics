@@ -79,6 +79,8 @@ function metric(ball) {
     top: round(ball.top), side: round(ball.side), pace: round(ball.pace),
     height: round(ball.apex?.height), gap: round(ball.net?.clearance), spin: spinDescription(ball),
     t: round(ball.contactTime), vz: round(ball.provenance?.solved?.racketVelocity?.[2]),
+    launchMps: round(Math.hypot(...ball.points[0].v)),
+    passiveNormal: round(ball.provenance?.solved?.passiveNormal), addedNormal: round(ball.provenance?.solved?.addedNormal),
     launchTop: round(spinAt(ball.points[0]).top), landing: ball.landing.map(round),
   }
 }
@@ -179,7 +181,7 @@ function walk(state, setup, pair, key) {
        (c.tip.includes("是上旋") && verticalSpin(cue)!=="top") ||
        (c.tip.includes("是下旋") && verticalSpin(cue)!=="under"))) count("tipMismatch",[full,c.tip,spinDescription(cue)])
     record({type:"card",key,pair,board,rank,tech:c.tech,name:c.name,tip:c.tip,zone:c.zone,actor:ball.actor,
-      cond:c.conditional,reason:a.reason,reach:a.positioning?.reachStatus,poor:q.isPoorQuality,
+      needsForwardHelp:q.kinematics.needsForwardHelp,cond:c.conditional,reason:a.reason,reach:a.positioning?.reachStatus,poor:q.isPoorQuality,
       contactHeight:round(a.facts?.contactHeight),contactTop:round(a.facts?.incoming.top),
       contactSide:round(a.facts?.incoming.side),contactSpeed:round(a.facts?.incoming.pace),
       phase:a.contactState?.verticalPhase,regime:a.contactRegime,elbow:a.facts?.elbowJam,

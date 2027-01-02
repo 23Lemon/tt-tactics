@@ -359,6 +359,14 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
   }
 })
 
+test('未指定连续点时，挡球拖动起点沿用实际求解目标', () => {
+  const start = updateServe(createDraft(), { family: 'topspin', spin: 'top', zone: 'bh-long', position: -1 })
+  const draft = chooseStroke(start, 1, 'bhBlock', 'mid-long')
+  const { point, precise } = getLandingView(draft, 1)
+  assert.equal(precise, false)
+  approx(point.depth, Math.abs(getAnalysis(draft)[1].target[1]) / COURT.halfLength)
+})
+
 test('手调挡球能命中原先跨区的点，另一个实际跨区的推接仍不能推进或保存', () => {
   const aim = (patch, tech, depth) => {
     const opening = updateServe(createDraft(), {

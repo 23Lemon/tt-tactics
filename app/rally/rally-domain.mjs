@@ -448,7 +448,7 @@ export function getLandingView(draft, index) {
   const depths = receiver === 'me' ? ['long', 'short'] : ['short', 'long']
   let point = record?.point ? clonePoint(record.point) : null
   if (!point && zoneInfo(zone)) {
-    const world = targetPoint(zone, receiver, draft)
+    const world = targetPoint(zone, receiver, draft, null, STROKES[record.tech])
     point = { lateral: world[0] / (forehand(receiver, draft) * COURT.halfWidth), depth: Math.abs(world[1]) / COURT.halfLength }
   }
   const half = pointToHalf(point, receiver, draft)
