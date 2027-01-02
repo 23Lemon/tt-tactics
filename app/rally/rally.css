@@ -1711,6 +1711,13 @@ input[data-near] + .serve-tick::after { background: var(--rally-accent); transfo
   font-weight: 600;
   font-size: 15px;
 }
+.rally-flight-spin {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+  border-top: 0;
+  margin-top: 0;
+}
+.rally-flight-spin dd { text-wrap: balance; }
 .rally-comparison { display: grid; gap: 8px; padding-top: 6px; }
 .rally-comparison h3 { font-size: 15px; }
 .rally-comparison button { flex: 1; min-height: 44px; padding-inline: 4px; }

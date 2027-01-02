@@ -104,3 +104,15 @@ test('NumberBadge 按双方配色与形状支持 1–8 板（含 5–8 续板）
     }
   }
 })
+
+test('分享 PNG 中路深球高亮时，落区文字留在区内并避开编号和估率', async () => {
+  const { laneLabelY } = await import('../routine-card-canvas.mjs')
+  for (const x of [58, 662]) {
+    const pins = [{ dx: x < 100 ? 80 : 640, dy: 346 }]
+    const rates = new Map([[1, { x, y: 310 }]])
+    assert.equal(laneLabelY(x, 346, 117, true, [], new Map()), 336)
+    const y = laneLabelY(x, 346, 117, true, pins, rates)
+    assert.ok(y > 346 + 27 && y < 346 + 50)
+    assert.equal(pins[0].dy, 346)
+  }
+})

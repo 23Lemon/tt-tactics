@@ -222,6 +222,20 @@ export function layoutRatePills(pins, bounds) {
   return new Map(pills.map(item => [item.shotIndex, { x: item.x, y: item.y }]))
 }
 
+// Keep a lane name inside its third of the court and clear of the actual
+// landing markers. Only move the text, never change a pin to fit a label.
+export function laneLabelY(x, center, laneHeight, isMiddle, pins, rates) {
+  const blocked = y =>
+    pins.some(p => Math.abs(p.dx - x) < 32 && Math.abs(p.dy - y) < 27) ||
+    [...rates.values()].some(p => Math.abs(p.x - x) < 37 && Math.abs(p.y - y) < 19)
+  const offsets = [isMiddle ? -10 : 0, -22, 22, -36, 36, -46, 46]
+  for (const offset of offsets) {
+    if (Math.abs(offset) + 8 <= laneHeight / 2 && !blocked(center + offset)) return center + offset
+  }
+  // Cluttered lane: keep the landing and rate legible.
+  return null
+}
+
 async function courtImage(svg) {
   const copy = svg.cloneNode(true)
   const sources = svg.querySelectorAll("*")
@@ -355,15 +369,19 @@ export async function drawRoutineCard(source, { title, subtitle, mode, shots, sh
   write(ctx, heads[0] || "我方", padding, boardY - 14, 13.5, muted, { max: boardWidth / 2 - 8 })
   write(ctx, heads[1] || "对手", width - padding, boardY - 14, 13.5, muted, { align: "right", max: boardWidth / 2 - 8 })
   ctx.drawImage(image, padding, boardY, boardWidth, boardHeight)
-  for (const { left, names } of lanes) {
-    names.forEach((name, index) => write(ctx, name, left ? padding + 9 : width - padding - 9,
-      boardY + (index + .5) * boardHeight / 3 - (index === 1 ? 10 : 0), 12.5, "#e0ece4", { align: left ? "left" : "right" }))
-  }
-
-  // Draw pins (non-selected first, selected last on top)
   const pillPositions = showRates
     ? layoutRatePills(pins, { left: padding, right: padding + boardWidth, top: boardY, bottom: boardY + boardHeight })
     : new Map()
+  for (const { left, names } of lanes) {
+    const x = left ? padding + 9 : width - padding - 9
+    names.forEach((name, index) => {
+      const center = boardY + (index + .5) * boardHeight / 3
+      const y = laneLabelY(x + (left ? 13 : -13), center, boardHeight / 3, index === 1, pins, pillPositions)
+      if (y != null) write(ctx, name, x, y, 12.5, "#e0ece4", { align: left ? "left" : "right" })
+    })
+  }
+
+  // Draw pins (non-selected first, selected last on top)
   const orderedPins = [...pins].sort((a, b) => Number(a.selected) - Number(b.selected))
   for (const pin of orderedPins) {
     const moved = Math.hypot(pin.dx - pin.x, pin.dy - pin.y) > 4

@@ -90,3 +90,66 @@ export function pinOffsets(points, width, height) {
   }
   return offsets
 }
+
+// Each flight ends at the receiving bounce. Connect it to the NEXT actual
+// contact (including an explicit time) before starting the new flight.
+// The rebound clock starts at zero, even for a two-bounce serve.
+function flightLeg(ball, next) {
+  const samples = (ball?.points ?? []).map(state => ({ t: state.t, point: projectWorld(state.p) }))
+  if (!ball?.valid || !next?.points?.length || next.contactTime == null) return samples
+  for (const state of ball.reboundStates) {
+    if (state.t >= next.contactTime - 1e-9) break
+    if (state.t > 0) samples.push({ t: ball.flightTime + state.t, point: projectWorld(state.p) })
+  }
+  samples.push({ t: ball.flightTime + next.contactTime, point: projectWorld(next.points[0].p) })
+  return samples
+}
+
+export function projectedTracks(results) {
+  return results.map((ball, i) => flightLeg(ball, results[i + 1]).map(s => s.point))
+}
+
+// The last rebound may be clipped at the edge of a small card. Interpolate
+// the time in that last segment, never rescale the earlier flight times.
+export function rallyTimeline(results, tail = [], projectedTail = tail.map(s => projectWorld(s.p))) {
+  const frames = []
+  const push = (t, point) => {
+    if (!frames.length || t > frames.at(-1).t + 1e-9) frames.push({ t, point })
+  }
+  for (const [i, ball] of results.entries()) {
+    const start = frames.at(-1)?.t ?? 0
+    for (const sample of flightLeg(ball, results[i + 1])) push(start + sample.t, sample.point)
+    if (!ball?.valid) return frames
+  }
+  const bounce = frames.at(-1)?.t ?? 0
+  for (let i = 1; i < projectedTail.length; i++) {
+    const point = projectedTail[i]
+    let t = tail[i].t
+    if (i === projectedTail.length - 1) {
+      const [x, y] = projectedTail[i - 1]
+      const [endX, endY] = projectWorld(tail[i].p)
+      const full = Math.hypot(endX - x, endY - y)
+      const fraction = full ? Math.min(1, Math.hypot(point[0] - x, point[1] - y) / full) : 1
+      t = tail[i - 1].t + (t - tail[i - 1].t) * fraction
+    }
+    push(bounce + t, point)
+  }
+  return frames
+}
+
+export function replayPosition(frames, t) {
+  if (!frames.length) return null
+  if (t <= frames[0].t) return frames[0].point
+  if (t >= frames.at(-1).t) return frames.at(-1).point
+  let lo = 0, hi = frames.length - 1
+  while (hi - lo > 1) {
+    const m = Math.floor((lo + hi) / 2)
+    if (frames[m].t <= t) lo = m
+    else hi = m
+  }
+  const a = frames[lo], b = frames[hi]
+  if (Math.abs(t - a.t) < 1e-9) return a.point
+  if (Math.abs(t - b.t) < 1e-9) return b.point
+  const f = (t - a.t) / (b.t - a.t)
+  return a.point.map((x, i) => x + (b.point[i] - x) * f)
+}

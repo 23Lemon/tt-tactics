@@ -354,6 +354,7 @@ body:has(.rally-app[data-library]) {
   margin-top: 4px;
   text-wrap: balance;
 }
+.blib-card-top h2[data-long] { font-size: clamp(16px, 7cqw, 26px); }
 .blib-paddle { width: 25%; position: absolute; right: 7%; top: 22%; filter: drop-shadow(0 3px 0 #16332b20); }
 .blib-middle { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
 .blib-middle[data-oriented] { padding-top: 16px; }
@@ -751,4 +752,18 @@ body:has(.rally-app[data-library]) {
 }
 @keyframes blib-orient-in {
   from { opacity: 0; transform: translateY(-4px); }
+}
+
+/* Keep the confirmation button in view on a short desktop. The dialog
+   can still scroll when the repertoire or additional guidance is open. */
+@media (min-width: 768px) and (max-height: 860px) {
+  .rally-app[data-library] .rally-settings-form {
+    gap: 8px;
+  }
+  .rally-app[data-library] .rally-player-scope-note {
+    margin-bottom: 0;
+  }
+  .rally-app[data-library] .rally-player-settings {
+    padding-block: 8px;
+  }
 }

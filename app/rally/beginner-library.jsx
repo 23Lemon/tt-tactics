@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, Mess
 import { SERVES } from '../../lib/table-tennis/catalog.mjs'
 import { secondLanding } from '../../lib/table-tennis/physics.mjs'
 import { Modal } from '../routine-controls.jsx'
-import { clipRebound, flightInsets } from './court-projection.mjs'
+import { clipRebound, flightInsets, projectedTracks, rallyTimeline, replayPosition } from './court-projection.mjs'
 import { RallyCourt, pointAtWorldLanding, projectWorld } from './rally-court.jsx'
 import { actorAt } from './rally-domain.mjs'
 import {
@@ -48,6 +48,7 @@ function useIsFinePointer() {
 // Neighboring cards already carry their verified simulation. Never re-run selection while dragging.
 function LibraryCardCourt({ draft, results, playback, overview = false }) {
   const activeIndex = results.length - 1
+  const tracks = useMemo(() => projectedTracks(results), [results])
   const shots = results.map((ball, i) => {
     const actor = actorAt(draft, i)
     const receiver = actor === 'me' ? 'opponent' : 'me'
@@ -62,7 +63,7 @@ function LibraryCardCourt({ draft, results, playback, overview = false }) {
         shots={shots}
         active={overview ? -1 : activeIndex}
         origin={projectWorld(results[0].points[0].p)}
-        tracks={results.map(ball => pathOf(ball.points))}
+        tracks={tracks}
         rebound={pathOf(rebound?.states)}
         playback={playback}
         bounce={activeIndex === 0 && current.serviceBounce ? projectWorld(current.serviceBounce) : null}
@@ -84,14 +85,17 @@ function useReplay(results, overview = false, active = true) {
   useEffect(() => () => cancelAnimationFrame(animRef.current), [active])
   function replay() {
     const last = results.at(-1)
-    const rawRebound = pathOf((overview ? secondLanding(last) : last.follow)?.states)
-    const rebound = rawRebound?.length ? clipRebound(rawRebound, flightInsets(results.map(ball => pathOf(ball.points)), false)).points : []
-    const points = [...(overview ? results : [last]).flatMap(ball => pathOf(ball.points)), ...rebound]
+    const tail = (overview ? secondLanding(last) : last.follow)?.states ?? []
+    const rawRebound = pathOf(tail)
+    const rebound = clipRebound(rawRebound, flightInsets(projectedTracks(results), false)).points
+    const frames = rallyTimeline(overview ? results : [last], tail, rebound)
+    if (!frames.length || window.matchMedia('(prefers-reduced-motion:reduce)').matches) return
     const start = performance.now()
-    const duration = Math.max(900, points.length * 9)
+    const flightSeconds = frames.at(-1).t
+    const duration = Math.max(900, flightSeconds * 1800)
     function tick(now) {
       const f = Math.min(1, (now - start) / duration)
-      setFrame(f < 1 ? points[Math.floor(f * points.length)] : null)
+      setFrame(f < 1 ? replayPosition(frames, f * flightSeconds) : null)
       if (f < 1) animRef.current = requestAnimationFrame(tick)
     }
     cancelAnimationFrame(animRef.current)
@@ -248,7 +252,7 @@ function Ticket({ view, card, offset, stage, tone, onPick }) {
   const caption = serve
     ? libraryServeCardCaption(card, state.mode)
     : [roleName(actorAt(previewDraft, state.step)), card.effort].filter(Boolean).join(' · ')
-  const name = serve ? card.spinLabel : card.name
+  const name = serve ? card.cardHeading ?? card.spinLabel : card.name
   const showOrientation = Boolean(tutorialInfo?.active && state.step === 0 && active)
   return (
     <article
@@ -264,7 +268,7 @@ function Ticket({ view, card, offset, stage, tone, onPick }) {
       <div className="blib-card-surface">
         <div className="blib-card-top">
           <span data-testid={active ? 'blib-card-caption' : undefined}>{caption}</span>
-          <h2 data-testid={active ? 'blib-card-title' : undefined}>{name}</h2>
+          <h2 data-long={name.length >= 8 || undefined} data-testid={active ? 'blib-card-title' : undefined}>{name}</h2>
           <Paddle/>
         </div>
         <div className="blib-middle" data-oriented={showOrientation || undefined}>
@@ -328,7 +332,6 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   const touchState = useRef(null)
   const blockClick = useRef(false)
   const blockClickTimer = useRef(null)
-  const pendingDeltaRef = useRef(null)
   const pendingDragResetRef = useRef(false)
 
   const [track, setTrack] = useState(() => ({
@@ -339,8 +342,7 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
   if (track.lastPreview !== previewIndex || track.lastCount !== count) {
     const nextVirtual = track.lastCount !== count
       ? previewIndex
-      : resolveLibraryTrackStep(track.virtualIndex, previewIndex, count, pendingDeltaRef.current)
-    pendingDeltaRef.current = null
+      : resolveLibraryTrackStep(track.virtualIndex, previewIndex, count)
     setTrack({ virtualIndex: nextVirtual, lastPreview: previewIndex, lastCount: count })
   }
   const virtualIndex = track.virtualIndex
@@ -353,19 +355,22 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
       if (fromDrag) clearDragVisuals(deckRef.current)
       return
     }
-    pendingDeltaRef.current = delta > 0 ? 1 : -1
     if (fromDrag) pendingDragResetRef.current = true
-    onPreviewIndex(next)
+    pickIndex(next, delta > 0 ? 1 : -1)
   }
   const pickIndex = (index, preferredDelta = null) => {
     if (index === previewIndex) return
-    pendingDeltaRef.current = preferredDelta
+    // Keep the gesture's direction with the preview update. A render can
+    // be replayed, so it must not consume or clear a pending gesture.
+    setTrack(current => ({
+      virtualIndex: resolveLibraryTrackStep(current.virtualIndex, index, count, preferredDelta),
+      lastPreview: index,
+      lastCount: count,
+    }))
     onPreviewIndex(index)
   }
 
-  const latestRef = useRef({ count, previewIndex, atEdge, stepBy })
-  latestRef.current = { count, previewIndex, atEdge, stepBy }
-
+  const latestRef = useRef(null)
   useLayoutEffect(() => {
     if (!pendingDragResetRef.current) return
     pendingDragResetRef.current = false
@@ -405,12 +410,16 @@ function Deck({ view, onPreviewIndex, onConfirmCard, blocked = false }) {
     }
   }
 
+  useLayoutEffect(() => {
+    latestRef.current = { count, previewIndex, atEdge, stepBy, abortAllGestures }
+  })
+
   useEffect(() => {
     function onWindowBlur() {
-      abortAllGestures()
+      latestRef.current.abortAllGestures()
     }
     function onVisibilityChange() {
-      if (document.hidden) abortAllGestures()
+      if (document.hidden) latestRef.current.abortAllGestures()
     }
     window.addEventListener('blur', onWindowBlur)
     document.addEventListener('visibilitychange', onVisibilityChange)

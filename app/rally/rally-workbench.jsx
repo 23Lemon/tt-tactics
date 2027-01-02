@@ -2,17 +2,17 @@ import SimulatorCourt from './simulator-court.jsx'
 import { ServeSlider } from './serve-slider.jsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Bookmark, BookOpen, Route, Check, ChevronRight, ChevronDown, ChevronUp, Compass, Info, Library, MoreHorizontal, PlayCircle, Plus, RotateCcw, Settings2, SlidersHorizontal, X } from 'lucide-react'
-import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, strokeMeta, zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { contactSetbackCm, storedServeDistance, DEFAULT_POSITION, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, SERVE_DISTANCE, SERVE_POSITION_LIMITS, STROKE_GROUPS, matchesStroke, handName, playerHand, servePositionName, serveSpinName, shotName, strokeFace, strokeFitsRubber, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { RUBBERS, rubberFor } from '../../lib/table-tennis/rubbers.mjs'
 import { describeServeDisplay, shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
-import { emptySuggestionReason, optionsFor, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
+import { emptySuggestionReason, optionsFor } from '../../lib/table-tennis/tactics.mjs'
 import { availableReceiveGroups, checkedReceiveGroups, noReceiveGroups } from '../../lib/table-tennis/repertoire.mjs'
 import { extractMyDefaults, formatMyDefaultsSummary, mergeDefaultRubbersForMe, sameMyDefaults } from '../../lib/table-tennis/preferences.mjs'
 import { Modal, RouteSummary } from '../routine-controls.jsx'
 import { FlightReview, StartingCourt, WorkbenchLanding } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { usePreferences } from '../use-preferences.js'
-import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, assessChoice, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, moveLanding, previewFinalShot, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
+import { PACES, SERVES, STRENGTHS, STROKES, actorAt, addFinalShot, addIncomingBranch, addResponseRoute, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, describeCurrentRoute, finalShotRoutes, focusedStep, fromRoutine, getAnalysis, getIdeas, getShotExplanation, getStatus, getSuggestions, goTo, groupRoutineRoutes, hasUnsavedWork, manualChoices, matchesSuggestedRoute, sameStrokeFace, moveLanding, planFinalShot, removeLastStep, removeRouteAt, reorderRouteInGroup, routeCountSummary, routeMinimum, routeTails, routeWarning, setHands, setRubber, switchRoute, titleAt, updateServe } from './rally-domain.mjs'
 import { ExamplesModal } from './onboarding-guide.jsx'
 import RoutineManager from './routine-manager.jsx'
 import { RoutineStorage } from './routine-storage-context.js'
@@ -342,7 +342,7 @@ function ServeEditor({ draft, onChange, part, setPart, setPreview, outcome, sett
   </>
 }
 
-function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }) {
+function SelectedRoutes({ routes, routeChecks, active, draft, onChoose, onRemove, onReorder }) {
   const [menu, setMenu] = useState(null)
   const actor = actorAt(draft, draft.active)
   const label = item => playLabel(item.shot, actor, draft)
@@ -362,14 +362,16 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
     </div>
     {routes.map((item, idx) => {
       const current = item.route === active
-      const isPrimary = showPriority && item.route === primaryGroupRoute
+      const invalid = routeChecks[item.route]?.invalidIndex >= 0
+      const isPrimary = !invalid && showPriority && item.route === primaryGroupRoute
       return <div key={item.route} className="rally-option-row" data-current={current}>
         <button type="button" className="rally-option" aria-current={current || undefined}
-          onClick={() => onChoose({ tech: item.shot.tech }, item.route)}>
+          onClick={() => onChoose(item.shot, item.route)}>
           <span className="rally-option-headline">
             {showPriority && <span className="route-plan-rank" data-primary={isPrimary ? 'true' : undefined}>{idx + 1}</span>}
             <strong>{label(item)}</strong>
             {isPrimary && <span className="route-plan-tag is-primary">首选</span>}
+            {invalid && <span className="rally-tag rally-conditional">待调整</span>}
             {current && <span className="rally-state-pill is-editing">编辑中</span>}
           </span>
         </button>
@@ -396,7 +398,7 @@ function SelectedRoutes({ routes, active, draft, onChoose, onRemove, onReorder }
   </section>
 }
 
-function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
+function DecisionEditor({ draft, baseDraft, editingStatus, routeChecks, panelHeading, results, options, onChoose, onCustom, onRestore, finalRoutes, onRemove, onReorder, aiming, preferences }) {
   const incoming = results[draft.active - 1]
   const shot = draft.steps[draft.active]
   const actor = actorAt(draft, draft.active)
@@ -406,33 +408,37 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
     ? optionsFor(incoming, draft, preferences, { expanded: true }) : options,
   [more, expandReceive, incoming, draft, preferences, options])
   const observations = suggestions[0]?.observationSummary
-  const selected = suggestions.find(option => option.tech === shot?.tech)
+  const selected = suggestions.find(option => sameStrokeFace(shot, option))
+  const retimedStep = !aiming && editingStatus.invalidIndex === draft.active ? editingStatus.retimedStep : null
+  const exactRoute = !retimedStep && matchesSuggestedRoute(shot, selected)
   const syncedExplanation = useMemo(() => shot ? getShotExplanation(draft, draft.active, results) : null, [draft, results, shot])
   const candidates = finalRoutes
-    ? suggestions.filter(option => !finalRoutes.some(item => item.shot.tech === option.tech))
+    ? suggestions.filter(option => !finalRoutes.some(item => sameStrokeFace(item.shot, option)))
     : suggestions
   const rows = candidates.filter((option, index) => more || index < 3 || selected === option)
-  if (aiming && !rows.some(option => option.tech === shot.tech)) rows.unshift(shot)
+  if (aiming && !rows.some(option => sameStrokeFace(shot, option))) rows.unshift(shot)
 
-  const showWhy = shot && <EditorWhy selected={selected} syncedExplanation={syncedExplanation} shot={shot} draft={draft} results={results}/>
-  const selectedRoutes = finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} active={aiming ? null : draft.routeIndex}
+  const showWhy = shot && syncedExplanation && <EditorWhy selected={exactRoute ? selected : null} syncedExplanation={syncedExplanation} shot={shot} draft={draft} results={results}/>
+  const selectedRoutes = finalRoutes?.length > 0 && <SelectedRoutes routes={finalRoutes} routeChecks={routeChecks} active={aiming ? null : draft.routeIndex}
     draft={draft} onChoose={onChoose} onRemove={onRemove} onReorder={!aiming ? onReorder : undefined}/>
 
   return <>
     {panelHeading(<EditorCompare draft={baseDraft} currentDraft={draft} current={shot} choices={candidates} last={Boolean(finalRoutes)} results={results} onChoose={onChoose}/>)}
     <IncomingLine draft={draft} results={results}/>
-    {selectedRoutes && <EditorReady draft={draft} results={results} finalRoutes={finalRoutes} aiming={aiming} showWhy={showWhy}>{selectedRoutes}</EditorReady>}
+    {selectedRoutes && <EditorReady draft={draft} results={results} invalidIndex={editingStatus.invalidIndex} finalRoutes={finalRoutes} aiming={aiming} showWhy={showWhy}>{selectedRoutes}</EditorReady>}
     {shot && !selected && !finalRoutes && <div className="editor-custom">{playLabel(shot, actor, draft)}{showWhy}</div>}
     <div className="rally-decisions" role="group" aria-label={`${roleName(actor)}第${draft.active + 1}板接法`}>
       {rows.map(option => {
-        const picking = aiming && shot?.tech === option.tech
-        const chosen = !finalRoutes && shot?.tech === option.tech ? shot : null
+        const picking = aiming && sameStrokeFace(shot, option)
+        const chosen = !finalRoutes && sameStrokeFace(shot, option) ? shot : null
+        const retry = chosen && retimedStep
         const display = picking ? shot : chosen || option
-        const title = display.label || STROKES[option.tech].name
+        const edited = (picking || chosen) && !exactRoute
+        const title = edited ? shotName(display, actor, draft) : display.label || STROKES[option.tech].name
         const target = zoneName(display.zone)
-        return <div key={option.tech} className="rally-option-row" data-current={Boolean(chosen)} data-preview={picking || undefined}>
+        return <div key={option.tech + (option.face ?? '')} className="rally-option-row" data-current={Boolean(chosen)} data-preview={picking || undefined}>
           <button type="button" className="rally-option" aria-pressed={Boolean(chosen || picking)}
-            onClick={() => { if (!picking) onChoose(chosen || option) }}>
+            onClick={() => { if (!picking) onChoose(retry || chosen || option) }}>
             <ZoneMark draft={draft} display={display}/>
             <span className="rally-option-copy">
               <span className="rally-option-headline">
@@ -440,11 +446,12 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
               </span>
               <span className="rally-option-meta">
                 <span className="editor-target">{target}</span>
-                {option.effort && <span className="rally-tag">{option.effort}</span>}
-                {option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
-                {!option.priority && option.tied && <span className="rally-tag">并列可选</span>}
-                {option.conditional && <span className="rally-tag rally-conditional">有条件</span>}
-                {option.observedCount > 0 && <span className="rally-tag">实战 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
+                {retry ? <span className="rally-tag rally-conditional">重选时机</span>
+                  : option.effort && <span className="rally-tag">{option.effort}</span>}
+                {!edited && option.priority && <span className="rally-tag rally-priority">{actor === 'me' ? '优先考虑' : '优先预判'}</span>}
+                {!edited && !option.priority && option.tied && <span className="rally-tag">{actor === 'me' ? '并列可选' : '实战次数并列'}</span>}
+                {(edited ? syncedExplanation?.conditional : option.conditional) && <span className="rally-tag rally-conditional">有条件</span>}
+                {!edited && option.observedCount > 0 && <span className="rally-tag">实战 {option.observedCount}/{option.observationTotal} 次{option.observedTechCount > option.observedCount ? `（同动作 ${option.observedTechCount}/${option.observationTotal}）` : ''}</span>}
               </span>
             </span>
             {chosen || picking
@@ -474,7 +481,7 @@ function DecisionEditor({ draft, baseDraft, panelHeading, results, options, onCh
   </>
 }
 
-function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBoard }) {
+function CustomTechnique({ draft, results, retimedStep, close, choose, startTwiddled, finalBoard }) {
   const existing = draft.steps[draft.active]
   const [query, setQuery] = useState(''), [all, setAll] = useState(false), [tech, setTech] = useState(existing?.tech || ''), [label, setLabel] = useState(existing?.label || '')
   const [twiddle, setTwiddle] = useState(startTwiddled || Boolean(existing?.face && existing.face !== strokeFace(existing.tech)))
@@ -482,10 +489,12 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
   const hasMixedRubbers = rubberFor(draft, actor, 'fh') !== rubberFor(draft, actor, 'bh')
   const faceFor = useCallback(id => twiddle && hasMixedRubbers
     ? (strokeFace(id) === 'fh' ? 'bh' : 'fh') : undefined, [twiddle, hasMixedRubbers])
-  const assessments = useMemo(() => Object.fromEntries(
-    Object.keys(STROKES).map(key => [key, assessChoice(draft, draft.active, key, results, faceFor(key))]),
-  ), [results, draft, faceFor])
+  const assessments = useMemo(() => manualChoices(draft, draft.active, results, twiddle && hasMixedRubbers),
+    [results, draft, twiddle, hasMixedRubbers])
   const include = id => (all || (strokeFitsRubber(id, actor, draft, faceFor(id)) && assessments[id].allowed)) && matchesStroke(id, query)
+  const selection = { tech, label, face: faceFor(tech) }
+  const retry = sameStrokeFace(selection, retimedStep)
+  const applyLabel = retry ? (finalBoard ? '预览新时机' : '重选触球时机') : (finalBoard ? '预览球路' : '选用这板')
   const empty = !STROKE_GROUPS.some(group => group.strokes.some(include))
   const unavailable = empty && !all && STROKE_GROUPS.some(group => group.strokes.some(id => matchesStroke(id, query)))
   return <Modal title="自选技术" close={close} wide>
@@ -503,17 +512,15 @@ function CustomTechnique({ draft, results, close, choose, startTwiddled, finalBo
           return items.length ? <section key={group.name}><h3>{group.name}</h3>{items.map(id => {
             const surfaces = ['颗粒胶起板', '机会球击打'].includes(group.name)
               ? STROKES[id].rubbers?.map(rubberName).join('/') : ''
-            const meta = strokeMeta(id)
-            const layers = [meta?.footwork !== 'standard' && meta?.footworkLabel, meta?.timingLabel, meta?.contactLabel].filter(Boolean).join(' · ')
             return <button key={id} type="button" disabled={!assessments[id].allowed} aria-pressed={tech === id} onClick={() => { setTech(id); setLabel(id === existing?.tech ? existing.label || '' : '') }}>
               <strong>{STROKES[id].name}{surfaces && ' · ' + surfaces}</strong>
-              <small>{tech !== id && assessments[id].allowed && layers && !assessments[id].reason ? layers : assessments[id].reason || (layers ? `${layers}。${techniqueDescription(id)}` : techniqueDescription(id))}</small>
+              <small>{tech === id ? assessments[id].hint : assessments[id].summary}</small>
               {tech === id && <span className="rally-selection rally-technique-selected" aria-hidden="true"/>}
             </button>
           })}</section> : null
         })}
       </div>
-      {tech && include(tech) && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose({ tech, label, face: faceFor(tech) })}>{finalBoard ? '预览球路' : '选用这板'}</button></>}
+      {tech && include(tech) && <><label>自定义叫法（选填）<input value={label} aria-label="自定义叫法" maxLength={28} onChange={event => setLabel(event.target.value)} /></label><button className="rally-button primary" type="button" disabled={!assessments[tech]?.allowed} onClick={() => choose(retry ? { ...retimedStep, label } : selection)}>{applyLabel}</button></>}
     </div>
   </Modal>
 }
@@ -839,6 +846,7 @@ export default function RallyWorkbench({
   const editingDraft = aiming ?? draft
   const editingResults = aiming ? getAnalysis(aiming) : results
   const editingStatus = aiming ? getStatus(aiming, editingResults) : status
+  const retimedStep = status.invalidIndex === draft.active ? status.retimedStep : null
   const routeActionIndex = count - 1
   const canAddRoute = !aiming && tails.length < MAX_SERVE_ROUTES && routeChecks.every(route => route.complete)
   const preferences = usePreferences(dialog === 'players', !signIn && !preferencesAdapter, preferencesAdapter)
@@ -1419,13 +1427,12 @@ export default function RallyWorkbench({
   function choose(option, preferredRoute) {
     try {
       if (finalBoard) {
-        const trial = previewFinalShot(draft, option, preferredRoute)
         if (preferredRoute != null) {
-          update(() => trial)
+          // Switch to the recorded branch intact, even when its face, custom
+          // name or contact time differs from another line for the same stroke.
+          update(value => goTo(switchRoute(value, preferredRoute), draft.active))
         } else {
-          // A custom name or flipped face may edit an existing technique.
-          const replacing = finalRoutes.some(item => item.shot.tech === option.tech)
-          setPendingFinal({ base: draft, trial, replacing })
+          setPendingFinal(planFinalShot(draft, option, status))
           setToast(null)
         }
       } else {
@@ -1953,6 +1960,7 @@ export default function RallyWorkbench({
     captionTone={captionTone}
     preview={Boolean(aiming)}
     hasError={editingStatus.invalidIndex === courtIndex}
+    invalidKind={editingStatus.invalidKind}
     onReview={editingDraft.steps.length ? openFlight : undefined}
     foldable={draft.active >= 0 && !serveSettingsOpen && !editorTour?.active}
     showStance={Boolean(stancePreview && draft.active === 0)}
@@ -2066,9 +2074,11 @@ export default function RallyWorkbench({
   const errorActions = editingStatus.error && <div className="rally-inline-error" role="alert">
     <div className="rally-inline-error-head">
       <AlertCircle size={16} aria-hidden="true"/>
-      <p>{editingStatus.error}</p>
+      <p>{invalidDirectionLabel ? routeWarning(editingStatus) : editingStatus.error}</p>
     </div>
     <div className="rally-inline-error-actions">
+      {!aiming && retimedStep &&
+        <button type="button" onClick={() => reviseStep(chooseStroke(draft, draft.active, retimedStep))}>重选触球时机</button>}
       {invalidDirectionLabel && <button type="button" onClick={() => visitStep(editingStatus.invalidIndex)}>{invalidDirectionLabel}</button>}
       {undoSnapshot && <button type="button" onClick={() => restoreUndo(undoSnapshot)}><RotateCcw size={13} aria-hidden="true"/>撤销微调</button>}
     </div>
@@ -2293,7 +2303,7 @@ export default function RallyWorkbench({
                 if (canCycle && currentInfo) return <EditorLineSummary info={currentInfo} against={nextLine} difference={differs}/>
                 return currentInfo ? (
                   <div className="current-route-strip" aria-label="当前查看线路">
-                    <span className="current-route-badge">{currentInfo.rankLabel}</span>
+                    <span className="current-route-badge">{status.error ? `线路 ${draft.routeIndex + 1} 待调整` : currentInfo.rankLabel}</span>
                     <strong>{currentInfo.summaryText}</strong>
                   </div>
                 ) : null
@@ -2311,13 +2321,6 @@ export default function RallyWorkbench({
                 ))}
               </ol>
               {canCycle && <EditorLinePicker draft={draft} tails={tails} onPick={selectRoute} label={playLabel}/>}
-              {status.error && <div className="rally-inline-error" role="alert">
-                <div className="rally-inline-error-head">
-                  <AlertCircle size={16} aria-hidden="true"/>
-                  <p>{status.error}</p>
-                </div>
-                {status.invalidIndex >= 0 && <button type="button" onClick={() => visitStep(status.invalidIndex)}>前往调整第 {status.invalidIndex + 1} 板</button>}
-              </div>}
             </div> : <div className="rally-panel-body">
               {draft.active === 0 ? (
                 <div data-tour="editor-serve">
@@ -2347,6 +2350,8 @@ export default function RallyWorkbench({
                     key={`${mode}-${draft.active}`}
                     draft={editingDraft}
                     baseDraft={draft}
+                    editingStatus={editingStatus}
+                    routeChecks={routeChecks}
                     panelHeading={panelHeading}
                     results={editingResults}
                     options={options}
@@ -2382,7 +2387,7 @@ export default function RallyWorkbench({
             {aiming ? <div className="rally-bottom-bar-inner" data-tour="editor-final-confirm">
               <button type="button" className="rally-button" onClick={() => { setPendingFinal(null); setToast(null) }}>取消预览</button>
               <button type="button" className="rally-button primary rally-grow" disabled={!editingStatus.complete} onClick={confirmPreview}>
-                {pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
+                {pendingFinal.repairing ? '替换待调整方案' : pendingFinal.replacing ? '应用修改' : '＋加入此线路'}
                 <Check size={20} aria-hidden="true"/>
               </button>
             </div> : draft.active >= 0 && draft.active + 1 < count ? <div className="rally-bottom-bar-inner">
@@ -2485,7 +2490,7 @@ export default function RallyWorkbench({
       </div>
     </Modal>}
 
-    {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
+    {(dialog === 'custom' || dialog === 'twiddle') && <CustomTechnique retimedStep={retimedStep} finalBoard={finalBoard} startTwiddled={dialog === 'twiddle'} draft={draft} results={results} close={() => setDialog(null)} choose={choose}/>}
     {dialog === 'players' && <PlayerSettings draft={playersModalDraft} preferences={preferences} signIn={signIn} storageCopy={storageCopy} onHands={changeHands} onRubber={changeRubber} openRepertoire={playersOpenRepertoire} beginnerMode={inLibrary} simplification={inLibrary ? defaultSimplification : null} close={() => setDialog(null)}/>}
     {dialog === 'ideas' && <IdeasDialog draft={draft} ideas={ideas} onTechnique={tech => setIdeas(getIdeas(draft, records, pickedGroups, tech))} close={() => setDialog(null)}
       onPick={steps => {

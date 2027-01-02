@@ -1,11 +1,12 @@
 import {
   DEFAULT_POSITION, MAX_CATEGORY_LENGTH, MAX_ROUTINE_TITLE_LENGTH, PACES, SERVES, SERVE_DISTANCE, STRENGTHS, STROKES,
-  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, validateSteps, zoneInfo,
+  defaultStepCount, effectiveStrokeFace, forehand, MAX_ROUTINE_STEPS, MAX_SERVE_ROUTES, normalizeContactTime, other, playerHand, pointZone, routineRoutes, shotActor, snapPoint, strokeFace, strokeMeta, validateSteps, zoneInfo,
 } from '../../lib/table-tennis/catalog.mjs'
 import { normalizeRubbers, rubberFor, serveFace } from '../../lib/table-tennis/rubbers.mjs'
-import { COURT, analyze, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { COURT, analyze, simulateReturn, spinDescription, spinStages, targetPoint } from '../../lib/table-tennis/physics.mjs'
+import { classifyRouteFailure, evaluateLineQuality } from '../../lib/table-tennis/line-quality.mjs'
 import { assessReviewTransferability, openingObservations } from '../../lib/table-tennis/round-review.mjs'
-import { analyzeBoardRole, assessStroke, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue } from '../../lib/table-tennis/tactics.mjs'
+import { analyzeBoardRole, assessStroke, boardOptions, buildTwoByTwoRollout, explainShotChoice, findIdeas, optionsFor, predictOpponentResponses, strokePlacementIssue, techniqueDescription } from '../../lib/table-tennis/tactics.mjs'
 import { describeCurrentRoute, findReorderSwap, groupRoutineRoutes, reorderRoutineSteps, routeCountSummary, suggestRoutineTitle } from './route-structure.mjs'
 
 export const TRACKS = {
@@ -149,6 +150,8 @@ export function getFlightReview(draft, focus) {
   const review = { ...draft, active: focus, steps: draft.steps.slice(0, focus + 1) }
   const original = getAnalysis(review)
   const baseline = original[focus]
+  const warning = routeWarning(getStatus(review, original))
+  if (warning) return { review, original, warning }
   if (!focus || !baseline?.valid) return { review, original }
   const fixed = getAnalysis(review, 'fixed')
   const trial = fixed[focus]
@@ -174,7 +177,7 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   const previousOrigin = previousShot?.origin
   const observations = index === 1 ? openingObservations(records, draft.mode, draft, draft.steps[0]) : null
   const observedTechniques = observations ? [...new Set([...observations.counts.keys()].map(key => key.split(':')[0]))] : []
-  const options = optionsFor(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
+  const options = boardOptions(incoming, draft, preferences, { previousOrigin, previousShot, playerContext, allPlacements: !!observations, observedTechniques })
   if (!observations) return options
   const techTotals = new Map(observations.byTechnique.map(item => [item.tech, item.count]))
   const zoneTotals = new Map(observations.byZone.map(item => [item.zone, item.count]))
@@ -212,11 +215,13 @@ export function getSuggestions(draft, index = draft.active, preferences = [], re
   }
   const ranked = [...best.values()].sort((a, b) =>
     (b.observedTechCount - a.observedTechCount) || (b.observedCount - a.observedCount))
-  if (ranked.length) {
-    const topTied = ranked.length >= 2 && ranked[0].observedTechCount > 0 && ranked[0].observedTechCount === ranked[1].observedTechCount
+  // A filter can exclude every observed reply. Never transfer its count
+  // or label to a surviving option, a different zone, or a conditional shot.
+  if (ranked[0]?.observedCount > 0) {
+    const topTied = ranked.length >= 2 && ranked[0].observedTechCount === ranked[1].observedTechCount
     if (topTied) {
       for (const item of ranked) {
-        if (item.observedTechCount === ranked[0].observedTechCount) item.tied = true
+        if (item.observedCount && !item.conditional && item.observedTechCount === ranked[0].observedTechCount) item.tied = true
       }
     } else {
       ranked[0].priority = !ranked[0].conditional
@@ -255,8 +260,33 @@ export function assessChoice(draft, index, tech, results = getAnalysis(draft), f
   })
 }
 
+// Labels on a selected route use the next stroke's actual contact. Leave
+// the stored trajectory and the engine's unreturned reference untouched.
+export function resultForDisplay(results, index) {
+  const current = results?.[index]
+  const next = results?.[index + 1]
+  if (!current?.valid || !next?.valid || next.contactTime == null) return current
+  const at = spinStages(current, next.contactTime)?.reception
+  return at ? { ...current, top: at.top, side: at.side, pace: at.horizontalSpeed } : current
+}
+
 // Synchronized explanation for any selected or manually re-targeted shot on the workbench
 // (uses the exact same engine judgment as suggestions and continuation boards).
+// An edited landing in the same zone may still have a different margin or
+// bounce. Treat a custom coordinate as its own route, even with the same ID.
+export function sameStrokeFace(shot, option) {
+  return Boolean(shot && option && shot.tech === option.tech &&
+    effectiveStrokeFace(shot.tech, shot.face) === effectiveStrokeFace(option.tech, option.face))
+}
+
+export function matchesSuggestedRoute(shot, option) {
+  if (!sameStrokeFace(shot, option) || shot.zone !== option.zone) return false
+  if (!samePoint(shot.point, option.point)) return false
+  const t = shot.contactTime ?? option.defaultContactTime
+  const expected = option.contactTime ?? option.defaultContactTime
+  return t === expected || (t != null && expected != null && Math.abs(t - expected) <= 1e-4)
+}
+
 export function getShotExplanation(draft, index, results = getAnalysis(draft), { mode = 'match', playerContext } = {}) {
   if (!Number.isInteger(index) || index < 1 || !draft.steps[index]) return null
   const shot = draft.steps[index]
@@ -264,11 +294,62 @@ export function getShotExplanation(draft, index, results = getAnalysis(draft), {
   const result = results[index]
   if (!incoming?.valid) return null
   const assessment = assessChoice(draft, index, shot.tech, results, shot.face, playerContext, shot.contactTime)
+  // Keep the simulated flight for diagnosis, but do not build tactical
+  // advice on a rejected stroke, contact window or landing.
+  if (!result?.valid || !assessment.allowed || placementIssue(draft, index, results)) return null
+  const next = draft.steps[index + 1]
+  const reply = results[index + 1]
+  const checked = next && reply?.valid
+    ? assessChoice(draft, index + 1, next.tech, results, next.face, playerContext, next.contactTime) : null
+  const plannedReply = checked?.allowed && !placementIssue(draft, index + 1, results)
+    ? { step: next, result: reply, assessment: checked,
+      followingTime: results[index + 2]?.valid ? results[index + 2].contactTime : undefined } : null
   return explainShotChoice(incoming, shot, result, draft, {
     assessment,
     positioning: assessment?.positioning,
+    nextContactTime: plannedReply?.result.contactTime,
+    plannedReply,
     mode,
   })
+}
+
+// Ask the same placement and window search as recommendations, even when
+// using the opposite surface. A user can still try a continuous point when
+// none of the six representative targets worked.
+function manualOptions(draft, index, results, twiddle) {
+  const previousShot = results[index - 2]
+  return optionsFor(results[index - 1], draft, [], {
+    mode: 'feasibleOnly', expanded: true, twiddle, previousOrigin: previousShot?.origin, previousShot,
+  })
+}
+
+function manualHint(tech, choice) {
+  if (!choice.allowed || choice.reason) return { hint: choice.reason, summary: choice.reason }
+  const meta = strokeMeta(tech)
+  const location = { inTable: '台内', edge: '台边', offTable: '台外' }[choice.contactRegime]
+  const timing = { rising: '上升期', apex: '高点期', falling: '下降期' }[choice.contactState?.verticalPhase]
+  const steps = ['pivot', 'retreat'].includes(meta.footwork) && meta.footworkLabel
+  const cues = [steps, location, timing || meta.timingLabel, meta.contactLabel].filter(Boolean).join(' · ')
+  return { hint: (cues ? cues + '。' : '') + techniqueDescription(tech), summary: cues || techniqueDescription(tech) }
+}
+
+export function manualChoices(draft, index, results = getAnalysis(draft), twiddle = false) {
+  const plans = new Map(manualOptions(draft, index, results, twiddle).map(o => [o.tech, o]))
+  return Object.fromEntries(Object.keys(STROKES).map(tech => {
+    const face = twiddle ? (strokeFace(tech) === 'fh' ? 'bh' : 'fh') : undefined
+    const plan = plans.get(tech)
+    const choice = plan ? { ...plan, reason: plan.condition } : assessChoice(draft, index, tech, results, face)
+    // A legal window alone is not a solved line. Keep manual coordinates
+    // available, but warn before a player accepts the unsolved default.
+    if (!plan && choice.allowed && !STROKES[tech].legacy && !STROKES[tech].menuTech) {
+      const summary = STROKES[tech].kind === 'short'
+        ? '暂未算出合适的摆短落点，可手调或改搓。'
+        : '常用落点暂未算出合适球路，可手调落点或换接法。'
+      const hint = [summary, choice.reason].filter(Boolean).join(' ')
+      return [tech, { ...choice, conditional: true, needsPlacement: true, reason: hint, summary, hint }]
+    }
+    return [tech, { ...choice, ...manualHint(tech, choice) }]
+  }))
 }
 
 export function chooseStroke(draft, index, techOrOption, zone) {
@@ -281,27 +362,27 @@ export function chooseStroke(draft, index, techOrOption, zone) {
   const face = own(value, 'face') ? value.face : sameTechnique ? previous.face : undefined
   const twiddledFace = face && face !== strokeFace(value.tech) ? face : undefined
   const results = getAnalysis(draft)
-  const assessment = assessChoice(draft, index, value.tech, results, twiddledFace)
-  if (!assessment.allowed) throw new TypeError(assessment.reason)
-  const keepPlacement = sameTechnique && zone == null && value.zone == null && value.point == null
-  const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
-  const target = zone ?? value.zone ?? (keepPlacement ? previous.zone :
-    optionsFor(results[index - 1], draft, [], { expanded: true, previousOrigin: results[index - 2]?.origin, previousShot: results[index - 2] })
-      .find(option => option.tech === value.tech)?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
-  if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
-  const defaultContactT = assessment.contactTime
-  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? previous.contactTime : undefined)
-  let explicitContactT
-  if (rawContactT != null) {
-    if (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT)) {
-      throw new TypeError('指定的触球时刻无效。')
-    }
-    const explicitAssessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
-    if (!explicitAssessment.allowed) throw new TypeError(explicitAssessment.reason)
-    if (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4) {
-      explicitContactT = normalizeContactTime(rawContactT)
-    }
+  const keepPlacement = sameTechnique && previous.face === twiddledFace && zone == null && value.zone == null && value.point == null
+  const plan = !keepPlacement && zone == null && value.zone == null && !value.point && value.contactTime == null
+    ? manualOptions(draft, index, results, Boolean(twiddledFace)).find(option => option.tech === value.tech)
+    : null
+  // Re-selecting the same technique is an explicit action. Merely opening
+  // a saved line, editing its name or supplying an explicit time isn't.
+  const status = keepPlacement && previous.contactTime != null && typeof techOrOption === 'string'
+    ? getStatus(draft, results) : null
+  const retained = status?.invalidIndex === index && status.retimedStep ? status.retimedStep : previous
+  const rawContactT = own(value, 'contactTime') ? value.contactTime : (keepPlacement ? retained.contactTime : plan?.contactTime)
+  if (rawContactT != null && (typeof rawContactT !== 'number' || !Number.isFinite(rawContactT))) {
+    throw new TypeError('指定的触球时刻无效。')
   }
+  const assessment = assessChoice(draft, index, value.tech, results, twiddledFace, undefined, rawContactT)
+  if (!assessment.allowed) throw new TypeError(assessment.reason)
+  const shortControl = ['short', 'softBlock', 'wipe', 'antiBump'].includes(STROKES[value.tech].kind)
+  const target = zone ?? value.zone ?? (keepPlacement ? previous.zone : plan?.zone ?? (shortControl ? 'mid-short' : 'mid-long'))
+  if (!zoneInfo(target)) throw new TypeError('请选择有效落点。')
+  const defaultContactT = assessment.defaultContactTime
+  const explicitContactT = rawContactT != null && (defaultContactT == null || Math.abs(rawContactT - defaultContactT) > 1e-4)
+    ? normalizeContactTime(rawContactT) : undefined
   const shot = {
     tech: value.tech, zone: target,
     ...(twiddledFace ? { face: twiddledFace } : {}),
@@ -367,7 +448,7 @@ export function getLandingView(draft, index) {
   const depths = receiver === 'me' ? ['long', 'short'] : ['short', 'long']
   let point = record?.point ? clonePoint(record.point) : null
   if (!point && zoneInfo(zone)) {
-    const world = targetPoint(zone, receiver, draft)
+    const world = targetPoint(zone, receiver, draft, null, STROKES[record.tech])
     point = { lateral: world[0] / (forehand(receiver, draft) * COURT.halfWidth), depth: Math.abs(world[1]) / COURT.halfLength }
   }
   const half = pointToHalf(point, receiver, draft)
@@ -401,16 +482,47 @@ export function goTo(draft, index) {
   return canVisit(draft, index) && draft.active !== index ? { ...draft, active: index } : draft
 }
 
+// Suggest a replacement time only when that alone fixes the original
+// target. Never rewrite stored steps during validation, or switch faces.
+function retimeStep(draft, index, results, checked) {
+  const step = draft.steps[index]
+  const incoming = results[index - 1]
+  if (step?.contactTime == null || !incoming?.valid) return null
+  const times = new Set([undefined, ...(checked?.contactEval?.windows ?? []).map(w => w.t)])
+  for (const time of times) {
+    const contactTime = time == null ? undefined : normalizeContactTime(time)
+    if (contactTime === step.contactTime) continue
+    const check = assessChoice(draft, index, step.tech, results, step.face, undefined, contactTime)
+    if (!check.allowed || check.positioning.reachStatus !== 'reachable' ||
+        check.clearanceStatus === 'unconfirmed' || check.facts.lateKnock || check.facts.marginalHit) continue
+    const shot = { ...step, contactTime }
+    const result = simulateReturn(incoming, shot, actorAt(draft, index), draft)
+    if (classifyRouteFailure(shot, result, step.zone).kind !== 'none' || strokePlacementIssue(shot, result)) continue
+    const quality = evaluateLineQuality(incoming, shot, result, draft, { positioning: check.positioning })
+    if (quality && !quality.isPoorQuality && !quality.kinematics.softBlockNeedsDrive) return shot
+  }
+  return null
+}
+
 export function getStatus(draft, results = getAnalysis(draft)) {
   const assessment = draft.active > 0 && draft.steps[draft.active]
     ? assessChoice(draft, draft.active, draft.steps[draft.active].tech, results, draft.steps[draft.active].face, undefined, draft.steps[draft.active].contactTime) : null
   let invalidIndex = -1
+  let invalidKind = null
+  let retimedStep = null
   let error = ''
   for (let i = 0; i < draft.steps.length; i++) {
     const checked = i > 0 ? assessChoice(draft, i, draft.steps[i].tech, results, draft.steps[i].face, undefined, draft.steps[i].contactTime) : null
     const placementError = checked?.allowed ? placementIssue(draft, i, results) : ''
     if (!results[i]?.valid || checked && !checked.allowed || placementError) {
       invalidIndex = i
+      retimedStep = retimeStep(draft, i, results, checked)
+      if (retimedStep) {
+        invalidKind = 'timing'
+        error = '原触球时机已不合适。可保留接法和落点，重新选时机。'
+        break
+      }
+      invalidKind = checked && !checked.allowed ? 'technique' : placementError ? 'placement' : 'flight'
       error = checked && !checked.allowed ? checked.reason : placementError || results[i]?.issue || '当前线路预计下网或出界，请调整落点或接法。'
       break
     }
@@ -418,7 +530,19 @@ export function getStatus(draft, results = getAnalysis(draft)) {
   const ready = Boolean(canVisit(draft, draft.active, results) && draft.steps[draft.active] &&
     results[draft.active]?.valid && (!assessment || assessment.allowed) && invalidIndex !== draft.active)
   const complete = draft.steps.length >= routeMinimum(draft) && !draft.pendingStep && invalidIndex === -1
-  return { ready, complete, results, assessment, error, invalidIndex }
+  return { ready, complete, results, assessment, error, invalidIndex, invalidKind, retimedStep }
+}
+
+// A stored plan and a current simulation have different lifetimes. Preserve
+// the original steps, and surface the first conflict wherever the plan is read.
+export function routeWarning(status) {
+  if (!status || status.invalidIndex < 0) return ''
+  const { invalidIndex: i, invalidKind, results, error } = status
+  const time = results[i]?.contactTime
+  const incoming = invalidKind === 'technique' && time != null
+    ? spinStages(results[i - 1], time)?.reception : null
+  const cue = incoming ? `来球${spinDescription(incoming)}，` : ''
+  return `第 ${i + 1} 板需调整。${cue}${error}${/[。！？]$/.test(error) ? '' : '。'}`
 }
 
 export function appendStep(draft) {
@@ -549,16 +673,26 @@ export function finalShotRoutes(draft, index = draft.active) {
 export function previewFinalShot(draft, option, preferredRoute = draft.routeIndex) {
   const index = draft.active
   const routes = finalShotRoutes(draft, index)
-  const existing = routes.find(({ route, shot }) => route === preferredRoute && shot.tech === option.tech)
-    ?? routes.find(({ shot }) => shot.tech === option.tech)
+  const existing = routes.find(({ route, shot }) => route === preferredRoute && sameStrokeFace(shot, option))
+    ?? routes.find(({ shot }) => sameStrokeFace(shot, option))
   if (existing) {
     const next = selectTail(draft, routeTails(draft), existing.route, index)
     return own(option, 'label') ? chooseStroke(next, index, { ...existing.shot, ...option }) : next
   }
-  if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES)
+  if (draft.steps[index] && routeTails(draft).length >= MAX_SERVE_ROUTES && getStatus(draft).invalidIndex !== index)
     throw new TypeError(`每个套路最多保存 ${MAX_SERVE_ROUTES} 条线路。`)
   return chooseStroke({ ...draft, steps: draft.steps.slice(0, index),
     pendingStep: index >= defaultStepCount(draft.mode) }, index, option)
+}
+
+// A bad last shot would keep blocking the whole routine after a valid
+// alternative was appended. Offer to replace that one shot on confirmation.
+// Nothing is removed by previewing it or by reading a saved routine.
+export function planFinalShot(draft, option, status = getStatus(draft)) {
+  const trial = previewFinalShot(draft, option)
+  const repairing = status.invalidIndex === draft.active && draft.active > 0 && trial.routeIndex === draft.routeIndex
+  const replacing = repairing || finalShotRoutes(draft).some(item => sameStrokeFace(item.shot, option))
+  return { base: draft, trial, repairing, replacing }
 }
 
 export function addFinalShot(draft, trial) {

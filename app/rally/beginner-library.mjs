@@ -597,6 +597,7 @@ function serveCardFromSpec(s) {
     familyName: s.familyName,
     spin: s.spin,
     spinLabel: s.spinLabel,
+    cardHeading: s.cardHeading,
     spinDiffers: Boolean(s.spinDiffers),
     actionLabel: s.family === 'plain' ? s.actionLabel + '动作' : s.familyName,
     caption: s.actionCaption ?? (s.family === 'plain' ? '发球' : s.familyName),

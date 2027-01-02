@@ -46,6 +46,7 @@ COPY --chown=node:node server/src ./src
 COPY --chown=node:node server/scripts ./scripts
 COPY --chown=node:node lib/auth/username.mjs /app/lib/auth/username.mjs
 COPY --chown=node:node lib/table-tennis/catalog.mjs /app/lib/table-tennis/catalog.mjs
+COPY --chown=node:node lib/table-tennis/coaching.mjs /app/lib/table-tennis/coaching.mjs
 COPY --chown=node:node lib/table-tennis/contact-windows.mjs /app/lib/table-tennis/contact-windows.mjs
 COPY --chown=node:node lib/table-tennis/in-play-decision.mjs /app/lib/table-tennis/in-play-decision.mjs
 COPY --chown=node:node lib/table-tennis/line-quality.mjs /app/lib/table-tennis/line-quality.mjs

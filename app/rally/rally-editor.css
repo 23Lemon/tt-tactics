@@ -3525,6 +3525,11 @@
 }
 
 @media (max-width: 379px) {
+  /* Keep the fourth shot visible beside Routes. Longer rallies scroll. */
+  .rally-app[data-editor] .editor-nav .rally-history-strip:not(:has(:nth-child(5))) .rally-step-pill {
+    flex-shrink: 1;
+    min-width: min(25%, 44px);
+  }
   .rally-app[data-editor] .editor-modes {
     gap: 9px;
   }
@@ -3621,7 +3626,8 @@
     min-width: 40px;
     width: 40px;
   }
-  .rally-app[data-editor] .editor-why button svg {
+  /* Only the trigger loses its icon. The dialog close control is icon-only. */
+  .rally-app[data-editor] .editor-why > button > svg {
     display: none;
   }
   .rally-app[data-editor] .editor-won .editor-done summary {

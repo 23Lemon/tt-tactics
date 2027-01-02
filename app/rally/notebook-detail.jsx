@@ -10,6 +10,7 @@ import { buildPracticeEntries, createPracticeSlots, markSlotVisited, reconcilePr
 import { resolveShotActor } from './actor-palette.mjs'
 import { CourtActorLegend, RallyCourt, projectWorld } from './rally-court.jsx'
 import SimulatorCourt from './simulator-court.jsx'
+import { projectedTracks } from './court-projection.mjs'
 import { draftOrigin, draftShots, notebookRoute } from './rally-diagram.jsx'
 import RouteGroupNav from './route-group-nav.jsx'
 import { rateColor, rateGradientFor } from './shot-rate.mjs'
@@ -1104,9 +1105,9 @@ export default function NotebookDetail({
     ? (normalizedSlots.orphans ?? []).find(entry => entry.slotId === normalizedSlots.activeSlotId) ?? null
     : null
   const route = trackedSlotIndex >= 0 ? trackedSlotIndex : rawRoute
-  const { draft, shots: planned, origin, showRates, rated } = useMemo(() => notebookRoute(item, route), [item, route])
+  const { draft, shots: planned, origin, showRates, rated, warning } = useMemo(() => notebookRoute(item, route), [item, route])
   const analysis = useMemo(() => (match ? [] : getAnalysis(draft)), [draft, match])
-  const tracks = useMemo(() => analysis.map(ball => ball?.points?.map(state => projectWorld(state.p))), [analysis])
+  const tracks = useMemo(() => projectedTracks(analysis), [analysis])
   const step = Math.min(cursor.step, planned.length - 1)
   const rebound = useMemo(
     () => (match ? null : analysis[step]?.follow?.states?.map(state => projectWorld(state.p))),
@@ -1343,6 +1344,7 @@ export default function NotebookDetail({
 
       {reorderError && <p className="routine-error" role="alert">{reorderError}</p>}
 
+      {!match && warning && <p className="routine-error" role="status">{warning} 可在「编辑套路」里调整。</p>}
       {!match && <div className="notebook-plan">
         <div className="notebook-plan-stage">
           <div

@@ -1,4 +1,4 @@
-import { STROKES, shotActor } from '../../lib/table-tennis/catalog.mjs'
+import { STROKES, shotActor, shotName } from '../../lib/table-tennis/catalog.mjs'
 import { readReviewEntry, validateRoundReview } from '../../lib/table-tennis/round-review.mjs'
 
 export const QUICK_RATING_LABELS = {
@@ -14,7 +14,9 @@ export function resolveQuickLogTargets(item, draft) {
   const targets = steps.slice(1).map((step, offset) => {
     const board = offset + 2
     const kind = shotActor(item.mode, offset + 1) === 'opponent' ? 'receive' : 'response'
-    return { board, kind, tech: step.tech, zone: step.zone }
+    // Only the plan knows about twiddling and aliases. A qualitative
+    // observation still identifies a technique and zone, not a blade face.
+    return { board, kind, tech: step.tech, zone: step.zone, planName: shotName(step) }
   })
   const lastMe = targets.findLastIndex((t) => t.kind === 'response')
   return {

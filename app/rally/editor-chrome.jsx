@@ -10,7 +10,7 @@ import {
   Crosshair,
   GitFork,
 } from 'lucide-react'
-import { actorAt, canVisit, getLandingView, receiverAt, titleAt } from './rally-domain.mjs'
+import { actorAt, canVisit, getLandingView, receiverAt, resultForDisplay, titleAt } from './rally-domain.mjs'
 import { NUDGE_DIRECTIONS, formatNudgeCoordinates, stepNudgeTarget } from './editor-coordinates.mjs'
 import { forehand, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
@@ -29,7 +29,7 @@ const who = actor => (actor === 'me' ? '我方' : '对手')
 
 function shotLabel(draft, index, results) {
   const s = draft.steps[index]
-  return s ? shotDisplayName(s, actorAt(draft, index), draft, { outcome: results?.[index] }) : ''
+  return s ? shotDisplayName(s, actorAt(draft, index), draft, { outcome: resultForDisplay(results, index) }) : ''
 }
 
 export function EditorBat({ mirror = false, className }) {
@@ -245,7 +245,8 @@ export function ZoneMark({ draft, display }) {
 
 export function EditorWhy({ selected, syncedExplanation: ex, shot, draft, results }) {
   const [open, setOpen] = useState(false)
-  const label = selected ? '为什么推荐' : '打法说明'
+  const opponent = actorAt(draft, draft.active) === 'opponent'
+  const label = opponent ? '观察与准备' : selected ? '为什么推荐' : '打法说明'
   return (
     <div className="editor-why">
       <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
@@ -257,15 +258,15 @@ export function EditorWhy({ selected, syncedExplanation: ex, shot, draft, result
           <p className="editor-why-head">{shotLabel(draft, draft.active, results)} → {zoneName(shot.zone)}</p>
           {ex ? (
             <dl className="rally-explanation-grid">
-              <div><dt>这板怎么打</dt><dd>{ex.whenAndWhat}</dd></div>
+              <div><dt>{opponent ? '看对手出手' : '这板怎么打'}</dt><dd>{ex.whenAndWhat}</dd></div>
               <div><dt>落到哪里</dt><dd>{ex.where}</dd></div>
-              <div><dt>这样打的理由</dt><dd>{ex.why}</dd></div>
-              <div><dt>下一板防什么</dt><dd>{ex.nextBoardWatch}</dd></div>
+              <div><dt>{opponent ? '来球特点' : '这样打的理由'}</dt><dd>{ex.why}</dd></div>
+              <div><dt>{opponent ? '我方怎么接' : '下一板防什么'}</dt><dd>{ex.nextBoardWatch}</dd></div>
             </dl>
           ) : (
-            <p>{selected?.reason || techniqueDescription(shot.tech)}</p>
+            <p>{opponent ? '先核对来球，再看对方出手和回球落点。' : selected?.reason || techniqueDescription(shot.tech)}</p>
           )}
-          {selected?.condition && <p className="rally-explanation-condition">{selected.condition}</p>}
+          {ex?.condition && <p className="rally-explanation-condition">{ex.condition}</p>}
           {ex?.provisionalNote && <p className="rally-explanation-note">{ex.provisionalNote}</p>}
         </Modal>
       )}
@@ -319,7 +320,10 @@ export function editorCaption(draft, results, status, preview) {
   const i = draft.active
   const shot = draft.steps[i]
   if (i < 0) return `全程 · ${draft.steps.length} 板`
-  if (i === status.invalidIndex && status.error) return '落点待调整'
+  if (i === status.invalidIndex && status.error) {
+    if (status.invalidKind === 'timing') return '触球时机待调整'
+    return status.invalidKind === 'technique' ? '接法待调整' : '落点待调整'
+  }
   if (!shot && i > 0) {
     return i === draft.steps.length && i + 1 >= (draft.mode === 'serve' ? 3 : 4)
       ? '选一种接法，预览新线路'
@@ -331,7 +335,7 @@ export function editorCaption(draft, results, status, preview) {
       ? (draft.setup.family ? '选旋转，再点球台' : '先选手法，再定旋转和落点')
       : `第 ${i + 1} 板 · ${who(actorAt(draft, i))}选技术`
   }
-  const flight = results[i]
+  const flight = resultForDisplay(results, i)
   const bounce = flight?.valid
     ? secondBounceDescription(flight).replace('二跳出台 · ', '').replace(/^(底线|侧边)$/, '$1出台')
     : ''

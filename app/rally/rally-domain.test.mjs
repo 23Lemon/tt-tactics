@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   actorAt, addFinalShot, addRoute, appendStep, applySteps, boardCount, buildRoutineSteps, buildSteps, canVisit, cancelFinalShot, checkRoutes, chooseStroke, createDraft, distinguishingShotIndex, finalShotRoutes, fromRoutine,
-  getAnalysis, getIdeas, getLandingView, getStatus, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
-  moveLanding, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
+  getAnalysis, getFlightReview, getIdeas, getLandingView, getStatus, routeWarning, getSuggestions, goTo, halfToPoint, hasUnsavedWork,
+  moveLanding, planFinalShot, pointToHalf, previewFinalShot, receiverAt, removeLastStep, removeRoute, routeTails, setHands, setRubber, stepCount, switchRoute, titleAt, toRoutinePayload, updateServe,
 } from './rally-domain.mjs'
 import { commonRoutineBoards, MAX_ROUTINE_STEPS, pointZone, routineRoutes, validateSteps } from '../../lib/table-tennis/catalog.mjs'
 import { optionsFor } from '../../lib/table-tennis/tactics.mjs'
@@ -359,23 +359,37 @@ test('原 JSON 分享只含原schema，完整连续点线路及合法字段极�
   }
 })
 
-test('手动点选的回球跨区且偏差过大时，不能推进或保存旧线路', () => {
-  const opening = updateServe(createDraft(), {
-    family: 'topspin', spin: 'top', zone: 'bh-long', point: { lateral: -.63, depth: .825 },
-  })
-  const block = chooseStroke(opening, 1, 'bhBlock', 'mid-long')
-  const missedPoint = { lateral: .32, depth: .49 }
-  const miss = moveLanding(block, 1, 1 - missedPoint.depth, (1 + missedPoint.lateral) / 2)
+test('未指定连续点时，挡球拖动起点沿用实际求解目标', () => {
+  const start = updateServe(createDraft(), { family: 'topspin', spin: 'top', zone: 'bh-long', position: -1 })
+  const draft = chooseStroke(start, 1, 'bhBlock', 'mid-long')
+  const { point, precise } = getLandingView(draft, 1)
+  assert.equal(precise, false)
+  approx(point.depth, Math.abs(getAnalysis(draft)[1].target[1]) / COURT.halfLength)
+})
+
+test('手调挡球能命中原先跨区的点，另一个实际跨区的推接仍不能推进或保存', () => {
+  const aim = (patch, tech, depth) => {
+    const opening = updateServe(createDraft(), {
+      ...patch, zone: 'bh-long', position: -1, point: { lateral: -.63, depth: .825 },
+    })
+    const reply = chooseStroke(opening, 1, tech, 'mid-long')
+    return moveLanding(reply, 1, 1 - depth, (1 + .32) / 2)
+  }
+  const block = aim({ family: 'topspin', spin: 'top' }, 'bhBlock', .49)
+  assert.equal(getAnalysis(block)[1].zone, 'mid-short')
+  assert.ok(getAnalysis(block)[1].targetError < .004)
+  assert.ok(getStatus(block).ready)
+  const miss = aim({ family: 'hook', spin: 'sideTop', strength: 'light', pace: 'slow' }, 'bhFlatPush', .48)
   const outcome = getAnalysis(miss)[1]
   assert.equal(outcome.zone, 'fh-short')
-  assert.ok(outcome.targetError > .4)
+  assert.ok(outcome.targetError > .05)
   assert.match(getStatus(miss).error, new RegExp(`中间短.*正手短.*${Math.round(outcome.targetError * 100)} cm`))
   assert.equal(canVisit(miss, 2), false)
 
   const saved = fromRoutine({ ...miss, steps: [...miss.steps, { tech: 'fhFlip', zone: 'mid-long' }] })
   assert.equal(getStatus(saved).invalidIndex, 1)
   assert.throws(() => toRoutinePayload(saved, form), /有效的整条线路/)
-  assert.ok(getStatus(chooseStroke(miss, 1, 'bhBlock', 'mid-long')).ready)
+  assert.ok(getStatus(chooseStroke(miss, 1, 'bhFlatPush', 'mid-long')).ready)
 })
 
 test('只修改或清除第二板叫法时，保留精确落点和后续球路', () => {
@@ -653,4 +667,37 @@ test('F-5：toRoutinePayload 分类名称统一按 MAX_CATEGORY_LENGTH(60) 校�
     () => toRoutinePayload(draft, { ...form, category: `  ${'分'.repeat(61)}  ` }),
     /分类/,
   )
+})
+
+test('原线路能模拟上台但技术已不合适，提示改技术并保留原板次、胶皮与连续落点', () => {
+  const item = { ...form, mode: 'serve', myHand: 'right', hand: 'left', steps: [
+    { family: 'plain', spin: 'dead', zone: 'fh-short', strength: 'medium', position: -1, distance: 30,
+      pace: 'normal', rubbers: { me: { bh: 'longOx' } } },
+    { tech: 'fhBlock', label: '正手碰', zone: 'mid-long', point: { lateral: -.18, depth: .65 } },
+    { tech: 'bhKnock', zone: 'fh-long' },
+  ] }
+  const before = JSON.stringify(item)
+  const draft = fromRoutine(item)
+  const status = getStatus(draft)
+  assert.equal(status.invalidIndex, 2)
+  assert.equal(status.results[2].valid, true)
+  assert.equal(status.invalidKind, 'technique')
+  assert.match(routeWarning(status), /第 3 板.*来球近似不转.*上旋/)
+  assert.equal(getFlightReview(draft, 2).warning, routeWarning(status))
+  assert.equal(getFlightReview(draft, 2).fixed, undefined)
+  const edit = goTo(draft, 2)
+  const option = getSuggestions(edit, 2).find(o => o.tech !== 'bhKnock')
+  const proposal = planFinalShot(edit, option)
+  assert.ok(proposal.repairing && proposal.replacing)
+  assert.equal(routeTails(proposal.trial).length, 1)
+  assert.equal(getStatus(proposal.trial).complete, true)
+  assert.equal(proposal.trial.steps[2].tech, option.tech)
+  assert.deepEqual(proposal.trial.steps.slice(0, 2), draft.steps.slice(0, 2))
+  assert.equal(proposal.base.steps[2].tech, 'bhKnock')
+  const different = getSuggestions(proposal.trial, 2).find(o => o.tech !== option.tech)
+  const another = planFinalShot(proposal.trial, different)
+  assert.ok(!another.repairing && !another.replacing)
+  assert.equal(routeWarning(getStatus(finish(opening()))), '')
+  assert.equal(JSON.stringify(item), before)
+  assert.equal(hasUnsavedWork(draft), false)
 })

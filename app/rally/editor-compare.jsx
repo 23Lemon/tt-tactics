@@ -2,12 +2,15 @@ import { useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, Check, ChevronDown } from 'lucide-react'
 import { Modal } from '../routine-controls.jsx'
 import { focusAppliedChoice } from './editor-layout.jsx'
-import { actorAt, chooseStroke, getAnalysis, getStatus, previewFinalShot, STROKES } from './rally-domain.mjs'
+import { actorAt, chooseStroke, getAnalysis, getStatus, previewFinalShot, resultForDisplay, sameStrokeFace } from './rally-domain.mjs'
 import { draftOrigin, draftShots } from './rally-diagram.jsx'
 import { RallyCourt, projectWorld } from './rally-court.jsx'
-import { zoneName } from '../../lib/table-tennis/catalog.mjs'
+import { projectedTracks } from './court-projection.mjs'
+import { shotName, strokeFace, zoneName } from '../../lib/table-tennis/catalog.mjs'
 import { shotDisplayName } from '../../lib/table-tennis/serve-display.mjs'
 import { secondBounceDescription, spinDescription } from '../../lib/table-tennis/physics.mjs'
+
+const choiceId = o => o.face && o.face !== strokeFace(o.tech) ? o.tech + "/" + o.face : o.tech
 
 // Both previews are derived from the same base draft without mutating state.
 function simulateCandidate(base, option, last) {
@@ -38,14 +41,14 @@ function simulateCandidate(base, option, last) {
 }
 
 function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, onApply }) {
-  const option = choices.find(o => o.tech === selectedId) || choices[index]
+  const option = choices.find(o => choiceId(o) === selectedId) || choices[index]
   const result = useMemo(() => simulateCandidate(base, option, last), [base, option, last])
   const { error, next, flight, results, i, shot, truncated } = result
   const velocity = flight?.points?.[0]?.v ?? flight?.provenance?.actual?.launchVelocity
   const speed = velocity ? Math.hypot(...velocity) : null
   const clearance = flight?.net?.clearance
   const path = arr => arr?.map(s => projectWorld(s.p))
-  const optionTitle = option.label || STROKES[option.tech].name
+  const optionTitle = shotName(option, actorAt(base, base.active), base)
 
   return (
     <section className="ec-item" aria-label={index ? '方案 B' : '方案 A'} data-current={option.useCurrent || undefined}>
@@ -55,12 +58,12 @@ function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, 
           <strong className="ec-name" aria-hidden="true">{optionTitle}</strong>
           <select
             aria-label={index === 0 ? '对比技术 A' : '对比技术 B'}
-            value={option.tech}
+            value={choiceId(option)}
             onChange={event => setChoice(event.target.value)}
           >
             {choices.map(o => (
-              <option key={o.tech} value={o.tech} disabled={o.tech === otherId}>
-                {o.label || STROKES[o.tech].name}
+              <option key={choiceId(o)} value={choiceId(o)} disabled={choiceId(o) === otherId}>
+                {shotName(o, actorAt(base, base.active), base)}
               </option>
             ))}
           </select>
@@ -89,7 +92,7 @@ function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, 
               shots={draftShots(next).slice(0, i + 1)}
               active={i}
               origin={draftOrigin(next)}
-              tracks={results.slice(0, i + 1).map(r => path(r?.points))}
+              tracks={projectedTracks(results.slice(0, i + 1))}
               rebound={path(flight.follow?.states)}
               presentation="editor"
               labelSides={false}
@@ -98,7 +101,7 @@ function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, 
             />
           </div>
           <p className="ec-outcome">
-            <strong>{zoneName(flight.zone || shot.zone)}</strong> · {spinDescription(flight)}
+            <strong>{zoneName(flight.zone || shot.zone)}</strong> · {spinDescription(resultForDisplay(results, i))}
             <span>{secondBounceDescription(flight)}</span>
           </p>
           <p className="ec-facts">
@@ -114,7 +117,7 @@ function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, 
                     option.conditional
                       ? '有条件'
                       : option.tied
-                        ? '并列可选'
+                        ? (actorAt(base, i) === 'me' ? '并列可选' : '实战次数并列')
                         : option.priority
                           ? (actorAt(base, i) === 'me' ? '优先考虑' : '优先预判')
                           : null,
@@ -132,13 +135,13 @@ function Proposal({ index, choices, base, last, selectedId, otherId, setChoice, 
 export function EditorCompare({ draft, currentDraft, current, choices: original, last, results, onChoose }) {
   const [pair, setPair] = useState(null)
   const trigger = useRef(null)
-  const choices = original.map(o => (o.tech === current?.tech ? { ...o, ...current, currentDraft, useCurrent: true } : o))
+  const choices = original.map(o => (sameStrokeFace(o, current) ? { ...current, currentDraft, useCurrent: true } : o))
   if (current && !choices.some(o => o.useCurrent)) choices.unshift({ ...current, currentDraft, useCurrent: true })
   if (choices.length < 2) return null
 
   const open = () => {
     const a = choices.find(o => o.useCurrent) || choices[0]
-    setPair([a.tech, choices.find(o => o.tech !== a.tech).tech])
+    setPair([choiceId(a), choiceId(choices.find(o => !sameStrokeFace(a, o)))])
   }
   const prev = draft.active - 1
   const prevLabel = draft.steps[prev]

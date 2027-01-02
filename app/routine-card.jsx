@@ -35,10 +35,11 @@ export default function RoutineCardPreview({ item, initialRoute = 0 }) {
   const active = cardState.focusStep >= 0 ? Math.min(cardState.focusStep, model.shots.length - 1) : -1
   const showRates = cardState.includeRates && model.showRates
   const title = routineCardTitle(item.mode, routes[safeRouteIndex][0], item.title, item)
-  const label = active >= 0
+  const focusLabel = active >= 0
     ? `第${active + 1}板（${resolveShotActor(model.shots[active], active, item.mode) === "me" ? "我方" : "对手"}）· ${model.shots[active].name} · ${zoneName(model.shots[active].zone)}`
     : `共 ${model.shots.length} 板全览 · ${item.mode === "serve" ? "我发球" : "我接发"}`
 
+  const label = model.warning ? `第 ${model.invalidIndex + 1} 板需调整 · ${focusLabel}` : focusLabel
   const renderKey = useMemo(() => buildCardRenderKey({
     itemId: item.id,
     revision: item.revision,
@@ -86,7 +87,7 @@ export default function RoutineCardPreview({ item, initialRoute = 0 }) {
           key: renderKey,
           url: nextUrl,
           filename: `${title}${hasAlternatives ? `-线路${safeRouteIndex + 1}` : ""}.png`,
-          description: [title, ...model.shots.map((shot, i) => `第${i + 1}板 ${shot.name} ${zoneName(shot.zone)}`)].join("。"),
+          description: [title, ...(model.warning ? [model.warning] : []), ...model.shots.map((shot, i) => `第${i + 1}板 ${shot.name} ${zoneName(shot.zone)}`)].join("。"),
         })
         if (prevUrl && prevUrl !== nextUrl) {
           URL.revokeObjectURL(prevUrl)
@@ -111,6 +112,7 @@ export default function RoutineCardPreview({ item, initialRoute = 0 }) {
       <RallyCourt hands={item} shots={model.shots} active={active} origin={model.origin}
         showRates={showRates} staticExport label={label}/>
     </div>
+    {model.warning && <p className="routine-error" role="status">{model.warning}</p>}
     {hasAlternatives && <label className="routine-field routine-card-route">
       <span>选择要导出的线路</span>
       <select value={safeRouteIndex} onChange={event => {
